@@ -136,7 +136,7 @@ fun TourLeaderScreen(
     userGpsLng: Double? = null,
     isCreatingRoom: Boolean = false,
     roomSetupError: String? = null,
-    activeWebBaseUrl: String = "https://ais-pre-3puhws3li7lokxfmbtgyz4-588877716211.asia-southeast1.run.app",
+    activeWebBaseUrl: String = "https://safar-tracking.ai.studio",
     draftRoomActivities: List<RoomActivityItem> = emptyList(),
     onPickOriginLatLng: (latitude: Double, longitude: Double, placeName: String, addressLabel: String) -> Unit = { _, _, _, _ -> },
     onUseGpsAsOrigin: () -> Boolean = { false },

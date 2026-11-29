@@ -232,7 +232,7 @@ fun LiveTrackingMapScreen(
     isNetworkOnline: Boolean = true,
     offlineQueueCount: Int = 0,
     dismissedBroadcastId: String? = null,
-    activeWebBaseUrl: String = "https://ais-pre-3puhws3li7lokxfmbtgyz4-588877716211.asia-southeast1.run.app",
+    activeWebBaseUrl: String = "https://safar-tracking.ai.studio",
     destinationPresets: List<ConvoyViewModel.DestinationPreset>,
     roomActivities: List<RoomActivityItem> = emptyList(),
     roomActivityProgress: Map<String, RoomActivityMemberProgress> = emptyMap(),
@@ -277,6 +277,7 @@ fun LiveTrackingMapScreen(
     onStopVoiceRecord: () -> Unit,
     onToggleVoicePlay: (String) -> Unit,
     onToggleRadio: () -> Unit = {},
+    onUpdateServerBaseUrl: (String) -> Unit = {},
     onUpdateOwnCondition: (MemberConditionStatus) -> Unit,
     onAssignSweeper: (String) -> Unit,
     onFinishAndSaveTrip: () -> Unit,
@@ -308,6 +309,8 @@ fun LiveTrackingMapScreen(
     var broadcastTitleInput by remember { mutableStateOf("") }
     var broadcastMessageInput by remember { mutableStateOf("") }
     var lastBeepedBroadcastId by remember(activeRoom?.roomId) { mutableStateOf("") }
+    var showRadioServerUrlDialog by remember { mutableStateOf(false) }
+    var radioServerUrlInput by remember(activeWebBaseUrl) { mutableStateOf(activeWebBaseUrl) }
 
     val currentSosKey = remember(sosState.isActive, sosState.senderId, sosState.triggeredAtLabel) {
         if (sosState.isActive) "${sosState.senderId}|${sosState.triggeredAtLabel}" else ""
@@ -1892,21 +1895,44 @@ fun LiveTrackingMapScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!radioState.statusMessage.isNullOrBlank()) {
+                        val isServerUrlIssue =
+                            radioState.statusMessage.contains("URL", ignoreCase = true) ||
+                                radioState.statusMessage.contains("server", ignoreCase = true) ||
+                                radioState.statusMessage.contains("preview", ignoreCase = true) ||
+                                radioState.statusMessage.contains("/ws/radio", ignoreCase = true)
                         Surface(
+                            onClick = {
+                                if (isServerUrlIssue) {
+                                    radioServerUrlInput = activeWebBaseUrl
+                                    showRadioServerUrlDialog = true
+                                }
+                            },
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFFFEF2F2),
                             border = BorderStroke(1.dp, Color(0xFFFECACA)),
                             shadowElevation = 4.dp,
-                            modifier = Modifier.widthIn(max = 240.dp)
+                            modifier = Modifier.widthIn(max = 250.dp)
                         ) {
-                            Text(
-                                text = radioState.statusMessage,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                color = Color(0xFFB91C1C),
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = radioState.statusMessage,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    color = Color(0xFFB91C1C),
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (isServerUrlIssue) {
+                                    Text(
+                                        text = "Atur URL Server Cloud Run →",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF047857)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -3298,6 +3324,55 @@ fun LiveTrackingMapScreen(
             dismissButton = {
                 TextButton(onClick = { showFinishTripDialog = false }) {
                     Text("Lanjut Safar")
+                }
+            }
+        )
+    }
+
+    if (showRadioServerUrlDialog) {
+        AlertDialog(
+            onDismissRequest = { showRadioServerUrlDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Radio,
+                    contentDescription = null,
+                    tint = Color(0xFF047857),
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = { Text("URL Server Radio & AI", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Masukkan URL Cloud Run publik (*.run.app, bukan ais-pre/ais-dev). Jika Anda Admin, URL ini otomatis disinkronkan ke seluruh anggota.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                    OutlinedTextField(
+                        value = radioServerUrlInput,
+                        onValueChange = { radioServerUrlInput = it },
+                        label = { Text("URL Server Cloud Run") },
+                        placeholder = { Text("https://safar-tracking-...run.app") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateServerBaseUrl(radioServerUrlInput)
+                        showRadioServerUrlDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Simpan & Hubungkan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRadioServerUrlDialog = false }) {
+                    Text("Batal")
                 }
             }
         )

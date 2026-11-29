@@ -116,6 +116,8 @@ class FirestoreConvoyRepository {
         val FIREBASE_WEB_API_KEY: String = FIREBASE_API_KEY
         private const val FIREBASE_STORAGE_BUCKET = "excellent-victor-7v0ns.firebasestorage.app"
         private const val FIREBASE_SENDER_ID = "886997766185"
+        private const val PUBLIC_BASE_URL =
+            "https://safar-tracking.ai.studio"
         private const val SHARED_BASE_URL =
             "https://ais-pre-3puhws3li7lokxfmbtgyz4-588877716211.asia-southeast1.run.app"
         private const val DEV_BASE_URL =
@@ -307,6 +309,15 @@ class FirestoreConvoyRepository {
             )
         }
 
+        if (configuredClean != PUBLIC_BASE_URL && probeWebEndpoint(PUBLIC_BASE_URL) == WebEndpointStatus.LIVE_DIRECT) {
+            return@withContext WebBridgeResolution(
+                baseUrl = PUBLIC_BASE_URL,
+                isPublishedLive = true,
+                isDevProxy = false,
+                isSharedUnpublished = false
+            )
+        }
+
         val sharedStatus = probeWebEndpoint(SHARED_BASE_URL)
         if (sharedStatus == WebEndpointStatus.LIVE_DIRECT) {
             return@withContext WebBridgeResolution(
@@ -368,7 +379,7 @@ class FirestoreConvoyRepository {
             configuredPublicUrl = configuredPublicUrl
         )
         val configuredClean = configuredPublicUrl?.let { normalizeHttpBaseUrl(it) }
-        return resolution.baseUrl.ifBlank { configuredClean ?: SHARED_BASE_URL }
+        return resolution.baseUrl.ifBlank { configuredClean ?: PUBLIC_BASE_URL }
     }
 
     suspend fun resolveActiveGoogleBridgeUrl(
@@ -2309,7 +2320,7 @@ class FirestoreConvoyRepository {
         configuredPublicUrl: String = ""
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         val configuredClean = normalizeHttpBaseUrl(configuredPublicUrl)
-        val base = webBaseUrl.trim().trimEnd('/').ifBlank { configuredClean ?: SHARED_BASE_URL }
+        val base = webBaseUrl.trim().trimEnd('/').ifBlank { configuredClean ?: PUBLIC_BASE_URL }
         runCatching {
             val historyArray = JSONArray()
             history.takeLast(20).forEach { entry ->
@@ -2447,7 +2458,7 @@ class FirestoreConvoyRepository {
                 if (isUpstreamRateOrOverload) {
                     throw firstErr
                 }
-                val fallbackCandidates = listOfNotNull(configuredClean, SHARED_BASE_URL)
+                val fallbackCandidates = listOfNotNull(configuredClean, PUBLIC_BASE_URL, SHARED_BASE_URL)
                     .distinct()
                     .filter { it != base }
                 val liveFallback = fallbackCandidates.firstOrNull {

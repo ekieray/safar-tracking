@@ -49,7 +49,13 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
-import { LiveRadioHookState, useLiveRadio } from './hooks/useLiveRadio';
+import {
+  getStoredRadioServerUrl,
+  LiveRadioHookState,
+  normalizeRadioServerUrl,
+  RADIO_SERVER_URL_STORAGE_KEY,
+  useLiveRadio,
+} from './hooks/useLiveRadio';
 import {
   addRoomCheckpoint,
   addSyncedRoomActivity,
@@ -891,6 +897,9 @@ export default function App() {
   const [globalConfig, setGlobalConfig] = useState<GlobalAppConfig>(
     DEFAULT_GLOBAL_APP_CONFIG
   );
+  const [radioServerUrl, setRadioServerUrl] = useState<string>(() =>
+    getStoredRadioServerUrl()
+  );
   const [isRegisteredTourLeader, setIsRegisteredTourLeader] = useState(false);
 
   const [activeRoom, setActiveRoom] = useState<TourRoom | null>(null);
@@ -1031,6 +1040,7 @@ export default function App() {
       vehicleProfile.fullName ||
       (isEffectiveLeaderForRadio ? 'Ketua Rombongan' : 'Anggota'),
     clientId: authUser?.uid || localUserEmail || 'web-client',
+    serverUrl: radioServerUrl,
   });
 
   useEffect(() => {
@@ -1369,6 +1379,51 @@ export default function App() {
     });
     return () => unsubConfig();
   }, []);
+
+  // Automatically fetch Cloud Run URL from globalConfig.publicWebBaseUrl and persist as RADIO_SERVER_URL
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const fromGlobalConfig = normalizeRadioServerUrl(globalConfig.publicWebBaseUrl);
+    const isLocalOrigin =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    const currentOrigin = !isLocalOrigin
+      ? normalizeRadioServerUrl(window.location.origin)
+      : '';
+    const resolvedServerUrl = fromGlobalConfig || currentOrigin;
+
+    try {
+      if (resolvedServerUrl) {
+        window.localStorage.setItem(RADIO_SERVER_URL_STORAGE_KEY, resolvedServerUrl);
+        window.sessionStorage.setItem(RADIO_SERVER_URL_STORAGE_KEY, resolvedServerUrl);
+      } else {
+        const storedLocal = normalizeRadioServerUrl(
+          window.localStorage.getItem(RADIO_SERVER_URL_STORAGE_KEY)
+        );
+        const storedSession = normalizeRadioServerUrl(
+          window.sessionStorage.getItem(RADIO_SERVER_URL_STORAGE_KEY)
+        );
+        if (!storedLocal) {
+          window.localStorage.removeItem(RADIO_SERVER_URL_STORAGE_KEY);
+        }
+        if (!storedSession) {
+          window.sessionStorage.removeItem(RADIO_SERVER_URL_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+
+    const nextServerUrl = resolvedServerUrl || getStoredRadioServerUrl();
+    setRadioServerUrl((prev) => {
+      if (nextServerUrl !== prev) {
+        window.dispatchEvent(
+          new CustomEvent('radio-server-url-updated', { detail: nextServerUrl })
+        );
+      }
+      return nextServerUrl;
+    });
+  }, [globalConfig.publicWebBaseUrl]);
 
   // Auto-register public Cloud Run web base URL into Global Config when verified Admin visits deployed URL
   useEffect(() => {

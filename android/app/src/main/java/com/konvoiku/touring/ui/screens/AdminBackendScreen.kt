@@ -1425,7 +1425,7 @@ fun AdminBackendScreen(
                         shape = RoundedCornerShape(12.dp)
                     )
                     Text(
-                        text = "Digunakan APK Android untuk Tanya Mutawwif AI (/api/gemini/chat) & link undangan tanpa terkena proxy login AI Studio.",
+                        text = "Digunakan APK Android untuk Radio Live (/ws/radio), Tanya Mutawwif AI (/api/gemini/chat) & link undangan tanpa terkena proxy login AI Studio.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 16.sp

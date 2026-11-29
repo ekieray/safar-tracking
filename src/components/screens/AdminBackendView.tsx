@@ -1122,7 +1122,7 @@ export function AdminBackendView({
                       className="w-full px-3 py-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs font-mono outline-none focus:border-[#047857]"
                     />
                     <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] leading-relaxed">
-                      Otomatis terisi saat Admin membuka versi Cloud Run publik (non-ais-pre/ais-dev). Digunakan APK Android agar Tanya Mutawwif AI (/api/gemini/chat) &amp; link undangan tidak terkena proxy login AI Studio.
+                      Otomatis terisi saat Admin membuka versi Cloud Run publik (non-ais-pre/ais-dev). Digunakan APK Android untuk Radio Live (/ws/radio), Tanya Mutawwif AI (/api/gemini/chat) &amp; link undangan tanpa terkena proxy login AI Studio.
                     </p>
                   </div>
 

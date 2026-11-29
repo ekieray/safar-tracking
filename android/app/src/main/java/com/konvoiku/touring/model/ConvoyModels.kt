@@ -859,7 +859,7 @@ data class ConvoyUiState(
     val draftRoomActivities: List<RoomActivityItem> = emptyList(),
     val roomActivities: List<RoomActivityItem> = emptyList(),
     val roomActivityProgress: Map<String, RoomActivityMemberProgress> = emptyMap(),
-    val activeWebBaseUrl: String = "https://ais-pre-3puhws3li7lokxfmbtgyz4-588877716211.asia-southeast1.run.app"
+    val activeWebBaseUrl: String = "https://safar-tracking.ai.studio"
 ) {
     val isFamilyAccount: Boolean
         get() = familyGrant?.active == true

@@ -611,6 +611,7 @@ fun ConvoyNavGraph(
                 onStopVoiceRecord = { viewModel.stopAndSendVoiceRecording() },
                 onToggleVoicePlay = viewModel::toggleVoicePlayback,
                 onToggleRadio = viewModel::toggleLiveRadio,
+                onUpdateServerBaseUrl = viewModel::updateCustomWebBaseUrl,
                 onUpdateOwnCondition = viewModel::updateOwnConditionStatus,
                 onAssignSweeper = viewModel::assignSweeper,
                 onFinishAndSaveTrip = {

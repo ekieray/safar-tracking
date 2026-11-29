@@ -7,6 +7,90 @@ export interface UseLiveRadioOptions {
   role: RadioRole;
   userName: string;
   clientId: string;
+  serverUrl?: string | null;
+}
+
+export const RADIO_SERVER_URL_STORAGE_KEY = 'RADIO_SERVER_URL';
+
+export function normalizeRadioServerUrl(raw?: string | null): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (
+      protocol !== 'https:' &&
+      protocol !== 'http:' &&
+      protocol !== 'wss:' &&
+      protocol !== 'ws:'
+    ) {
+      return '';
+    }
+    const hostLower = parsed.hostname.toLowerCase();
+    if (hostLower.startsWith('ais-dev-') || hostLower.startsWith('ais-pre-')) {
+      return '';
+    }
+    return `${protocol}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+}
+
+export function getStoredRadioServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromLocal = normalizeRadioServerUrl(
+      window.localStorage.getItem(RADIO_SERVER_URL_STORAGE_KEY)
+    );
+    if (fromLocal) return fromLocal;
+    const fromSession = normalizeRadioServerUrl(
+      window.sessionStorage.getItem(RADIO_SERVER_URL_STORAGE_KEY)
+    );
+    if (fromSession) return fromSession;
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return '';
+}
+
+export function resolveRadioWebSocketUrl(explicitBaseUrl?: string | null): string {
+  const candidate =
+    normalizeRadioServerUrl(explicitBaseUrl) || getStoredRadioServerUrl();
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      const wsProto =
+        parsed.protocol === 'https:' || parsed.protocol === 'wss:'
+          ? 'wss:'
+          : 'ws:';
+      return `${wsProto}//${parsed.host}/ws/radio`;
+    } catch {
+      // Fall through to current origin
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProto}//${window.location.host}/ws/radio`;
+  }
+  return '';
+}
+
+export class LiveRadioClient {
+  static getStoredServerUrl(): string {
+    return getStoredRadioServerUrl();
+  }
+
+  static resolveWebSocketUrl(explicitBaseUrl?: string | null): string {
+    return resolveRadioWebSocketUrl(explicitBaseUrl);
+  }
+
+  static connect(explicitBaseUrl?: string | null): WebSocket {
+    const wsUrl = resolveRadioWebSocketUrl(explicitBaseUrl);
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    return ws;
+  }
 }
 
 export interface LiveRadioHookState {
@@ -57,6 +141,7 @@ export function useLiveRadio({
   role,
   userName,
   clientId,
+  serverUrl,
 }: UseLiveRadioOptions): LiveRadioHookState {
   const [isRadioOn, setIsRadioOn] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
@@ -67,6 +152,9 @@ export function useLiveRadio({
   const [listenerCount, setListenerCount] = useState(0);
   const [isReceivingAudio, setIsReceivingAudio] = useState(false);
   const [radioStatusMessage, setRadioStatusMessage] = useState<string | null>(null);
+  const [storedServerUrl, setStoredServerUrl] = useState<string>(() =>
+    getStoredRadioServerUrl()
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -250,11 +338,32 @@ export function useLiveRadio({
     setListenerCount(0);
   }, [roomId, role, turnOffRadio]);
 
+  // Sync RADIO_SERVER_URL updates from localStorage / sessionStorage or App.tsx event
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const refreshStored = () => {
+      setStoredServerUrl(getStoredRadioServerUrl());
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === RADIO_SERVER_URL_STORAGE_KEY) {
+        refreshStored();
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('radio-server-url-updated', refreshStored);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('radio-server-url-updated', refreshStored);
+    };
+  }, []);
+
+  const resolvedWsUrl = resolveRadioWebSocketUrl(serverUrl || storedServerUrl);
+
   // Maintain lightweight WebSocket connection while inside an active room
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const cleanRoomId = roomId?.trim();
-    if (!cleanRoomId) {
+    if (!cleanRoomId || !resolvedWsUrl) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -267,10 +376,7 @@ export function useLiveRadio({
 
     const connect = () => {
       if (disposed) return;
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProto}//${window.location.host}/ws/radio`;
-      const ws = new WebSocket(wsUrl);
-      ws.binaryType = 'arraybuffer';
+      const ws = LiveRadioClient.connect(serverUrl || storedServerUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -362,7 +468,7 @@ export function useLiveRadio({
       stopTransmitterAudio();
       stopReceiverAudio();
     };
-  }, [playIncomingPcmFrame, roomId, sendJoinFrame, stopReceiverAudio, stopTransmitterAudio]);
+  }, [playIncomingPcmFrame, resolvedWsUrl, roomId, sendJoinFrame, serverUrl, stopReceiverAudio, stopTransmitterAudio, storedServerUrl]);
 
   // Re-sync display name / role if updated while connected
   useEffect(() => {

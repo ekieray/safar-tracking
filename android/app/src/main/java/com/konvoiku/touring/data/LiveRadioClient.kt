@@ -143,6 +143,11 @@ class LiveRadioClient(
             return
         }
 
+        if (isPreviewUrl(cleanBase)) {
+            disconnectSocket()
+            return
+        }
+
         if (shouldReconnect) {
             disconnectSocket()
             connectSocket()
@@ -151,20 +156,38 @@ class LiveRadioClient(
         }
     }
 
+    private fun isPreviewUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("ais-dev-") || lower.contains("ais-pre-")
+    }
+
     fun toggleRadio() {
         if (isReleased) return
         val currentlyOn: Boolean
         val activeRoom: String
         val txMode: Boolean
+        val currentBase: String
         synchronized(stateLock) {
             currentlyOn = currentState.isRadioOn
             activeRoom = roomId
             txMode = isTransmitter
+            currentBase = webBaseUrl
         }
         if (activeRoom.isEmpty()) return
 
         if (currentlyOn) {
             turnOffRadio()
+            return
+        }
+
+        if (isPreviewUrl(currentBase) || currentBase.isBlank()) {
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    statusMessage = "URL server masih preview AI Studio. Ketuk di sini untuk isi URL Cloud Run publik (*.run.app)."
+                )
+                emitStateLocked()
+            }
             return
         }
 
@@ -253,7 +276,7 @@ class LiveRadioClient(
             targetRoom = roomId
             targetBase = webBaseUrl
         }
-        if (targetRoom.isEmpty()) return
+        if (targetRoom.isEmpty() || isPreviewUrl(targetBase)) return
 
         val wsUrl = buildWebSocketUrl(targetBase)
         if (wsUrl == null) {
@@ -341,12 +364,12 @@ class LiveRadioClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val diagMsg = when {
-                    response?.code == 302 ||
-                        t.message.orEmpty().contains("Expected HTTP 101", ignoreCase = true) ||
-                        targetBase.contains("ais-dev-", ignoreCase = true) ||
-                        targetBase.contains("ais-pre-", ignoreCase = true) ->
-                        "Radio live membutuhkan URL server Cloud Run publik (non-preview) pada konfigurasi server."
-                    else -> null
+                    response?.code == 302 || isPreviewUrl(targetBase) ->
+                        "Server ($targetBase) dilindungi login preview. Ketuk untuk isi URL Cloud Run publik (*.run.app)."
+                    t.message.orEmpty().contains("Expected HTTP 101", ignoreCase = true) ->
+                        "Server ($targetBase) belum menjalankan endpoint Radio (/ws/radio). Deploy ulang versi web terbaru ke Cloud Run."
+                    else ->
+                        "Gagal terhubung ke server Radio ($targetBase). Periksa koneksi atau status Cloud Run."
                 }
                 handleSocketClosed(webSocket, diagMsg)
             }
@@ -369,14 +392,14 @@ class LiveRadioClient(
                 isReceivingAudio = false,
                 statusMessage = if (currentState.isRadioOn && diagnosticMessage != null) {
                     diagnosticMessage
-                } else if (diagnosticMessage != null && currentState.statusMessage == null) {
-                    diagnosticMessage
+                } else if (!currentState.isRadioOn) {
+                    currentState.statusMessage
                 } else {
                     currentState.statusMessage
                 }
             )
             emitStateLocked()
-            shouldScheduleReconnect = !isReleased && roomId.isNotEmpty()
+            shouldScheduleReconnect = !isReleased && roomId.isNotEmpty() && !isPreviewUrl(webBaseUrl)
         }
 
         if (shouldScheduleReconnect) {

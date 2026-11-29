@@ -272,7 +272,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val savedCustomUrl = profilePrefs.getString("custom_web_base_url", null)
                 ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() && !it.contains("ais-dev-", true) && !it.contains("ais-pre-", true) }
             val configuredPublicUrl = _uiState.value.globalConfig.publicWebBaseUrl
             val activeBase = syncRepo.resolveActiveWebBaseUrl(savedCustomUrl, configuredPublicUrl)
             _uiState.update { it.copy(activeWebBaseUrl = activeBase) }
@@ -314,6 +314,44 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLiveRadio() {
+        val state = _uiState.value
+        val curBase = state.activeWebBaseUrl
+        val isCurPreview = curBase.contains("ais-dev-", true) || curBase.contains("ais-pre-", true)
+        if (!state.radioState.isRadioOn && isCurPreview) {
+            val configuredClean = syncRepo.normalizeHttpBaseUrl(state.globalConfig.publicWebBaseUrl)
+            if (configuredClean != null &&
+                !configuredClean.contains("ais-dev-", true) &&
+                !configuredClean.contains("ais-pre-", true)
+            ) {
+                _uiState.update { it.copy(activeWebBaseUrl = configuredClean) }
+                viewModelScope.launch {
+                    val selfName = state.vehicleProfile.fullName.trim()
+                        .ifBlank { state.authUserName.trim() }
+                        .ifBlank { "Anggota" }
+                    val isTx = isEffectiveLeaderForState(state) && !state.isFamilyAccount
+                    state.activeRoom?.let { room ->
+                        liveRadioClient.updateSession(
+                            roomId = room.roomId,
+                            webBaseUrl = configuredClean,
+                            clientId = currentUserUid(),
+                            userName = selfName,
+                            isTransmitter = isTx
+                        )
+                    }
+                    liveRadioClient.toggleRadio()
+                }
+                return
+            }
+            viewModelScope.launch {
+                val savedCustom = profilePrefs.getString("custom_web_base_url", null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.contains("ais-dev-", true) && !it.contains("ais-pre-", true) }
+                val resolved = syncRepo.resolveActiveWebBaseUrl(savedCustom, state.globalConfig.publicWebBaseUrl)
+                if (resolved != curBase) {
+                    _uiState.update { it.copy(activeWebBaseUrl = resolved) }
+                }
+            }
+        }
         liveRadioClient.toggleRadio()
     }
 
@@ -4727,10 +4765,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     routeConfig = updatedRoute
                 )
             }
-            val hasSavedCustom = !profilePrefs.getString("custom_web_base_url", null)
+            val savedCustom = profilePrefs.getString("custom_web_base_url", null)
                 ?.trim()
-                .isNullOrEmpty()
-            if (!hasSavedCustom && cfg.publicWebBaseUrl != previousPublicUrl) {
+                ?.takeIf { it.isNotEmpty() && !it.contains("ais-dev-", true) && !it.contains("ais-pre-", true) }
+            val currentBase = _uiState.value.activeWebBaseUrl
+            val isCurrentPreview = currentBase.contains("ais-dev-", true) || currentBase.contains("ais-pre-", true)
+            val configuredClean = syncRepo.normalizeHttpBaseUrl(cfg.publicWebBaseUrl)
+            val hasValidConfiguredPublic = configuredClean != null &&
+                !configuredClean.contains("ais-dev-", true) &&
+                !configuredClean.contains("ais-pre-", true)
+            if (savedCustom == null &&
+                (cfg.publicWebBaseUrl != previousPublicUrl || (isCurrentPreview && hasValidConfiguredPublic))
+            ) {
                 viewModelScope.launch {
                     val activeBase = syncRepo.resolveActiveWebBaseUrl(null, cfg.publicWebBaseUrl)
                     _uiState.update { it.copy(activeWebBaseUrl = activeBase) }
@@ -5442,6 +5488,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         profilePrefs.edit().putString("custom_web_base_url", clean).apply()
         _uiState.update {
             it.copy(activeWebBaseUrl = clean, manasikChatError = null)
+        }
+        if (syncRepo.isVerifiedAdminSession() &&
+            !clean.contains("ais-dev-", true) &&
+            !clean.contains("ais-pre-", true)
+        ) {
+            val uid = syncRepo.currentUid()
+            if (uid != null) {
+                val updatedCfg = _uiState.value.globalConfig.copy(publicWebBaseUrl = clean)
+                viewModelScope.launch {
+                    syncRepo.saveGlobalAppConfig(uid, updatedCfg)
+                }
+            }
         }
     }
 
