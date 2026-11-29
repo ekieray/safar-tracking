@@ -20,6 +20,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -593,7 +594,7 @@ class LiveRadioClient(
                         sendSpeakingFrame(false)
                     }
                     val socket = synchronized(stateLock) { webSocket }
-                    socket?.send(ByteString.of(chunk, 0, evenBytes))
+                    socket?.send(chunk.toByteString(0, evenBytes))
                 }
             }
             if (txSpeakingActive) {
