@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import com.google.firebase.auth.FirebaseUser
 import com.konvoiku.touring.R
 import com.konvoiku.touring.data.FirestoreConvoyRepository
+import com.konvoiku.touring.data.LiveRadioClient
 import com.konvoiku.touring.data.LocalBrowserGoogleAuthServer
 import com.konvoiku.touring.data.ManasikGuideData
 import com.konvoiku.touring.location.GpsLocationTracker
@@ -53,6 +54,7 @@ import com.konvoiku.touring.model.MemberConditionStatus
 import com.konvoiku.touring.model.MissingPilgrimAlertState
 import com.konvoiku.touring.model.OffRouteAlertState
 import com.konvoiku.touring.model.PriorityBroadcast
+import com.konvoiku.touring.model.RadioUiState
 import com.konvoiku.touring.model.RestCheckpoint
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
@@ -78,6 +80,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -100,8 +104,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private val gpsTracker = GpsLocationTracker(application.applicationContext)
     private val syncRepo = FirestoreConvoyRepository()
     private val localBrowserAuthServer = LocalBrowserGoogleAuthServer()
+    private val liveRadioClient = LiveRadioClient(application.applicationContext) { radio ->
+        _uiState.update { it.copy(radioState = radio) }
+    }
     private val profilePrefs = application.applicationContext
         .getSharedPreferences("konvoiku_profiles", Context.MODE_PRIVATE)
+
+    private data class RadioSessionKey(
+        val roomId: String = "",
+        val webBaseUrl: String = "",
+        val clientId: String = "",
+        val userName: String = "",
+        val isTransmitter: Boolean = false
+    )
 
     private var voiceTimerJob: Job? = null
     private var voiceStatusClearJob: Job? = null
@@ -265,10 +280,50 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         if (gpsTracker.hasLocationPermission()) {
             startGpsTracking()
         }
+        viewModelScope.launch {
+            _uiState
+                .map { state ->
+                    val room = state.activeRoom
+                    if (room == null) {
+                        RadioSessionKey()
+                    } else {
+                        val isTx = isEffectiveLeaderForState(state) && !state.isFamilyAccount
+                        val selfName = state.vehicleProfile.fullName.trim()
+                            .ifBlank { state.authUserName.trim() }
+                            .ifBlank { if (isTx) "Ketua Rombongan" else "Anggota" }
+                        RadioSessionKey(
+                            roomId = room.roomId,
+                            webBaseUrl = state.activeWebBaseUrl,
+                            clientId = currentUserUid(),
+                            userName = selfName,
+                            isTransmitter = isTx
+                        )
+                    }
+                }
+                .distinctUntilChanged()
+                .collect { session ->
+                    liveRadioClient.updateSession(
+                        roomId = session.roomId,
+                        webBaseUrl = session.webBaseUrl,
+                        clientId = session.clientId,
+                        userName = session.userName,
+                        isTransmitter = session.isTransmitter
+                    )
+                }
+        }
+    }
+
+    fun toggleLiveRadio() {
+        liveRadioClient.toggleRadio()
+    }
+
+    fun turnOffLiveRadio() {
+        liveRadioClient.turnOffRadio()
     }
 
     override fun onCleared() {
         super.onCleared()
+        liveRadioClient.release()
         unregisterNetworkObserver()
         localBrowserAuthServer.stop()
         authUnsubscribe?.invoke()
@@ -2706,8 +2761,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             ?: "self"
     }
 
-    fun isCurrentUserEffectiveLeader(): Boolean {
-        val state = _uiState.value
+    private fun isEffectiveLeaderForState(state: ConvoyUiState): Boolean {
         val room = state.activeRoom ?: return state.selectedRole == UserRole.TOUR_LEADER
         val self = room.members.find { it.isCurrentUser }
         if (self?.isActingLeader == true) return true
@@ -2722,6 +2776,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         return state.selectedRole == UserRole.TOUR_LEADER || self?.role == UserRole.TOUR_LEADER
     }
+
+    fun isCurrentUserEffectiveLeader(): Boolean = isEffectiveLeaderForState(_uiState.value)
 
     fun isCurrentUserRoomCreator(): Boolean {
         val state = _uiState.value

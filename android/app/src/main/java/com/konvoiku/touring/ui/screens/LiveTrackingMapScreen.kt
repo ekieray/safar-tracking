@@ -83,6 +83,8 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
@@ -97,6 +99,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
@@ -170,6 +173,7 @@ import com.konvoiku.touring.model.GpsTrackingStatus
 import com.konvoiku.touring.model.MemberConditionStatus
 import com.konvoiku.touring.model.MissingPilgrimAlertState
 import com.konvoiku.touring.model.OffRouteAlertState
+import com.konvoiku.touring.model.RadioUiState
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
 import com.konvoiku.touring.model.RoomMessage
@@ -211,6 +215,7 @@ fun LiveTrackingMapScreen(
     recordingSeconds: Int,
     playingMessageId: String?,
     voiceStatusMessage: String? = null,
+    radioState: RadioUiState = RadioUiState(),
     isPickingDestinationOnMap: Boolean,
     isPickingCheckpointOnMap: Boolean,
     pendingCheckpointName: String,
@@ -271,6 +276,7 @@ fun LiveTrackingMapScreen(
     onStartVoiceRecord: () -> Unit,
     onStopVoiceRecord: () -> Unit,
     onToggleVoicePlay: (String) -> Unit,
+    onToggleRadio: () -> Unit = {},
     onUpdateOwnCondition: (MemberConditionStatus) -> Unit,
     onAssignSweeper: (String) -> Unit,
     onFinishAndSaveTrip: () -> Unit,
@@ -399,6 +405,28 @@ fun LiveTrackingMapScreen(
             onStartVoiceRecord()
         } else {
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val radioMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        onToggleRadio()
+    }
+
+    val toggleRadioWithPermission: () -> Unit = {
+        if (radioState.isRadioOn || !isEffectiveLeader) {
+            onToggleRadio()
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                onToggleRadio()
+            } else {
+                radioMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -1855,7 +1883,7 @@ fun LiveTrackingMapScreen(
                     }
                 }
 
-                // Bottom-Right Floating Action Controls: Chat placed cleanly above Mic + SOS row
+                // Bottom-Right Floating Action Controls: Radio Transmitter/Receiver + Chat above Mic + SOS row
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -1863,6 +1891,171 @@ fun LiveTrackingMapScreen(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (!radioState.statusMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFFEF2F2),
+                            border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.widthIn(max = 240.dp)
+                        ) {
+                            Text(
+                                text = radioState.statusMessage,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                color = Color(0xFFB91C1C),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    if (activeRoom != null) {
+                        val isTxRole = isEffectiveLeader
+                        val radioOn = radioState.isRadioOn
+                        val isTxSpeaking = isTxRole && radioOn && radioState.isTransmitterSpeaking
+                        val isMutawwifSpeakingNow =
+                            !isTxRole && (radioState.isRemoteSpeaking || (radioOn && radioState.isReceivingAudio))
+                        val showSpeakingBlink = isTxSpeaking || isMutawwifSpeakingNow
+
+                        val radioPulseTransition = rememberInfiniteTransition(label = "radioSoftBlink")
+                        val softPulseProgress by radioPulseTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 680),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "radioPulseProgress"
+                        )
+                        val blinkGlowAlpha = if (showSpeakingBlink) 0.45f + (0.55f * softPulseProgress) else 0f
+                        val buttonAlpha = if (showSpeakingBlink) 0.86f + (0.14f * softPulseProgress) else 1f
+                        val dotScale = if (showSpeakingBlink) 0.9f + (0.35f * softPulseProgress) else 1f
+
+                        val baseRadioBg = when {
+                            isTxRole && radioOn -> Color(0xFFDC2626)
+                            !isTxRole && radioOn && isMutawwifSpeakingNow -> Color(0xFF059669)
+                            !isTxRole && radioOn && radioState.isReceivingAudio -> Color(0xFF059669)
+                            !isTxRole && radioOn -> Color(0xFF047857)
+                            !isTxRole && !radioOn && isMutawwifSpeakingNow -> Color(0xFFD97706)
+                            !isTxRole && !radioOn && radioState.isRemoteTransmitting -> Color(0xFFB45309)
+                            else -> Color(0xFF1E293B)
+                        }
+                        val radioBg = baseRadioBg.copy(alpha = buttonAlpha)
+                        val radioBorderColor = when {
+                            isTxSpeaking -> Color(0xFFFDE68A).copy(alpha = blinkGlowAlpha)
+                            isMutawwifSpeakingNow && radioOn -> Color(0xFF6EE7B7).copy(alpha = blinkGlowAlpha)
+                            isMutawwifSpeakingNow -> Color(0xFFFDE68A).copy(alpha = blinkGlowAlpha)
+                            radioOn -> Color.White.copy(alpha = 0.45f)
+                            else -> Color.White.copy(alpha = 0.18f)
+                        }
+                        val radioTitle = when {
+                            isTxSpeaking -> "Pemancar · Berbicara"
+                            isTxRole && radioOn -> "Pemancar ON · Live"
+                            isTxRole -> "Pemancar Radio"
+                            radioOn && isMutawwifSpeakingNow ->
+                                "Berbicara: ${radioState.remoteTransmitterName.ifBlank { "Mutawwif" }}"
+                            radioOn && radioState.isRemoteTransmitting ->
+                                "Live: ${radioState.remoteTransmitterName.ifBlank { "Ketua" }}"
+                            radioOn -> "Radio ON · Siaga"
+                            isMutawwifSpeakingNow -> "Mutawwif Berbicara · ON"
+                            radioState.isRemoteTransmitting -> "Ketua Siaran · Nyalakan"
+                            else -> "Radio Penerima"
+                        }
+                        val radioSub = when {
+                            isTxSpeaking -> "Suara terkirim · ${radioState.listenerCount} ON"
+                            isTxRole && radioOn -> "${radioState.listenerCount} penerima ON"
+                            isTxRole -> "Siarkan langsung (tidak disimpan)"
+                            radioOn && isMutawwifSpeakingNow -> "Suara Mutawwif sedang masuk"
+                            radioOn && radioState.isRemoteTransmitting -> "Otomatis terdengar tanpa play"
+                            radioOn -> "Menunggu siaran ketua"
+                            isMutawwifSpeakingNow -> "Ketuk ON untuk langsung dengar"
+                            radioState.isRemoteTransmitting ->
+                                "${radioState.remoteTransmitterName.ifBlank { "Ketua" }} sedang siaran"
+                            else -> "Nyalakan untuk dengar langsung"
+                        }
+                        val radioIcon = when {
+                            isTxRole -> Icons.Rounded.Radio
+                            radioOn -> Icons.Rounded.VolumeUp
+                            else -> Icons.Rounded.VolumeOff
+                        }
+
+                        Surface(
+                            onClick = toggleRadioWithPermission,
+                            shape = RoundedCornerShape(14.dp),
+                            color = radioBg,
+                            contentColor = Color.White,
+                            border = BorderStroke(if (showSpeakingBlink) 2.dp else 1.dp, radioBorderColor),
+                            shadowElevation = if (showSpeakingBlink) 10.dp else 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = radioIcon,
+                                        contentDescription = radioTitle,
+                                        tint = if (showSpeakingBlink) Color(0xFFFDE68A) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    if (showSpeakingBlink) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .scale(dotScale)
+                                                .size(7.dp)
+                                                .background(
+                                                    color = Color(0xFFFDE68A).copy(alpha = blinkGlowAlpha),
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = radioTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = radioSub,
+                                        fontSize = 9.sp,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (radioOn) Color.White else Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PowerSettingsNew,
+                                            contentDescription = null,
+                                            tint = if (radioOn) baseRadioBg else Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (radioOn) "ON" else "OFF",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 10.sp,
+                                            color = if (radioOn) baseRadioBg else Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Surface(
                         onClick = { showChatSheet = true },
                         shape = RoundedCornerShape(14.dp),

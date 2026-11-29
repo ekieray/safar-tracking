@@ -762,6 +762,19 @@ data class FamilyMonitorSnapshot(
     val lastSyncLabel: String = "Menghubungkan..."
 )
 
+data class RadioUiState(
+    val isRadioOn: Boolean = false,
+    val isTransmitter: Boolean = false,
+    val isConnected: Boolean = false,
+    val isTransmitterSpeaking: Boolean = false,
+    val isRemoteTransmitting: Boolean = false,
+    val isRemoteSpeaking: Boolean = false,
+    val remoteTransmitterName: String = "",
+    val listenerCount: Int = 0,
+    val isReceivingAudio: Boolean = false,
+    val statusMessage: String? = null
+)
+
 data class ConvoyUiState(
     val selectedRole: UserRole? = null,
     val vehicleProfile: VehicleProfile = VehicleProfile(),
@@ -780,6 +793,7 @@ data class ConvoyUiState(
     val recordingSeconds: Int = 0,
     val playingMessageId: String? = null,
     val voiceStatusMessage: String? = null,
+    val radioState: RadioUiState = RadioUiState(),
     val isPickingDestinationOnMap: Boolean = false,
     val isPickingCheckpointOnMap: Boolean = false,
     val pendingCheckpointName: String = "",

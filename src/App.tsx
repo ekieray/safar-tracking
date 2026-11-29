@@ -49,6 +49,7 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
+import { LiveRadioHookState, useLiveRadio } from './hooks/useLiveRadio';
 import {
   addRoomCheckpoint,
   addSyncedRoomActivity,
@@ -1011,6 +1012,26 @@ export default function App() {
   const authUserRef = useRef<User | null>(authUser);
   authUserRef.current = authUser;
   const handleFinishAndSaveTripRef = useRef<(opts?: { autoEndedByLeader?: boolean }) => void>(() => {});
+
+  const isEffectiveLeaderForRadio = activeRoom?.isSyncedRoom && authUser
+    ? isRoomEffectiveLeader(activeRoom, authUser.uid)
+    : activeRoom?.leaderTroubleActive
+      ? Boolean(
+          activeRoom.members.find((m) => m.isCurrentUser) &&
+            activeRoom.actingLeaderUid &&
+            activeRoom.members.find((m) => m.isCurrentUser)?.id === activeRoom.actingLeaderUid
+        )
+      : selectedRole === 'TOUR_LEADER';
+
+  const liveRadio: LiveRadioHookState = useLiveRadio({
+    roomId: currentRoute === 'live_map' ? activeRoom?.roomId || null : null,
+    role: isEffectiveLeaderForRadio ? 'transmitter' : 'receiver',
+    userName:
+      localUserName ||
+      vehicleProfile.fullName ||
+      (isEffectiveLeaderForRadio ? 'Ketua Rombongan' : 'Anggota'),
+    clientId: authUser?.uid || localUserEmail || 'web-client',
+  });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -5673,6 +5694,8 @@ export default function App() {
                         missingPilgrimAlert={missingPilgrimAlert}
                         isMissingPilgrimSimActive={isMissingPilgrimSimActive}
                         onToggleMissingPilgrimSim={handleToggleMissingPilgrimSim}
+                        radioState={liveRadio}
+                        onToggleRadio={() => void liveRadio.toggleRadio()}
                         myFamilyLink={myFamilyLink}
                         isGeneratingFamilyLink={isGeneratingFamilyLink}
                         familyLinkError={familyLinkError}

@@ -6,6 +6,7 @@ import type { Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 import fs from 'node:fs';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -687,6 +688,314 @@ async function startServer() {
   });
   server.requestTimeout = 90_000;
   server.headersTimeout = 65_000;
+
+  // Ephemeral Walkie-Talkie / Radio Relay (/ws/radio) — no audio stored or persisted
+  type RadioRole = 'transmitter' | 'receiver';
+  interface RadioPeer {
+    ws: WebSocket;
+    roomId: string;
+    clientId: string;
+    userName: string;
+    role: RadioRole;
+    transmitting: boolean;
+    speaking: boolean;
+    receiverEnabled: boolean;
+    isAlive: boolean;
+  }
+
+  const radioRooms = new Map<string, Set<RadioPeer>>();
+  const radioWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 65_536,
+  });
+
+  const sanitizeRoomChannel = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32);
+  };
+
+  const sanitizeDisplayName = (raw: unknown, fallback: string): string => {
+    if (typeof raw !== 'string') return fallback;
+    const cleaned = raw.trim().slice(0, 50);
+    return cleaned || fallback;
+  };
+
+  const broadcastRadioRoomState = (roomId: string) => {
+    const peers = radioRooms.get(roomId);
+    if (!peers || peers.size === 0) return;
+
+    let activeTransmitter: RadioPeer | null = null;
+    let listenerCount = 0;
+    for (const peer of peers) {
+      if (peer.ws.readyState !== WebSocket.OPEN) continue;
+      if (peer.role === 'transmitter' && peer.transmitting) {
+        activeTransmitter = peer;
+      }
+      if (peer.role === 'receiver' && peer.receiverEnabled) {
+        listenerCount += 1;
+      }
+    }
+
+    const payload = JSON.stringify({
+      type: 'radio:state',
+      roomId,
+      isTransmitting: Boolean(activeTransmitter),
+      isTransmitterSpeaking: Boolean(activeTransmitter && activeTransmitter.speaking),
+      transmitterName: activeTransmitter ? activeTransmitter.userName : '',
+      listenerCount,
+      onlineCount: peers.size,
+    });
+
+    for (const peer of peers) {
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        peer.ws.send(payload);
+      }
+    }
+  };
+
+  const detachRadioPeer = (peer: RadioPeer | null) => {
+    if (!peer || !peer.roomId) return;
+    const peers = radioRooms.get(peer.roomId);
+    if (!peers) return;
+    peers.delete(peer);
+    if (peers.size === 0) {
+      radioRooms.delete(peer.roomId);
+    } else {
+      broadcastRadioRoomState(peer.roomId);
+    }
+  };
+
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const host = req.headers.host || 'localhost';
+      const parsed = new URL(req.url || '/', `http://${host}`);
+      if (parsed.pathname !== '/ws/radio' && parsed.pathname !== '/ws/radio/') {
+        return;
+      }
+      radioWss.handleUpgrade(req, socket, head, (ws) => {
+        radioWss.emit('connection', ws);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  radioWss.on('connection', (ws: WebSocket) => {
+    let currentPeer: RadioPeer | null = null;
+
+    ws.on('pong', () => {
+      if (currentPeer) {
+        currentPeer.isAlive = true;
+      }
+    });
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        if (
+          !currentPeer ||
+          !currentPeer.roomId ||
+          currentPeer.role !== 'transmitter' ||
+          !currentPeer.transmitting
+        ) {
+          return;
+        }
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data)
+            : Buffer.from(data as ArrayBuffer);
+        if (buf.length === 0 || buf.length > 32_768) {
+          return;
+        }
+        const peers = radioRooms.get(currentPeer.roomId);
+        if (!peers) return;
+        for (const target of peers) {
+          if (
+            target !== currentPeer &&
+            target.role === 'receiver' &&
+            target.receiverEnabled &&
+            target.ws.readyState === WebSocket.OPEN
+          ) {
+            target.ws.send(buf, { binary: true });
+          }
+        }
+        return;
+      }
+
+      const rawText = typeof data === 'string' ? data : data.toString('utf8');
+      if (rawText.length > 4096) return;
+      let msg: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(rawText);
+        if (!parsed || typeof parsed !== 'object') return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const msgType = typeof msg.type === 'string' ? msg.type : '';
+      if (msgType === 'radio:ping') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'radio:pong' }));
+        }
+        return;
+      }
+
+      if (msgType === 'radio:join') {
+        const roomId = sanitizeRoomChannel(msg.roomId);
+        if (roomId.length < 3) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'radio:error',
+                error: 'Kode room radio tidak valid.',
+              })
+            );
+          }
+          return;
+        }
+        const role: RadioRole =
+          msg.role === 'transmitter' ? 'transmitter' : 'receiver';
+        const clientId =
+          typeof msg.clientId === 'string'
+            ? msg.clientId.trim().slice(0, 64)
+            : `peer-${Date.now()}`;
+        const userName = sanitizeDisplayName(
+          msg.userName,
+          role === 'transmitter' ? 'Ketua Rombongan' : 'Anggota'
+        );
+        const enabled = Boolean(msg.enabled);
+
+        if (currentPeer && currentPeer.roomId !== roomId) {
+          detachRadioPeer(currentPeer);
+          currentPeer = null;
+        }
+
+        if (!currentPeer) {
+          currentPeer = {
+            ws,
+            roomId,
+            clientId,
+            userName,
+            role,
+            transmitting: role === 'transmitter' && enabled,
+            speaking: false,
+            receiverEnabled: role === 'receiver' && enabled,
+            isAlive: true,
+          };
+          let peers = radioRooms.get(roomId);
+          if (!peers) {
+            peers = new Set<RadioPeer>();
+            radioRooms.set(roomId, peers);
+          }
+          peers.add(currentPeer);
+        } else {
+          currentPeer.role = role;
+          currentPeer.userName = userName;
+          currentPeer.clientId = clientId;
+          currentPeer.transmitting = role === 'transmitter' && enabled;
+          if (!currentPeer.transmitting) {
+            currentPeer.speaking = false;
+          }
+          currentPeer.receiverEnabled = role === 'receiver' && enabled;
+          currentPeer.isAlive = true;
+        }
+
+        if (currentPeer.role === 'transmitter' && currentPeer.transmitting) {
+          const peers = radioRooms.get(roomId);
+          if (peers) {
+            for (const other of peers) {
+              if (other !== currentPeer && other.role === 'transmitter') {
+                other.transmitting = false;
+                other.speaking = false;
+              }
+            }
+          }
+        }
+
+        broadcastRadioRoomState(roomId);
+        return;
+      }
+
+      if (msgType === 'radio:toggle' && currentPeer) {
+        const enabled = Boolean(msg.enabled);
+        if (currentPeer.role === 'transmitter') {
+          currentPeer.transmitting = enabled;
+          if (!enabled) {
+            currentPeer.speaking = false;
+          }
+          if (enabled) {
+            const peers = radioRooms.get(currentPeer.roomId);
+            if (peers) {
+              for (const other of peers) {
+                if (other !== currentPeer && other.role === 'transmitter') {
+                  other.transmitting = false;
+                  other.speaking = false;
+                }
+              }
+            }
+          }
+        } else {
+          currentPeer.receiverEnabled = enabled;
+        }
+        broadcastRadioRoomState(currentPeer.roomId);
+        return;
+      }
+
+      if (msgType === 'radio:speaking' && currentPeer) {
+        if (currentPeer.role !== 'transmitter' || !currentPeer.transmitting) {
+          return;
+        }
+        const nextSpeaking = Boolean(msg.speaking);
+        if (currentPeer.speaking !== nextSpeaking) {
+          currentPeer.speaking = nextSpeaking;
+          broadcastRadioRoomState(currentPeer.roomId);
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      detachRadioPeer(currentPeer);
+      currentPeer = null;
+    });
+
+    ws.on('error', () => {
+      detachRadioPeer(currentPeer);
+      currentPeer = null;
+    });
+  });
+
+  const radioHeartbeat = setInterval(() => {
+    for (const [roomId, peers] of radioRooms.entries()) {
+      for (const peer of peers) {
+        if (peer.ws.readyState !== WebSocket.OPEN || !peer.isAlive) {
+          peers.delete(peer);
+          try {
+            peer.ws.terminate();
+          } catch {
+            // Ignore terminate errors
+          }
+          continue;
+        }
+        peer.isAlive = false;
+        try {
+          peer.ws.ping();
+        } catch {
+          peers.delete(peer);
+        }
+      }
+      if (peers.size === 0) {
+        radioRooms.delete(roomId);
+      } else {
+        broadcastRadioRoomState(roomId);
+      }
+    }
+  }, 25_000);
+
+  server.on('close', () => {
+    clearInterval(radioHeartbeat);
+    radioWss.close();
+  });
 }
 
 startServer().catch((err) => {

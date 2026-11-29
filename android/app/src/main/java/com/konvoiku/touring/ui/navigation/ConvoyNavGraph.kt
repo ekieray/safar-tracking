@@ -541,6 +541,7 @@ fun ConvoyNavGraph(
                 recordingSeconds = uiState.recordingSeconds,
                 playingMessageId = uiState.playingMessageId,
                 voiceStatusMessage = uiState.voiceStatusMessage,
+                radioState = uiState.radioState,
                 isPickingDestinationOnMap = uiState.isPickingDestinationOnMap,
                 isPickingCheckpointOnMap = uiState.isPickingCheckpointOnMap,
                 pendingCheckpointName = uiState.pendingCheckpointName,
@@ -609,6 +610,7 @@ fun ConvoyNavGraph(
                 onStartVoiceRecord = viewModel::startVoiceRecording,
                 onStopVoiceRecord = { viewModel.stopAndSendVoiceRecording() },
                 onToggleVoicePlay = viewModel::toggleVoicePlayback,
+                onToggleRadio = viewModel::toggleLiveRadio,
                 onUpdateOwnCondition = viewModel::updateOwnConditionStatus,
                 onAssignSweeper = viewModel::assignSweeper,
                 onFinishAndSaveTrip = {
@@ -620,6 +622,7 @@ fun ConvoyNavGraph(
                     }
                 },
                 onExitRoom = {
+                    viewModel.turnOffLiveRadio()
                     navController.popBackStack(
                         route = ConvoyRoute.RoleSelection.route,
                         inclusive = false

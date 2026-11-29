@@ -139,6 +139,9 @@ dependencies {
     implementation(libs.firebase.firestore.ktx)
     implementation(libs.firebase.auth.ktx)
 
+    // OkHttp WebSocket untuk Radio Transmitter & Receiver Real-Time
+    implementation(libs.okhttp)
+
     // Testing & Debug Tooling
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

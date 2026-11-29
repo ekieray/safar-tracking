@@ -33,6 +33,8 @@ import {
   Navigation,
   Pause,
   Play,
+  Power,
+  Radio,
   RefreshCw,
   Route,
   Search,
@@ -42,6 +44,7 @@ import {
   Shield,
   Square,
   Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
@@ -82,6 +85,7 @@ import { PrayerGuidePanel } from '../PrayerGuidePanel';
 import { RoomActivityChecklistPanel } from '../RoomActivityChecklistPanel';
 import { LiveGoogleConvoyMap } from '../map/LiveGoogleConvoyMap';
 import { GpsPermissionStatus } from '../../hooks/useDeviceGps';
+import { LiveRadioHookState } from '../../hooks/useLiveRadio';
 import {
   GooglePlaceSuggestion,
   searchGoogleAutocompleteSuggestions,
@@ -201,6 +205,8 @@ interface LiveTrackingMapViewProps {
   onGenerateFamilyLink?: () => void;
   onRegenerateFamilyLink?: () => void;
   onRevokeFamilyLink?: () => void;
+  radioState?: LiveRadioHookState;
+  onToggleRadio?: () => void;
 }
 
 function getMarkerTitle(member: ConvoyMember): string {
@@ -459,6 +465,8 @@ export function LiveTrackingMapView({
   onGenerateFamilyLink,
   onRegenerateFamilyLink,
   onRevokeFamilyLink,
+  radioState,
+  onToggleRadio,
 }: LiveTrackingMapViewProps) {
   const [isNavigationMode, setIsNavigationMode] = useState(true);
   const [isNavInfoHidden, setIsNavInfoHidden] = useState(true);
@@ -2004,13 +2012,142 @@ export function LiveTrackingMapView({
           </div>
         )}
 
-        {/* Bottom-Right Floating Emergency & Voice PTT Row (compact 1-row, clear of speedometer & top-right rail) */}
+        {/* Bottom-Right Floating Radio Transmitter/Receiver + Emergency & Voice PTT Row */}
         <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5">
-          {!showChatSheet && voiceStatusMessage && (
-            <div className="max-w-[220px] px-2.5 py-1.5 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A] border border-[#FECACA] dark:border-[#991B1B] text-[#B91C1C] dark:text-[#FCA5A5] text-[10px] font-medium shadow-md">
-              {voiceStatusMessage}
+          {!showChatSheet && (radioState?.radioStatusMessage || voiceStatusMessage) && (
+            <div className="max-w-[235px] px-2.5 py-1.5 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A] border border-[#FECACA] dark:border-[#991B1B] text-[#B91C1C] dark:text-[#FCA5A5] text-[10px] font-medium shadow-md">
+              {radioState?.radioStatusMessage || voiceStatusMessage}
             </div>
           )}
+
+          {activeRoom && radioState && onToggleRadio && (() => {
+            const isTxSpeaking = isEffectiveLeader && radioState.isRadioOn && radioState.isTransmitterSpeaking;
+            const isMutawwifSpeakingNow =
+              !isEffectiveLeader &&
+              (radioState.isRemoteSpeaking || (radioState.isRadioOn && radioState.isReceivingAudio));
+            const showSpeakingIndicator = isTxSpeaking || isMutawwifSpeakingNow;
+
+            return (
+              <button
+                type="button"
+                onClick={onToggleRadio}
+                aria-pressed={radioState.isRadioOn}
+                aria-label={
+                  isEffectiveLeader
+                    ? 'Toggle Pemancar Radio Ketua'
+                    : 'Toggle Penerima Radio Anggota'
+                }
+                className={`min-h-[40px] max-w-[250px] px-3 py-1.5 rounded-[14px] border shadow-lg flex items-center gap-2 text-left transition-all cursor-pointer ${
+                  isEffectiveLeader
+                    ? isTxSpeaking
+                      ? 'bg-[#DC2626] border-[#FDE68A] text-white ring-2 ring-[#FDE68A]/70 animate-radio-speaking'
+                      : radioState.isRadioOn
+                        ? 'bg-[#DC2626] border-[#FCA5A5] text-white'
+                        : 'bg-white/95 dark:bg-[#0C1E17]/95 border-[#D8E6DD] dark:border-[#1B3B2E] text-[#0B1F16] dark:text-[#ECFDF5]'
+                    : radioState.isRadioOn
+                      ? isMutawwifSpeakingNow
+                        ? 'bg-[#059669] border-[#6EE7B7] text-white ring-2 ring-[#6EE7B7]/75 animate-radio-rx-speaking'
+                        : radioState.isRemoteTransmitting
+                          ? 'bg-[#047857] border-[#6EE7B7] text-white'
+                          : 'bg-[#065F46] border-[#34D399]/60 text-white'
+                      : isMutawwifSpeakingNow
+                        ? 'bg-[#D97706] border-[#FDE68A] text-white ring-2 ring-[#FDE68A]/75 animate-radio-speaking'
+                        : radioState.isRemoteTransmitting
+                          ? 'bg-[#B45309] border-[#FCD34D] text-white'
+                          : 'bg-white/95 dark:bg-[#0C1E17]/95 border-[#D8E6DD] dark:border-[#1B3B2E] text-[#0B1F16] dark:text-[#ECFDF5]'
+                }`}
+              >
+                <div className="relative flex items-center justify-center shrink-0">
+                  {isEffectiveLeader ? (
+                    <Radio
+                      className={`w-4 h-4 ${
+                        isTxSpeaking
+                          ? 'animate-pulse text-[#FDE68A]'
+                          : radioState.isRadioOn
+                            ? 'text-white'
+                            : 'text-[#047857] dark:text-[#34D399]'
+                      }`}
+                    />
+                  ) : radioState.isRadioOn ? (
+                    <Volume2
+                      className={`w-4 h-4 ${
+                        isMutawwifSpeakingNow ? 'animate-pulse text-[#FDE68A]' : 'text-white'
+                      }`}
+                    />
+                  ) : (
+                    <VolumeX
+                      className={`w-4 h-4 ${
+                        isMutawwifSpeakingNow || radioState.isRemoteTransmitting
+                          ? 'animate-pulse text-[#FDE68A]'
+                          : 'text-[#4D6659] dark:text-[#9CC2AE]'
+                      }`}
+                    />
+                  )}
+                  {showSpeakingIndicator && (
+                    <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FDE68A] opacity-85" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FDE68A] ring-1 ring-black/20" />
+                    </span>
+                  )}
+                </div>
+
+                <div className="min-w-0 leading-tight">
+                  <p className="text-[11px] font-bold truncate">
+                    {isEffectiveLeader
+                      ? isTxSpeaking
+                        ? 'Pemancar · Berbicara'
+                        : radioState.isRadioOn
+                          ? 'Pemancar ON · Live'
+                          : 'Pemancar Radio'
+                      : radioState.isRadioOn
+                        ? isMutawwifSpeakingNow
+                          ? `Berbicara: ${radioState.remoteTransmitterName || 'Mutawwif'}`
+                          : radioState.isRemoteTransmitting
+                            ? `Live: ${radioState.remoteTransmitterName || 'Ketua'}`
+                            : 'Radio ON · Siaga'
+                        : isMutawwifSpeakingNow
+                          ? 'Mutawwif Berbicara · ON'
+                          : radioState.isRemoteTransmitting
+                            ? 'Ketua Siaran · Nyalakan'
+                            : 'Radio Penerima'}
+                  </p>
+                  <p
+                    className={`text-[9.5px] truncate font-mono tabular-nums ${
+                      radioState.isRadioOn || radioState.isRemoteTransmitting
+                        ? 'text-white/85'
+                        : 'text-[#4D6659] dark:text-[#9CC2AE]'
+                    }`}
+                  >
+                    {isEffectiveLeader
+                      ? isTxSpeaking
+                        ? `Suara terkirim · ${radioState.listenerCount} ON`
+                        : radioState.isRadioOn
+                          ? `${radioState.listenerCount} pendengar · Tanpa simpan`
+                          : `Siaran langsung (${radioState.listenerCount} ON)`
+                      : radioState.isRadioOn
+                        ? isMutawwifSpeakingNow
+                          ? 'Suara Mutawwif sedang masuk'
+                          : 'Suara ketua otomatis terdengar'
+                        : isMutawwifSpeakingNow
+                          ? 'Ketuk ON untuk langsung dengar'
+                          : 'Ketuk ON untuk dengar langsung'}
+                  </p>
+                </div>
+
+                <span
+                  className={`ml-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-extrabold tracking-wide shrink-0 flex items-center gap-0.5 ${
+                    radioState.isRadioOn
+                      ? 'bg-white text-[#0B1F16]'
+                      : 'bg-[#E5EFE9] dark:bg-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE]'
+                  }`}
+                >
+                  <Power className="w-2.5 h-2.5" />
+                  {radioState.isRadioOn ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            );
+          })()}
+
           <div className="flex items-center gap-1.5">
             <button
               type="button"

@@ -1,0 +1,746 @@
+package com.konvoiku.touring.data
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import com.konvoiku.touring.model.RadioUiState
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Ephemeral real-time Radio Transmitter & Receiver client over WebSocket (/ws/radio).
+ * - Audio format: 16 kHz, Mono, 16-bit signed PCM Little-Endian (3200 bytes / 100 ms chunk).
+ * - Interoperable seamlessly with the Web `useLiveRadio` hook.
+ * - Strictly ephemeral: no audio is ever saved to disk or persisted to Firestore.
+ */
+class LiveRadioClient(
+    private val appContext: Context,
+    private val onStateChanged: (RadioUiState) -> Unit
+) {
+    companion object {
+        private const val SAMPLE_RATE = 16_000
+        private const val CHUNK_BYTES = 3_200 // 1600 samples * 2 bytes (100ms)
+        private const val PING_INTERVAL_SEC = 20L
+        private const val RECONNECT_DELAY_MS = 2_500L
+        private const val RECEIVER_IDLE_MS = 480L
+        private const val SPEECH_RMS_THRESHOLD = 380.0
+    }
+
+    private val stateLock = Any()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val audioWriteExecutor = Executors.newSingleThreadExecutor()
+
+    private val okHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var isReleased = false
+
+    private var roomId: String = ""
+    private var webBaseUrl: String = ""
+    private var clientId: String = ""
+    private var userName: String = ""
+    private var isTransmitter: Boolean = false
+
+    private var currentState = RadioUiState()
+    private var webSocket: WebSocket? = null
+    private var reconnectFuture: ScheduledFuture<*>? = null
+    private var pingFuture: ScheduledFuture<*>? = null
+    private var rxIdleFuture: ScheduledFuture<*>? = null
+
+    private val isTxRunning = AtomicBoolean(false)
+    private var txThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+
+    private var audioTrack: AudioTrack? = null
+
+    fun updateSession(
+        roomId: String,
+        webBaseUrl: String,
+        clientId: String,
+        userName: String,
+        isTransmitter: Boolean
+    ) {
+        if (isReleased) return
+        val cleanRoom = roomId.trim()
+        val cleanBase = webBaseUrl.trim()
+        val cleanClient = clientId.trim().ifBlank { "android-user" }
+        val cleanName = userName.trim().ifBlank {
+            if (isTransmitter) "Ketua Rombongan" else "Anggota"
+        }
+
+        val shouldReconnect: Boolean
+        val shouldTurnOff: Boolean
+        val shouldResendJoin: Boolean
+
+        synchronized(stateLock) {
+            val roomChanged = cleanRoom != this.roomId
+            val baseChanged = cleanBase != this.webBaseUrl
+            val roleChanged = isTransmitter != this.isTransmitter
+            val identityChanged = cleanClient != this.clientId || cleanName != this.userName
+
+            this.roomId = cleanRoom
+            this.webBaseUrl = cleanBase
+            this.clientId = cleanClient
+            this.userName = cleanName
+            this.isTransmitter = isTransmitter
+
+            shouldTurnOff = roomChanged || roleChanged || cleanRoom.isEmpty()
+            shouldReconnect = roomChanged || baseChanged
+            shouldResendJoin = !shouldReconnect && (roleChanged || identityChanged)
+
+            if (shouldTurnOff) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    isTransmitter = isTransmitter,
+                    isTransmitterSpeaking = false,
+                    isRemoteTransmitting = false,
+                    isRemoteSpeaking = false,
+                    remoteTransmitterName = "",
+                    listenerCount = 0,
+                    isReceivingAudio = false,
+                    statusMessage = null
+                )
+            } else {
+                currentState = currentState.copy(isTransmitter = isTransmitter)
+            }
+            emitStateLocked()
+        }
+
+        if (shouldTurnOff) {
+            stopTransmitterAudio()
+            stopReceiverAudio()
+        }
+
+        if (cleanRoom.isEmpty()) {
+            disconnectSocket()
+            return
+        }
+
+        if (shouldReconnect) {
+            disconnectSocket()
+            connectSocket()
+        } else if (shouldResendJoin) {
+            sendJoinFrame()
+        }
+    }
+
+    fun toggleRadio() {
+        if (isReleased) return
+        val currentlyOn: Boolean
+        val activeRoom: String
+        val txMode: Boolean
+        synchronized(stateLock) {
+            currentlyOn = currentState.isRadioOn
+            activeRoom = roomId
+            txMode = isTransmitter
+        }
+        if (activeRoom.isEmpty()) return
+
+        if (currentlyOn) {
+            turnOffRadio()
+            return
+        }
+
+        if (txMode) {
+            val micGranted = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!micGranted) {
+                synchronized(stateLock) {
+                    currentState = currentState.copy(
+                        isRadioOn = false,
+                        statusMessage = "Izin mikrofon diperlukan agar Ketua Rombongan dapat memancarkan suara radio."
+                    )
+                    emitStateLocked()
+                }
+                return
+            }
+
+            if (startTransmitterAudio()) {
+                synchronized(stateLock) {
+                    currentState = currentState.copy(
+                        isRadioOn = true,
+                        statusMessage = null
+                    )
+                    emitStateLocked()
+                }
+                sendToggleFrame(true)
+            }
+        } else {
+            if (startReceiverAudio()) {
+                synchronized(stateLock) {
+                    currentState = currentState.copy(
+                        isRadioOn = true,
+                        statusMessage = null
+                    )
+                    emitStateLocked()
+                }
+                sendToggleFrame(true)
+            }
+        }
+    }
+
+    fun turnOffRadio() {
+        stopTransmitterAudio()
+        stopReceiverAudio()
+        synchronized(stateLock) {
+            currentState = currentState.copy(
+                isRadioOn = false,
+                isTransmitterSpeaking = false,
+                isReceivingAudio = false,
+                statusMessage = null
+            )
+            emitStateLocked()
+        }
+        sendToggleFrame(false)
+    }
+
+    fun release() {
+        isReleased = true
+        stopTransmitterAudio()
+        stopReceiverAudio()
+        disconnectSocket()
+        runCatching { scheduler.shutdownNow() }
+        runCatching { audioWriteExecutor.shutdownNow() }
+    }
+
+    private fun buildWebSocketUrl(baseUrl: String): String? {
+        val raw = baseUrl.trim()
+        if (raw.isEmpty()) return null
+        val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+        val scheme = when (parsed.scheme?.lowercase()) {
+            "https", "wss" -> "wss"
+            "http", "ws" -> "ws"
+            else -> return null
+        }
+        val authority = parsed.encodedAuthority ?: return null
+        return "$scheme://$authority/ws/radio"
+    }
+
+    private fun connectSocket() {
+        if (isReleased) return
+        val targetRoom: String
+        val targetBase: String
+        synchronized(stateLock) {
+            targetRoom = roomId
+            targetBase = webBaseUrl
+        }
+        if (targetRoom.isEmpty()) return
+
+        val wsUrl = buildWebSocketUrl(targetBase)
+        if (wsUrl == null) {
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isConnected = false,
+                    statusMessage = "URL server radio belum valid."
+                )
+                emitStateLocked()
+            }
+            return
+        }
+
+        val request = Request.Builder().url(wsUrl).build()
+        val socket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (isReleased) {
+                    webSocket.close(1000, "released")
+                    return
+                }
+                synchronized(stateLock) {
+                    if (this@LiveRadioClient.webSocket !== webSocket) return
+                    currentState = currentState.copy(
+                        isConnected = true,
+                        statusMessage = null
+                    )
+                    emitStateLocked()
+                }
+                sendJoinFrame()
+                startPingLoop(webSocket)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (isReleased) return
+                runCatching {
+                    val json = JSONObject(text)
+                    when (json.optString("type")) {
+                        "radio:state" -> {
+                            val remoteTx = json.optBoolean("isTransmitting", false)
+                            val remoteSpeaking = json.optBoolean("isTransmitterSpeaking", false)
+                            val txName = json.optString("transmitterName", "")
+                            val listeners = json.optInt("listenerCount", 0)
+                            synchronized(stateLock) {
+                                currentState = currentState.copy(
+                                    isRemoteTransmitting = remoteTx,
+                                    isRemoteSpeaking = remoteSpeaking,
+                                    remoteTransmitterName = txName,
+                                    listenerCount = listeners
+                                )
+                                emitStateLocked()
+                            }
+                        }
+                        "radio:error" -> {
+                            val errMsg = json.optString("error", "")
+                            if (errMsg.isNotBlank()) {
+                                synchronized(stateLock) {
+                                    currentState = currentState.copy(statusMessage = errMsg)
+                                    emitStateLocked()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (isReleased) return
+                val shouldPlay: Boolean
+                synchronized(stateLock) {
+                    shouldPlay = currentState.isRadioOn && !isTransmitter
+                }
+                if (!shouldPlay) return
+                val pcm = bytes.toByteArray()
+                if (pcm.isEmpty()) return
+                playIncomingPcmChunk(pcm)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                handleSocketClosed(webSocket, null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val diagMsg = when {
+                    response?.code == 302 ||
+                        t.message.orEmpty().contains("Expected HTTP 101", ignoreCase = true) ||
+                        targetBase.contains("ais-dev-", ignoreCase = true) ||
+                        targetBase.contains("ais-pre-", ignoreCase = true) ->
+                        "Radio live membutuhkan URL server Cloud Run publik (non-preview) pada konfigurasi server."
+                    else -> null
+                }
+                handleSocketClosed(webSocket, diagMsg)
+            }
+        })
+
+        synchronized(stateLock) {
+            webSocket = socket
+        }
+    }
+
+    private fun handleSocketClosed(closedSocket: WebSocket, diagnosticMessage: String?) {
+        val shouldScheduleReconnect: Boolean
+        synchronized(stateLock) {
+            if (webSocket !== closedSocket) return
+            webSocket = null
+            pingFuture?.cancel(false)
+            pingFuture = null
+            currentState = currentState.copy(
+                isConnected = false,
+                isReceivingAudio = false,
+                statusMessage = if (currentState.isRadioOn && diagnosticMessage != null) {
+                    diagnosticMessage
+                } else if (diagnosticMessage != null && currentState.statusMessage == null) {
+                    diagnosticMessage
+                } else {
+                    currentState.statusMessage
+                }
+            )
+            emitStateLocked()
+            shouldScheduleReconnect = !isReleased && roomId.isNotEmpty()
+        }
+
+        if (shouldScheduleReconnect) {
+            scheduleReconnect()
+        }
+    }
+
+    private fun scheduleReconnect() {
+        reconnectFuture?.cancel(false)
+        if (isReleased) return
+        reconnectFuture = runCatching {
+            scheduler.schedule({
+                if (!isReleased) {
+                    val hasRoom = synchronized(stateLock) { roomId.isNotEmpty() && webSocket == null }
+                    if (hasRoom) {
+                        connectSocket()
+                    }
+                }
+            }, RECONNECT_DELAY_MS, TimeUnit.MILLISECONDS)
+        }.getOrNull()
+    }
+
+    private fun startPingLoop(targetSocket: WebSocket) {
+        pingFuture?.cancel(false)
+        if (isReleased) return
+        pingFuture = runCatching {
+            scheduler.scheduleWithFixedDelay({
+                val active = synchronized(stateLock) { webSocket === targetSocket && !isReleased }
+                if (active) {
+                    targetSocket.send("""{"type":"radio:ping"}""")
+                }
+            }, PING_INTERVAL_SEC, PING_INTERVAL_SEC, TimeUnit.SECONDS)
+        }.getOrNull()
+    }
+
+    private fun disconnectSocket() {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+        pingFuture?.cancel(false)
+        pingFuture = null
+
+        val socketToClose: WebSocket?
+        synchronized(stateLock) {
+            socketToClose = webSocket
+            webSocket = null
+            currentState = currentState.copy(
+                isConnected = false,
+                isTransmitterSpeaking = false,
+                isRemoteTransmitting = false,
+                isRemoteSpeaking = false,
+                remoteTransmitterName = "",
+                listenerCount = 0,
+                isReceivingAudio = false
+            )
+            emitStateLocked()
+        }
+        runCatching { socketToClose?.close(1000, "leave_room") }
+    }
+
+    private fun sendJoinFrame() {
+        val payload: String
+        val socket: WebSocket?
+        synchronized(stateLock) {
+            if (roomId.isEmpty()) return
+            socket = webSocket
+            payload = JSONObject().apply {
+                put("type", "radio:join")
+                put("roomId", roomId)
+                put("clientId", clientId)
+                put("userName", userName)
+                put("role", if (isTransmitter) "transmitter" else "receiver")
+                put("enabled", currentState.isRadioOn)
+            }.toString()
+        }
+        socket?.send(payload)
+    }
+
+    private fun sendToggleFrame(enabled: Boolean) {
+        val socket = synchronized(stateLock) { webSocket } ?: return
+        val payload = JSONObject().apply {
+            put("type", "radio:toggle")
+            put("enabled", enabled)
+        }.toString()
+        socket.send(payload)
+    }
+
+    private fun sendSpeakingFrame(speaking: Boolean) {
+        val socket = synchronized(stateLock) { webSocket } ?: return
+        val payload = JSONObject().apply {
+            put("type", "radio:speaking")
+            put("speaking", speaking)
+        }.toString()
+        socket.send(payload)
+    }
+
+    private fun computePcm16Rms(pcm: ByteArray, length: Int): Double {
+        val evenLen = length - (length % 2)
+        if (evenLen <= 0) return 0.0
+        var sumSq = 0.0
+        var idx = 0
+        while (idx + 1 < evenLen) {
+            val lo = pcm[idx].toInt() and 0xFF
+            val hi = pcm[idx + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val d = sample.toDouble()
+            sumSq += d * d
+            idx += 2
+        }
+        val sampleCount = evenLen / 2
+        return if (sampleCount > 0) kotlin.math.sqrt(sumSq / sampleCount) else 0.0
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startTransmitterAudio(): Boolean {
+        stopTransmitterAudio()
+        val minBuffer = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) {
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    statusMessage = "Perangkat tidak mendukung perekaman audio radio 16kHz."
+                )
+                emitStateLocked()
+            }
+            return false
+        }
+        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 3)
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSize
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                ?: AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder?.release() }
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    statusMessage = "Gagal membuka mikrofon untuk pemancar radio."
+                )
+                emitStateLocked()
+            }
+            return false
+        }
+
+        if (AcousticEchoCanceler.isAvailable()) {
+            echoCanceler = runCatching {
+                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            noiseSuppressor = runCatching {
+                NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
+
+        audioRecord = recorder
+        isTxRunning.set(true)
+
+        val thread = Thread {
+            val chunk = ByteArray(CHUNK_BYTES)
+            var txSpeakingActive = false
+            var lastSpeechMs = 0L
+            runCatching { recorder.startRecording() }.onFailure {
+                isTxRunning.set(false)
+                return@Thread
+            }
+            while (isTxRunning.get() && !isReleased) {
+                var filled = 0
+                while (filled < CHUNK_BYTES && isTxRunning.get() && !isReleased) {
+                    val read = recorder.read(chunk, filled, CHUNK_BYTES - filled)
+                    if (read > 0) {
+                        filled += read
+                    } else {
+                        break
+                    }
+                }
+                val evenBytes = filled - (filled % 2)
+                if (evenBytes > 0 && isTxRunning.get()) {
+                    val now = System.currentTimeMillis()
+                    val rms = computePcm16Rms(chunk, evenBytes)
+                    if (rms >= SPEECH_RMS_THRESHOLD) {
+                        lastSpeechMs = now
+                        if (!txSpeakingActive) {
+                            txSpeakingActive = true
+                            synchronized(stateLock) {
+                                currentState = currentState.copy(isTransmitterSpeaking = true)
+                                emitStateLocked()
+                            }
+                            sendSpeakingFrame(true)
+                        }
+                    } else if (txSpeakingActive && now - lastSpeechMs >= RECEIVER_IDLE_MS) {
+                        txSpeakingActive = false
+                        synchronized(stateLock) {
+                            currentState = currentState.copy(isTransmitterSpeaking = false)
+                            emitStateLocked()
+                        }
+                        sendSpeakingFrame(false)
+                    }
+                    val socket = synchronized(stateLock) { webSocket }
+                    socket?.send(ByteString.of(chunk, 0, evenBytes))
+                }
+            }
+            if (txSpeakingActive) {
+                synchronized(stateLock) {
+                    currentState = currentState.copy(isTransmitterSpeaking = false)
+                    emitStateLocked()
+                }
+                sendSpeakingFrame(false)
+            }
+        }.apply {
+            name = "SafarRadioTx"
+            isDaemon = true
+            start()
+        }
+        txThread = thread
+        return true
+    }
+
+    private fun stopTransmitterAudio() {
+        isTxRunning.set(false)
+        runCatching { audioRecord?.stop() }
+        runCatching { txThread?.join(350) }
+        txThread = null
+        val wasSpeaking: Boolean
+        synchronized(stateLock) {
+            wasSpeaking = currentState.isTransmitterSpeaking
+            if (wasSpeaking) {
+                currentState = currentState.copy(isTransmitterSpeaking = false)
+                emitStateLocked()
+            }
+        }
+        if (wasSpeaking) {
+            sendSpeakingFrame(false)
+        }
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
+        runCatching { audioRecord?.release() }
+        audioRecord = null
+    }
+
+    private fun startReceiverAudio(): Boolean {
+        stopReceiverAudio()
+        val minBuffer = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) {
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    statusMessage = "Speaker perangkat tidak mendukung audio radio 16kHz."
+                )
+                emitStateLocked()
+            }
+            return false
+        }
+        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 4)
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull()
+
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track?.release() }
+            synchronized(stateLock) {
+                currentState = currentState.copy(
+                    isRadioOn = false,
+                    statusMessage = "Gagal mengaktifkan speaker penerima radio."
+                )
+                emitStateLocked()
+            }
+            return false
+        }
+
+        audioTrack = track
+        runCatching { track.play() }
+        return true
+    }
+
+    private fun stopReceiverAudio() {
+        rxIdleFuture?.cancel(false)
+        rxIdleFuture = null
+        val track = audioTrack
+        audioTrack = null
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun playIncomingPcmChunk(pcm: ByteArray) {
+        val evenLen = pcm.size - (pcm.size % 2)
+        if (evenLen <= 0) return
+        val track = audioTrack ?: return
+
+        val rms = computePcm16Rms(pcm, evenLen)
+        if (rms >= SPEECH_RMS_THRESHOLD) {
+            synchronized(stateLock) {
+                if (!currentState.isReceivingAudio) {
+                    currentState = currentState.copy(isReceivingAudio = true)
+                    emitStateLocked()
+                }
+            }
+            rxIdleFuture?.cancel(false)
+            rxIdleFuture = runCatching {
+                scheduler.schedule({
+                    synchronized(stateLock) {
+                        if (currentState.isReceivingAudio) {
+                            currentState = currentState.copy(isReceivingAudio = false)
+                            emitStateLocked()
+                        }
+                    }
+                }, RECEIVER_IDLE_MS, TimeUnit.MILLISECONDS)
+            }.getOrNull()
+        }
+
+        runCatching {
+            audioWriteExecutor.execute {
+                val activeTrack = audioTrack
+                if (activeTrack != null && activeTrack === track) {
+                    runCatching { activeTrack.write(pcm, 0, evenLen) }
+                }
+            }
+        }
+    }
+
+    private fun emitStateLocked() {
+        onStateChanged(currentState)
+    }
+}
