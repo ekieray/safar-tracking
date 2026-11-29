@@ -2021,9 +2021,13 @@ export function LiveTrackingMapView({
           )}
 
           {activeRoom && radioState && onToggleRadio && (() => {
-            const isTxSpeaking = isEffectiveLeader && radioState.isRadioOn && radioState.isTransmitterSpeaking;
+            const isRadioTransmitter = activeRoom.isSyncedRoom
+              ? isRoomCreator
+              : isEffectiveLeader;
+            const isTxSpeaking =
+              isRadioTransmitter && radioState.isRadioOn && radioState.isTransmitterSpeaking;
             const isMutawwifSpeakingNow =
-              !isEffectiveLeader &&
+              !isRadioTransmitter &&
               (radioState.isRemoteSpeaking || (radioState.isRadioOn && radioState.isReceivingAudio));
             const showSpeakingIndicator = isTxSpeaking || isMutawwifSpeakingNow;
 
@@ -2033,12 +2037,12 @@ export function LiveTrackingMapView({
                 onClick={onToggleRadio}
                 aria-pressed={radioState.isRadioOn}
                 aria-label={
-                  isEffectiveLeader
+                  isRadioTransmitter
                     ? 'Toggle Pemancar Radio Ketua'
                     : 'Toggle Penerima Radio Anggota'
                 }
                 className={`min-h-[40px] max-w-[250px] px-3 py-1.5 rounded-[14px] border shadow-lg flex items-center gap-2 text-left transition-all cursor-pointer ${
-                  isEffectiveLeader
+                  isRadioTransmitter
                     ? isTxSpeaking
                       ? 'bg-[#DC2626] border-[#FDE68A] text-white ring-2 ring-[#FDE68A]/70 animate-radio-speaking'
                       : radioState.isRadioOn
@@ -2058,7 +2062,7 @@ export function LiveTrackingMapView({
                 }`}
               >
                 <div className="relative flex items-center justify-center shrink-0">
-                  {isEffectiveLeader ? (
+                  {isRadioTransmitter ? (
                     <Radio
                       className={`w-4 h-4 ${
                         isTxSpeaking
@@ -2093,7 +2097,7 @@ export function LiveTrackingMapView({
 
                 <div className="min-w-0 leading-tight">
                   <p className="text-[11px] font-bold truncate">
-                    {isEffectiveLeader
+                    {isRadioTransmitter
                       ? isTxSpeaking
                         ? 'Pemancar · Berbicara'
                         : radioState.isRadioOn
@@ -2118,7 +2122,7 @@ export function LiveTrackingMapView({
                         : 'text-[#4D6659] dark:text-[#9CC2AE]'
                     }`}
                   >
-                    {isEffectiveLeader
+                    {isRadioTransmitter
                       ? isTxSpeaking
                         ? `Suara terkirim · ${radioState.listenerCount} ON`
                         : radioState.isRadioOn

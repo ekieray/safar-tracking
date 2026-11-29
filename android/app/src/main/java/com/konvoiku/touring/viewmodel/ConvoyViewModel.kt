@@ -287,7 +287,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     if (room == null) {
                         RadioSessionKey()
                     } else {
-                        val isTx = isEffectiveLeaderForState(state) && !state.isFamilyAccount
+                        val isTx = isRadioTransmitterForState(state)
                         val selfName = state.vehicleProfile.fullName.trim()
                             .ifBlank { state.authUserName.trim() }
                             .ifBlank { if (isTx) "Ketua Rombongan" else "Anggota" }
@@ -328,7 +328,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     val selfName = state.vehicleProfile.fullName.trim()
                         .ifBlank { state.authUserName.trim() }
                         .ifBlank { "Anggota" }
-                    val isTx = isEffectiveLeaderForState(state) && !state.isFamilyAccount
+                    val isTx = isRadioTransmitterForState(state)
                     state.activeRoom?.let { room ->
                         liveRadioClient.updateSession(
                             roomId = room.roomId,
@@ -566,52 +566,62 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     recomputeAndCommitRoom(movedMembers)
-                } else if (room != null && room.isSyncedRoom && !room.leaderTroubleActive) {
+                } else if (room != null && room.isSyncedRoom) {
                     val nowMs = System.currentTimeMillis()
+                    val currentUid = syncRepo.currentUid()
                     val leaderMember = room.members.firstOrNull {
                         (room.leaderUid.isNotBlank() && it.id == room.leaderUid) ||
                             it.role == UserRole.TOUR_LEADER
                     }
-                    val staleLeader = leaderMember != null &&
+                    val isManualSim = room.leaderTroubleReason.contains("Simulasi", ignoreCase = true)
+                    if (room.leaderTroubleActive &&
+                        !isManualSim &&
+                        leaderMember != null &&
+                        currentUid == leaderMember.id &&
+                        leaderMember.connectionStatus == ConnectionStatus.CONNECTED &&
+                        leaderMember.conditionStatus == MemberConditionStatus.AMAN &&
                         leaderMember.lastUpdatedEpochMs > 0L &&
-                        (nowMs - leaderMember.lastUpdatedEpochMs > 18_000L)
-                    val leaderHasTrouble = leaderMember != null && (
-                        leaderMember.connectionStatus == ConnectionStatus.OFFLINE ||
-                            leaderMember.conditionStatus == MemberConditionStatus.MOGOK ||
-                            leaderMember.conditionStatus == MemberConditionStatus.SOS ||
-                            staleLeader
-                        )
-                    val targetCoLeader = room.coLeaderUid.ifBlank {
-                        GeoUtils.selectClosestCoLeader(room.members, leaderMember?.id).coLeaderUid.orEmpty()
-                    }
-                    if (leaderHasTrouble && targetCoLeader.isNotBlank() && nowMs - lastFailoverAttemptMs > 8_000L) {
-                        val currentUid = syncRepo.currentUid()
-                        if (currentUid != null && currentUid != leaderMember?.id) {
-                            lastFailoverAttemptMs = nowMs
-                            val reason = when {
-                                leaderMember?.conditionStatus == MemberConditionStatus.MOGOK ->
-                                    "Kendaraan Leader mengalami mogok"
-                                leaderMember?.conditionStatus == MemberConditionStatus.SOS ->
-                                    "Leader mengirim sinyal darurat SOS"
-                                else ->
-                                    "HP Leader kehilangan sinyal / tidak aktif (>18 dtk)"
-                            }
-                            if (room.coLeaderUid != targetCoLeader) {
-                                syncRepo.updateCoLeaderUid(room.roomId, targetCoLeader)
-                            }
-                            val ok = syncRepo.triggerLeaderFailover(room.roomId, targetCoLeader, reason)
-                            if (ok) {
-                                val promotedName = room.members.firstOrNull { it.id == targetCoLeader }?.fullName ?: "Co-Leader"
-                                val sysMsg = RoomMessage(
-                                    id = "failover-${UUID.randomUUID()}",
-                                    senderId = "system",
-                                    senderName = "Sistem Failover",
-                                    senderVehicle = "",
-                                    type = ChatMessageType.SYSTEM,
-                                    textContent = "Leader gangguan ($reason). Co-Leader $promotedName otomatis mengambil alih sebagai Plt. Leader & TomTom API.",
-                                    timestampLabel = currentClockLabel()
-                                )
-                                syncRepo.sendMessage(room.roomId, currentUid, sysMsg)
+                        (nowMs - leaderMember.lastUpdatedEpochMs in 1L..20_000L)
+                    ) {
+                        syncRepo.reclaimOriginalLeader(room.roomId, leaderMember.id)
+                    } else if (!room.leaderTroubleActive) {
+                        val staleLeader = leaderMember != null &&
+                            leaderMember.lastUpdatedEpochMs > 0L &&
+                            (nowMs - leaderMember.lastUpdatedEpochMs > 120_000L)
+                        val leaderHasTrouble = leaderMember != null && (
+                            leaderMember.connectionStatus == ConnectionStatus.OFFLINE ||
+                                leaderMember.conditionStatus == MemberConditionStatus.MOGOK ||
+                                staleLeader
+                            )
+                        val targetCoLeader = room.coLeaderUid.ifBlank {
+                            GeoUtils.selectClosestCoLeader(room.members, leaderMember?.id).coLeaderUid.orEmpty()
+                        }
+                        if (leaderHasTrouble && targetCoLeader.isNotBlank() && nowMs - lastFailoverAttemptMs > 8_000L) {
+                            if (currentUid != null && currentUid != leaderMember?.id) {
+                                lastFailoverAttemptMs = nowMs
+                                val reason = when {
+                                    leaderMember?.conditionStatus == MemberConditionStatus.MOGOK ->
+                                        "Kendaraan Leader mengalami kendala"
+                                    else ->
+                                        "HP Mutawwif tidak mengirim pembaruan lokasi (>2 mnt)"
+                                }
+                                if (room.coLeaderUid != targetCoLeader) {
+                                    syncRepo.updateCoLeaderUid(room.roomId, targetCoLeader)
+                                }
+                                val ok = syncRepo.triggerLeaderFailover(room.roomId, targetCoLeader, reason)
+                                if (ok) {
+                                    val promotedName = room.members.firstOrNull { it.id == targetCoLeader }?.fullName ?: "Co-Leader"
+                                    val sysMsg = RoomMessage(
+                                        id = "failover-${UUID.randomUUID()}",
+                                        senderId = "system",
+                                        senderName = "Sistem Failover",
+                                        senderVehicle = "",
+                                        type = ChatMessageType.SYSTEM,
+                                        textContent = "Mutawwif gangguan ($reason). Wakil $promotedName otomatis menjadi Plt. Pembimbing navigasi.",
+                                        timestampLabel = currentClockLabel()
+                                    )
+                                    syncRepo.sendMessage(room.roomId, currentUid, sysMsg)
+                                }
                             }
                         }
                     }
@@ -2816,6 +2826,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun isCurrentUserEffectiveLeader(): Boolean = isEffectiveLeaderForState(_uiState.value)
+
+    private fun isRadioTransmitterForState(state: ConvoyUiState): Boolean {
+        if (state.isFamilyAccount) return false
+        val room = state.activeRoom ?: return state.selectedRole == UserRole.TOUR_LEADER
+        val self = room.members.find { it.isCurrentUser }
+        if (room.isSyncedRoom) {
+            val uid = syncRepo.currentUid()
+            if (uid != null && room.leaderUid.isNotBlank()) return uid == room.leaderUid
+            return self?.role == UserRole.TOUR_LEADER
+        }
+        return isEffectiveLeaderForState(state)
+    }
 
     fun isCurrentUserRoomCreator(): Boolean {
         val state = _uiState.value

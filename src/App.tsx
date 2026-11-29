@@ -1023,7 +1023,7 @@ export default function App() {
   const handleFinishAndSaveTripRef = useRef<(opts?: { autoEndedByLeader?: boolean }) => void>(() => {});
 
   const isEffectiveLeaderForRadio = activeRoom?.isSyncedRoom && authUser
-    ? isRoomEffectiveLeader(activeRoom, authUser.uid)
+    ? isRoomCreatorUser(activeRoom, authUser.uid, selectedRole)
     : activeRoom?.leaderTroubleActive
       ? Boolean(
           activeRoom.members.find((m) => m.isCurrentUser) &&
@@ -1844,18 +1844,37 @@ export default function App() {
         origLeader?.lastUpdatedMs && origLeader.lastUpdatedMs > 0
           ? nowMs - origLeader.lastUpdatedMs
           : 0;
+      const isManualSim = Boolean(
+        room.leaderTroubleReason &&
+          room.leaderTroubleReason.toLowerCase().includes('simulasi')
+      );
+
+      if (
+        room.leaderTroubleActive &&
+        !isManualSim &&
+        origLeader &&
+        origLeader.connectionStatus === 'CONNECTED' &&
+        origLeader.conditionStatus === 'AMAN' &&
+        staleMs > 0 &&
+        staleMs < 20_000 &&
+        origLeader.id === user.uid
+      ) {
+        recoverOriginalLeader(room.roomId, room.leaderUid).catch(() => {});
+        return;
+      }
+
       const isLeaderTroubled =
         Boolean(origLeader) &&
         (origLeader?.connectionStatus === 'OFFLINE' ||
           origLeader?.conditionStatus === 'MOGOK' ||
-          origLeader?.conditionStatus === 'SOS' ||
-          staleMs > 18_000);
+          staleMs > 120_000);
 
       if (
         isLeaderTroubled &&
         !room.leaderTroubleActive &&
         room.coLeaderUid &&
-        (room.coLeaderUid === user.uid || staleMs > 23_000)
+        origLeader?.id !== user.uid &&
+        (room.coLeaderUid === user.uid || staleMs > 130_000)
       ) {
         const coLeader = room.members.find((m) => m.id === room.coLeaderUid);
         const reason =
@@ -1863,7 +1882,7 @@ export default function App() {
             ? 'Sinyal Mutawwif terputus'
             : origLeader?.conditionStatus === 'MOGOK'
               ? 'HP/Kondisi Mutawwif mengalami kendala'
-              : 'HP Mutawwif kehilangan sinyal atau baterai habis';
+              : 'HP Mutawwif tidak mengirim pembaruan lokasi (>2 mnt)';
         triggerCoLeaderFailover(room.roomId, room.coLeaderUid, reason)
           .then(() => {
             if (room.coLeaderUid === user.uid) {

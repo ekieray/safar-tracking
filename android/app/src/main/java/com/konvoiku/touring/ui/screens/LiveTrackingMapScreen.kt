@@ -417,8 +417,14 @@ fun LiveTrackingMapScreen(
         onToggleRadio()
     }
 
+    val isRadioTransmitter = if (activeRoom?.isSyncedRoom == true) {
+        isRoomCreator
+    } else {
+        isEffectiveLeader
+    }
+
     val toggleRadioWithPermission: () -> Unit = {
-        if (radioState.isRadioOn || !isEffectiveLeader) {
+        if (radioState.isRadioOn || !isRadioTransmitter) {
             onToggleRadio()
         } else {
             val granted = ContextCompat.checkSelfPermission(
@@ -1937,7 +1943,7 @@ fun LiveTrackingMapScreen(
                     }
 
                     if (activeRoom != null) {
-                        val isTxRole = isEffectiveLeader
+                        val isTxRole = isRadioTransmitter
                         val radioOn = radioState.isRadioOn
                         val isTxSpeaking = isTxRole && radioOn && radioState.isTransmitterSpeaking
                         val isMutawwifSpeakingNow =
