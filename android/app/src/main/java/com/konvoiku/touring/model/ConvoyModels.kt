@@ -3,7 +3,226 @@ package com.konvoiku.touring.model
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
+
+enum class PlanTier(val id: String, val displayName: String) {
+    FREE("FREE", "Layanan Gratis"),
+    MONTHLY("MONTHLY", "Member Bulanan"),
+    ANNUAL("ANNUAL", "Member Tahunan");
+
+    companion object {
+        fun fromId(raw: String?): PlanTier =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: FREE
+    }
+}
+
+enum class SubscriptionStatus(val id: String) {
+    ACTIVE("ACTIVE"),
+    EXPIRED("EXPIRED"),
+    CANCELLED("CANCELLED");
+
+    companion object {
+        fun fromId(raw: String?): SubscriptionStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: ACTIVE
+    }
+}
+
+data class UserSubscription(
+    val uid: String = "",
+    val planTier: PlanTier = PlanTier.FREE,
+    val status: SubscriptionStatus = SubscriptionStatus.ACTIVE,
+    val startedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val assignedByEmail: String = "",
+    val note: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+data class RoomCreationUsage(
+    val usageId: String = "",
+    val uid: String = "",
+    val monthKey: String = "",
+    val roomsCreatedCount: Int = 0,
+    val lastRoomId: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+data class PlanEntitlements(
+    val tier: PlanTier,
+    val name: String,
+    val tagline: String,
+    val priceLabel: String,
+    val billingCycleLabel: String,
+    val maxMembersPerRoom: Int,
+    val maxRoomsPerMonth: Int?,
+    val maxConcurrentActiveRooms: Int?,
+    val roomDurationLimitHours: Int?,
+    val maxDestinationStops: Int,
+    val canUseRadioTransmitter: Boolean,
+    val canUseVoiceNotes: Boolean,
+    val canUsePriorityBroadcast: Boolean,
+    val canUseCoLeaderFailover: Boolean,
+    val canUseFamilyMonitor: Boolean,
+    val aiDailyQuota: Int,
+    val maxSavedTripsLocal: Int?,
+    val canExportTrips: Boolean,
+    val sosAlwaysFree: Boolean = true
+)
+
+data class RoomExpiryEvaluation(
+    val hasExpiry: Boolean = false,
+    val isExpired: Boolean = false,
+    val isInUpgradeWarningWindow: Boolean = false,
+    val remainingMs: Long = Long.MAX_VALUE,
+    val remainingMinutes: Int = Int.MAX_VALUE,
+    val remainingLabel: String = "Tanpa Batas",
+    val warningSlotIndex: Int = -1
+)
+
+object SubscriptionPlanCatalog {
+    const val FREE_ROOM_MAX_MEMBERS = 5 // 1 Ketua Rombongan + 4 Anggota
+    const val FREE_ROOM_MONTHLY_LIMIT = 3
+    const val FREE_ROOM_DURATION_MS = 12L * 60L * 60L * 1000L
+    const val FREE_ROOM_WARNING_WINDOW_MS = 60L * 60L * 1000L // jam ke-11 (sisa <= 60 menit)
+    const val FREE_ROOM_WARNING_INTERVAL_MS = 15L * 60L * 1000L // setiap 15 menit
+    const val MONTHLY_DURATION_MS = 30L * 24L * 60L * 60L * 1000L
+    const val ANNUAL_DURATION_MS = 365L * 24L * 60L * 60L * 1000L
+
+    private val freeEntitlements = PlanEntitlements(
+        tier = PlanTier.FREE,
+        name = "Layanan Gratis",
+        tagline = "Uji coba & rombongan keluarga kecil (1 Ketua + 4 Anggota)",
+        priceLabel = "Rp 0",
+        billingCycleLabel = "Gratis Selamanya",
+        maxMembersPerRoom = FREE_ROOM_MAX_MEMBERS,
+        maxRoomsPerMonth = FREE_ROOM_MONTHLY_LIMIT,
+        maxConcurrentActiveRooms = 1,
+        roomDurationLimitHours = 12,
+        maxDestinationStops = 1,
+        canUseRadioTransmitter = false,
+        canUseVoiceNotes = false,
+        canUsePriorityBroadcast = false,
+        canUseCoLeaderFailover = false,
+        canUseFamilyMonitor = false,
+        aiDailyQuota = 5,
+        maxSavedTripsLocal = 3,
+        canExportTrips = false,
+        sosAlwaysFree = true
+    )
+
+    private val monthlyEntitlements = PlanEntitlements(
+        tier = PlanTier.MONTHLY,
+        name = "Member Bulanan",
+        tagline = "Ideal untuk Mutawwif aktif, komunitas touring & rombongan reguler",
+        priceLabel = "Rp 79.000",
+        billingCycleLabel = "/ 30 hari",
+        maxMembersPerRoom = 50,
+        maxRoomsPerMonth = 15,
+        maxConcurrentActiveRooms = 3,
+        roomDurationLimitHours = null,
+        maxDestinationStops = 12,
+        canUseRadioTransmitter = true,
+        canUseVoiceNotes = true,
+        canUsePriorityBroadcast = true,
+        canUseCoLeaderFailover = true,
+        canUseFamilyMonitor = true,
+        aiDailyQuota = 75,
+        maxSavedTripsLocal = 100,
+        canExportTrips = true,
+        sosAlwaysFree = true
+    )
+
+    private val annualEntitlements = PlanEntitlements(
+        tier = PlanTier.ANNUAL,
+        name = "Member Tahunan",
+        tagline = "Solusi lengkap Travel Umroh, multi-Mutawwif & rombongan besar",
+        priceLabel = "Rp 699.000",
+        billingCycleLabel = "/ 365 hari",
+        maxMembersPerRoom = 250,
+        maxRoomsPerMonth = null,
+        maxConcurrentActiveRooms = null,
+        roomDurationLimitHours = null,
+        maxDestinationStops = 12,
+        canUseRadioTransmitter = true,
+        canUseVoiceNotes = true,
+        canUsePriorityBroadcast = true,
+        canUseCoLeaderFailover = true,
+        canUseFamilyMonitor = true,
+        aiDailyQuota = 500,
+        maxSavedTripsLocal = 500,
+        canExportTrips = true,
+        sosAlwaysFree = true
+    )
+
+    fun entitlements(tier: PlanTier): PlanEntitlements = when (tier) {
+        PlanTier.FREE -> freeEntitlements
+        PlanTier.MONTHLY -> monthlyEntitlements
+        PlanTier.ANNUAL -> annualEntitlements
+    }
+
+    fun resolveEffectivePlanTier(
+        subscription: UserSubscription?,
+        isVerifiedAdmin: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): PlanTier {
+        if (isVerifiedAdmin) return PlanTier.ANNUAL
+        if (subscription == null) return PlanTier.FREE
+        if (subscription.status != SubscriptionStatus.ACTIVE) return PlanTier.FREE
+        if (subscription.planTier == PlanTier.FREE) return PlanTier.FREE
+        if (subscription.expiresAtMs > 0L && subscription.expiresAtMs <= nowMs) return PlanTier.FREE
+        return subscription.planTier
+    }
+
+    fun currentUtcMonthKey(nowMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(nowMs))
+    }
+
+    fun currentUtcDayKey(nowMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(nowMs))
+    }
+
+    fun formatRemainingDurationLabel(remainingMs: Long): String {
+        if (remainingMs <= 0L) return "00:00:00"
+        val totalSec = remainingMs / 1000L
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return String.format(Locale.US, "%02d:%02d:%02d", hours, mins, secs)
+    }
+
+    fun evaluateRoomExpiry(
+        expiresAtMs: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): RoomExpiryEvaluation {
+        if (expiresAtMs == null || expiresAtMs <= 0L) {
+            return RoomExpiryEvaluation()
+        }
+        val remainingMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
+        val isExpired = remainingMs <= 0L
+        val isInWarningWindow = !isExpired && remainingMs <= FREE_ROOM_WARNING_WINDOW_MS
+        val elapsedPast11hMs = (FREE_ROOM_WARNING_WINDOW_MS - remainingMs).coerceAtLeast(0L)
+        val slot = if (isInWarningWindow) {
+            (elapsedPast11hMs / FREE_ROOM_WARNING_INTERVAL_MS).toInt().coerceIn(0, 3)
+        } else {
+            -1
+        }
+        val remMin = kotlin.math.ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+        return RoomExpiryEvaluation(
+            hasExpiry = true,
+            isExpired = isExpired,
+            isInUpgradeWarningWindow = isInWarningWindow,
+            remainingMs = remainingMs,
+            remainingMinutes = if (isExpired) 0 else remMin,
+            remainingLabel = formatRemainingDurationLabel(remainingMs),
+            warningSlotIndex = slot
+        )
+    }
+}
 
 enum class UserRole(val label: String, val subtitle: String) {
     TOUR_LEADER(
@@ -580,6 +799,9 @@ data class AdminRoomOverview(
     val createdAtLabel: String,
     val updatedAtMs: Long,
     val updatedAtLabel: String,
+    val ownerPlanTier: PlanTier = PlanTier.FREE,
+    val maxMembersAllowed: Int = SubscriptionPlanCatalog.FREE_ROOM_MAX_MEMBERS,
+    val expiresAtMs: Long = 0L,
     val members: List<ConvoyMember> = emptyList()
 )
 
@@ -713,6 +935,10 @@ data class TourRoom(
     val actingLeaderUid: String = "",
     val leaderTroubleActive: Boolean = false,
     val leaderTroubleReason: String = "",
+    val ownerPlanTier: PlanTier = PlanTier.FREE,
+    val maxMembersAllowed: Int = SubscriptionPlanCatalog.FREE_ROOM_MAX_MEMBERS,
+    val memberCount: Int = members.size,
+    val expiresAtMs: Long = 0L,
     val priorityBroadcast: PriorityBroadcast? = null
 )
 
@@ -859,9 +1085,48 @@ data class ConvoyUiState(
     val draftRoomActivities: List<RoomActivityItem> = emptyList(),
     val roomActivities: List<RoomActivityItem> = emptyList(),
     val roomActivityProgress: Map<String, RoomActivityMemberProgress> = emptyMap(),
-    val activeWebBaseUrl: String = "https://safar-tracking.ai.studio"
+    val activeWebBaseUrl: String = "https://safar-tracking.ai.studio",
+    val mySubscription: UserSubscription? = null,
+    val monthlyRoomUsage: RoomCreationUsage? = null,
+    val effectivePlanTier: PlanTier = PlanTier.FREE,
+    val activeRoomExpiryEval: RoomExpiryEvaluation = RoomExpiryEvaluation(),
+    val activeUpgradeWarningMsg: String? = null,
+    val aiQuestionsUsedToday: Int = 0,
+    val showUpgradePlansModal: Boolean = false,
+    val upgradeModalReason: String? = null,
+    val adminSubscriptionsByUid: Map<String, UserSubscription> = emptyMap(),
+    val isSavingAdminSubscriptionUid: String? = null,
+    val activeFloatingNotification: InAppAlertNotification? = null,
+    val activePopupNotification: InAppAlertNotification? = null,
+    val isChatSheetOpen: Boolean = false,
+    val pendingOpenChatFromAlert: Boolean = false,
+    val pendingOpenLiveMapFromAlert: Boolean = false
 ) {
     val isFamilyAccount: Boolean
         get() = familyGrant?.active == true
+
+    val planEntitlements: PlanEntitlements
+        get() = SubscriptionPlanCatalog.entitlements(effectivePlanTier)
+
+    val monthlyRoomsCreated: Int
+        get() = monthlyRoomUsage?.roomsCreatedCount ?: 0
 }
+
+enum class AlertNotificationType(val label: String) {
+    CHAT("Chat Grup Rombongan"),
+    BROADCAST("Broadcast Mutawwif"),
+    ADMIN_ANNOUNCEMENT("Pengumuman Global Admin")
+}
+
+data class InAppAlertNotification(
+    val id: String,
+    val type: AlertNotificationType,
+    val title: String,
+    val senderLabel: String,
+    val body: String,
+    val timeLabel: String,
+    val roomId: String = "",
+    val broadcastId: String = ""
+)
+
 

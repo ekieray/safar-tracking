@@ -173,14 +173,18 @@ import com.konvoiku.touring.model.GpsTrackingStatus
 import com.konvoiku.touring.model.MemberConditionStatus
 import com.konvoiku.touring.model.MissingPilgrimAlertState
 import com.konvoiku.touring.model.OffRouteAlertState
+import com.konvoiku.touring.model.PlanEntitlements
+import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.RadioUiState
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
+import com.konvoiku.touring.model.RoomExpiryEvaluation
 import com.konvoiku.touring.model.RoomMessage
 import com.konvoiku.touring.model.RouteInstruction
 import com.konvoiku.touring.model.RoutePoint
 import com.konvoiku.touring.model.SosEmergencyState
 import com.konvoiku.touring.model.StragglerAlertState
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleType
@@ -240,6 +244,13 @@ fun LiveTrackingMapScreen(
     myFamilyLink: FamilyLinkInfo? = null,
     isGeneratingFamilyLink: Boolean = false,
     familyLinkError: String? = null,
+    planEntitlements: PlanEntitlements = SubscriptionPlanCatalog.entitlements(PlanTier.FREE),
+    expiryEval: RoomExpiryEvaluation = RoomExpiryEvaluation(),
+    upgradeWarningMsg: String? = null,
+    onOpenUpgradeModal: (String?) -> Unit = {},
+    pendingOpenChatFromAlert: Boolean = false,
+    onConsumePendingOpenChatFromAlert: () -> Unit = {},
+    onChatSheetVisibilityChange: (Boolean) -> Unit = {},
     onOpenManasik: (String) -> Unit = {},
     onOpenAssistant: () -> Unit = {},
     onToggleBatterySaverMode: () -> Unit = {},
@@ -293,6 +304,18 @@ fun LiveTrackingMapScreen(
     var sideInfoSecondsLeft by remember { mutableStateOf(7) }
     var isParticipantsExpanded by remember { mutableStateOf(false) }
     var showChatSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(showChatSheet) {
+        onChatSheetVisibilityChange(showChatSheet)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onChatSheetVisibilityChange(false) }
+    }
+    LaunchedEffect(pendingOpenChatFromAlert) {
+        if (pendingOpenChatFromAlert) {
+            showChatSheet = true
+            onConsumePendingOpenChatFromAlert()
+        }
+    }
     var showLeaderSettingsSheet by remember { mutableStateOf(false) }
     var isLeaderAddPointMode by remember { mutableStateOf(false) }
     var showShareRoomDialog by remember { mutableStateOf(false) }
@@ -821,14 +844,36 @@ fun LiveTrackingMapScreen(
                             val sweeperText = sweeperMember?.let {
                                 " · Sweeper: ${it.fullName}${if (it.isAutoSweeper) " (Auto)" else ""}"
                             }.orEmpty()
+                            val capLimit = activeRoom?.maxMembersAllowed ?: planEntitlements.maxMembersPerRoom
                             Text(
-                                text = "Jamaah (${members.size})$sweeperText",
+                                text = "Jamaah (${members.size}/$capLimit)$sweeperText",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (expiryEval.hasExpiry) {
+                                Surface(
+                                    onClick = { onOpenUpgradeModal(upgradeWarningMsg) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (expiryEval.isInUpgradeWarningWindow) Color(0xFFFEF2F2) else Color(0xFFFFFBEB),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (expiryEval.isInUpgradeWarningWindow) Color(0xFFFCA5A5) else Color(0xFFFDE68A)
+                                    ),
+                                    modifier = Modifier.padding(end = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "12j · ${expiryEval.remainingLabel}",
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (expiryEval.isInUpgradeWarningWindow) Color(0xFFB91C1C) else Color(0xFFB45309),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                             Icon(
                                 imageVector = if (isParticipantsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                 contentDescription = "Buka atau Tutup Daftar Jamaah",
@@ -1173,6 +1218,56 @@ fun LiveTrackingMapScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (!upgradeWarningMsg.isNullOrBlank()) {
+                Surface(
+                    color = if (expiryEval.remainingMinutes <= 15) Color(0xFFDC2626) else Color(0xFFD97706),
+                    contentColor = Color.White,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = "Pengingat Upgrade Paket",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PENGINGAT UPGRADE PAKET · Sisa ${expiryEval.remainingLabel}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = upgradeWarningMsg,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = Color.White.copy(alpha = 0.96f)
+                            )
+                        }
+                        Surface(
+                            onClick = { onOpenUpgradeModal(upgradeWarningMsg) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White,
+                            contentColor = Color(0xFF92400E)
+                        ) {
+                            Text(
+                                text = "Upgrade",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
@@ -2678,12 +2773,25 @@ fun LiveTrackingMapScreen(
 
                                 // Safar Participants & Quick Self Condition
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "JAMAAH ROMBONGAN (${members.size})",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    val drawerCap = activeRoom?.maxMembersAllowed ?: planEntitlements.maxMembersPerRoom
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "JAMAAH ROMBONGAN (${members.size}/$drawerCap)",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = activeRoom?.ownerPlanTier?.displayName ?: planEntitlements.name,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -3771,12 +3879,18 @@ fun LiveTrackingMapScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Tujuan Multi-Point (${routeConfig.destinationStops.size}/12)",
+                            text = "Tujuan Multi-Point (${routeConfig.destinationStops.size}/${planEntitlements.maxDestinationStops})",
                             style = MaterialTheme.typography.labelLarge
                         )
                         FilterChip(
                             selected = isLeaderAddPointMode,
-                            onClick = { isLeaderAddPointMode = !isLeaderAddPointMode },
+                            onClick = {
+                                if (planEntitlements.maxDestinationStops <= 1) {
+                                    onOpenUpgradeModal("Paket ${planEntitlements.name} hanya mendukung 1 titik tujuan. Upgrade untuk multi-tujuan hingga 12 titik.")
+                                } else {
+                                    isLeaderAddPointMode = !isLeaderAddPointMode
+                                }
+                            },
                             label = {
                                 Text(
                                     text = if (isLeaderAddPointMode) "Mode: + Add Point" else "+ Add Point",

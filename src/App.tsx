@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { AnimatePresence, motion } from 'motion/react';
 import { User } from 'firebase/auth';
@@ -17,8 +17,22 @@ import {
 import makkahBackdropImg from './assets/images/makkah_haram_backdrop_1795511632163.jpg';
 import safarTrackingIcon from './assets/images/safar_tracking_icon_1795599322033.jpg';
 import { MANASIK_GUIDE_MAP } from './data/manasikGuideData';
+import {
+  evaluateRoomExpiry,
+  FREE_ROOM_DURATION_MS,
+  getDailyAiUsageCount,
+  getLastNotifiedRoomUpgradeSlot,
+  getPlanEntitlements,
+  markRoomUpgradeSlotNotified,
+  resolveEffectivePlanTier,
+} from './data/subscriptionPlans';
 import { createStarterRoomUmrahActivities } from './data/umrahActivityTemplates';
+import {
+  AlertPopupNotificationModal,
+  FloatingTopNotificationBanner,
+} from './components/AlertNotificationOverlays';
 import { KotlinSourceExplorer } from './components/KotlinSourceExplorer';
+import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
 import { AboutAppView } from './components/screens/AboutAppView';
 import { AdminBackendView } from './components/screens/AdminBackendView';
 import { CustomizeProfileView } from './components/screens/CustomizeProfileView';
@@ -100,7 +114,9 @@ import {
   sendRoomMessage,
   subscribeToFamilyMonitor,
   subscribeToGlobalAppConfig,
+  subscribeToMonthlyRoomUsage,
   subscribeToMyFamilyLink,
+  subscribeToMySubscription,
   subscribeToSyncedRoom,
   subscribeToTourLeaderEligibility,
   syncCoLeaderAssignment,
@@ -128,6 +144,7 @@ import {
   FamilyLinkRecord,
   FamilyMonitorSnapshot,
   GlobalAppConfig,
+  InAppAlertNotification,
   ManasikCheckInRecord,
   ManasikGuideType,
   ManasikProgressState,
@@ -138,6 +155,7 @@ import {
   RestCheckpoint,
   RoomActivityItem,
   RoomActivityMemberProgress,
+  RoomCreationUsage,
   RoomMessage,
   RouteInstruction,
   RoutePoint,
@@ -148,6 +166,7 @@ import {
   TourRoom,
   TripHistoryRecord,
   UserRole,
+  UserSubscription,
   VehicleProfile,
   VehicleType,
 } from './types/convoy';
@@ -901,6 +920,11 @@ export default function App() {
     getStoredRadioServerUrl()
   );
   const [isRegisteredTourLeader, setIsRegisteredTourLeader] = useState(false);
+  const [mySubscription, setMySubscription] = useState<UserSubscription | null>(null);
+  const [monthlyRoomUsage, setMonthlyRoomUsage] = useState<RoomCreationUsage | null>(null);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState<string | null>(null);
+  const [activeUpgradeWarningMsg, setActiveUpgradeWarningMsg] = useState<string | null>(null);
 
   const [activeRoom, setActiveRoom] = useState<TourRoom | null>(null);
   const [joinInput, setJoinInput] = useState(() => pendingInviteRoomId || '');
@@ -996,6 +1020,11 @@ export default function App() {
     getOfflineQueueCount()
   );
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string>('');
+  const [activeFloatingNotification, setActiveFloatingNotification] =
+    useState<InAppAlertNotification | null>(null);
+  const [activePopupNotification, setActivePopupNotification] =
+    useState<InAppAlertNotification | null>(null);
+  const [openChatSignal, setOpenChatSignal] = useState<number>(0);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<BlobPart[]>([]);
@@ -1010,6 +1039,11 @@ export default function App() {
   const lastCoLeaderSyncedRef = useRef<string>('');
   const lastAlertedBroadcastIdRef = useRef<string>('');
   const lastAlertedMissingIdsRef = useRef<string>('');
+  const lastAdminAnnouncementSigRef = useRef<string>('');
+  const seededChatRoomIdRef = useRef<string>('');
+  const seenChatMessageIdsRef = useRef<Set<string>>(new Set());
+  const isChatSheetOpenRef = useRef<boolean>(false);
+  const expiredRoomHandledRef = useRef<string>('');
   const pendingFamilyRedemptionRef = useRef<{ code: string; name?: string } | null>(null);
   const recordedTrackRef = useRef<LatLngPoint[]>([]);
   const batterySaverModeRef = useRef<boolean>(batterySaverMode);
@@ -1020,7 +1054,9 @@ export default function App() {
   activeRoomRef.current = activeRoom;
   const authUserRef = useRef<User | null>(authUser);
   authUserRef.current = authUser;
-  const handleFinishAndSaveTripRef = useRef<(opts?: { autoEndedByLeader?: boolean }) => void>(() => {});
+  const handleFinishAndSaveTripRef = useRef<
+    (opts?: { autoEndedByLeader?: boolean; autoEndReason?: string }) => void
+  >(() => {});
 
   const isEffectiveLeaderForRadio = activeRoom?.isSyncedRoom && authUser
     ? isRoomCreatorUser(activeRoom, authUser.uid, selectedRole)
@@ -1464,6 +1500,21 @@ export default function App() {
     return () => unsub();
   }, [authUser]);
 
+  // Subscribe to current user's subscription tier & UTC monthly room creation usage
+  useEffect(() => {
+    if (!authUser?.uid || isDeviceCloudGuestEmail(authUser.email)) {
+      setMySubscription(null);
+      setMonthlyRoomUsage(null);
+      return;
+    }
+    const unsubSub = subscribeToMySubscription(authUser.uid, setMySubscription);
+    const unsubUsage = subscribeToMonthlyRoomUsage(authUser.uid, setMonthlyRoomUsage);
+    return () => {
+      unsubSub();
+      unsubUsage();
+    };
+  }, [authUser?.uid, authUser?.email]);
+
   useEffect(() => {
     if (!isRecordingVoice) return;
     const timer = setInterval(() => {
@@ -1708,7 +1759,11 @@ export default function App() {
 
   // Real-time Firestore room subscription when activeRoom.isSyncedRoom === true
   useEffect(() => {
-    if (!activeRoom?.isSyncedRoom || !activeRoom.roomId || !authUser) return;
+    if (!activeRoom?.isSyncedRoom || !activeRoom.roomId || !authUser) {
+      seededChatRoomIdRef.current = '';
+      seenChatMessageIdsRef.current.clear();
+      return;
+    }
 
     let latestMembers: ConvoyMember[] = [];
     let latestCheckpoints: RestCheckpoint[] = routeConfigRef.current.checkpoints;
@@ -1747,6 +1802,10 @@ export default function App() {
             leaderTroubleActive: snapshot.room.leaderTroubleActive,
             leaderTroubleReason: snapshot.room.leaderTroubleReason,
             priorityBroadcast: snapshot.room.priorityBroadcast,
+            ownerPlanTier: snapshot.room.ownerPlanTier,
+            maxMembersAllowed: snapshot.room.maxMembersAllowed,
+            memberCount: snapshot.room.memberCount,
+            expiresAtMs: snapshot.room.expiresAtMs,
             members: prev?.members ?? latestMembers,
           };
           const evaluated = evaluateRoomSafety(base.members, mergedConfig, {
@@ -1815,6 +1874,40 @@ export default function App() {
         });
       },
       onMessagesUpdate: (nextMsgs) => {
+        const roomKey = activeRoomRef.current?.roomId || activeRoom.roomId;
+        const myUid = authUserRef.current?.uid || '';
+        if (seededChatRoomIdRef.current !== roomKey) {
+          seededChatRoomIdRef.current = roomKey;
+          seenChatMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
+        } else {
+          const freshIncoming = nextMsgs.filter((msg) => {
+            if (seenChatMessageIdsRef.current.has(msg.id)) return false;
+            seenChatMessageIdsRef.current.add(msg.id);
+            const isChatKind = msg.type === 'TEXT' || msg.type === 'VOICE';
+            const isOtherSender = !msg.isFromCurrentUser && msg.senderId !== myUid;
+            return isChatKind && isOtherSender;
+          });
+          const latest = freshIncoming[freshIncoming.length - 1];
+          if (latest) {
+            const chatBody =
+              latest.type === 'VOICE'
+                ? `Mengirim pesan suara (${Math.max(1, latest.voiceDurationSec ?? 1)} dtk)`
+                : latest.textContent;
+            const chatOpen = isChatSheetOpenRef.current;
+            dispatchIncomingAlertRef.current(
+              {
+                id: `chat-${latest.id}`,
+                type: 'CHAT',
+                title: `Pesan dari ${latest.senderName}`,
+                senderLabel: latest.senderName,
+                body: chatBody,
+                timeLabel: latest.timestampLabel || currentClock(),
+                roomId: roomKey,
+              },
+              { showPopup: !chatOpen, showFloating: !chatOpen }
+            );
+          }
+        }
         setMessages(nextMsgs);
       },
       onActivitiesUpdate: (activities) => {
@@ -1837,6 +1930,7 @@ export default function App() {
       const room = activeRoomRef.current;
       const user = authUserRef.current;
       if (!room || !user || !room.isSyncedRoom || !room.leaderUid) return;
+      if (room.ownerPlanTier === 'FREE') return;
 
       const origLeader = room.members.find((m) => m.id === room.leaderUid);
       const nowMs = Date.now();
@@ -1992,6 +2086,161 @@ export default function App() {
   const isAdminUser =
     !isFamilyAccount &&
     isAdminEmailAddress(authUser?.email || vehicleProfile.email || localUserEmail);
+  const effectivePlanTier = useMemo(
+    () => resolveEffectivePlanTier(mySubscription, isAdminUser, nowTickMs),
+    [mySubscription, isAdminUser, nowTickMs]
+  );
+  const planEntitlements = useMemo(
+    () => getPlanEntitlements(effectivePlanTier),
+    [effectivePlanTier]
+  );
+  const monthlyRoomsCreated = monthlyRoomUsage?.roomsCreatedCount ?? 0;
+  const aiUsageUserId = authUser?.uid || localUserEmail || 'guest';
+  const openUpgradeModal = useCallback((reason?: string) => {
+    setUpgradeReason(reason?.trim() || null);
+    setShowUpgradeModal(true);
+  }, []);
+
+  const requestBrowserNotificationPermission = useCallback(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, []);
+
+  const playNotificationTone = useCallback((type: InAppAlertNotification['type']) => {
+    if (!routeConfigRef.current.soundAlertEnabled) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const offsets =
+        type === 'BROADCAST' ? [0, 0.18, 0.36] : type === 'ADMIN_ANNOUNCEMENT' ? [0, 0.16] : [0];
+      offsets.forEach((offset, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        const freq =
+          type === 'BROADCAST'
+            ? idx === 2
+              ? 987.77
+              : 783.99
+            : type === 'ADMIN_ANNOUNCEMENT'
+              ? idx === 1
+                ? 880
+                : 659.25
+              : 740;
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
+        gain.gain.setValueAtTime(0.11, ctx.currentTime + offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + offset);
+        osc.stop(ctx.currentTime + offset + 0.16);
+      });
+    } catch {
+      // Ignore AudioContext restrictions
+    }
+  }, []);
+
+  const handleAlertPrimaryAction = useCallback((notification: InAppAlertNotification) => {
+    setActivePopupNotification(null);
+    setActiveFloatingNotification(null);
+    if (notification.type === 'CHAT') {
+      if (activeRoomRef.current) {
+        setNavDirection(1);
+        setCurrentRoute('live_map');
+        setOpenChatSignal((prev) => prev + 1);
+      }
+    } else if (notification.type === 'BROADCAST') {
+      if (notification.broadcastId) {
+        setDismissedBroadcastId(notification.broadcastId);
+      }
+      if (activeRoomRef.current) {
+        setNavDirection(1);
+        setCurrentRoute('live_map');
+      }
+    }
+  }, []);
+
+  const dispatchIncomingAlert = useCallback(
+    (
+      alert: InAppAlertNotification,
+      opts?: { showPopup?: boolean; showFloating?: boolean }
+    ) => {
+      const showPopup = opts?.showPopup ?? true;
+      const showFloating = opts?.showFloating ?? true;
+      if (showFloating) {
+        setActiveFloatingNotification(alert);
+      }
+      if (showPopup) {
+        setActivePopupNotification(alert);
+      }
+      if (showFloating) {
+        playNotificationTone(alert.type);
+      }
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          const browserNotif = new Notification(alert.title, {
+            body: alert.senderLabel ? `${alert.senderLabel}: ${alert.body}` : alert.body,
+            tag: `safar-alert-${alert.id}`,
+          });
+          browserNotif.onclick = () => {
+            window.focus();
+            handleAlertPrimaryAction(alert);
+            browserNotif.close();
+          };
+        } catch {
+          // Ignore Notification errors
+        }
+      }
+    },
+    [handleAlertPrimaryAction, playNotificationTone]
+  );
+
+  const dispatchIncomingAlertRef = useRef(dispatchIncomingAlert);
+  dispatchIncomingAlertRef.current = dispatchIncomingAlert;
+
+  useEffect(() => {
+    if (!isSessionAuthenticated) {
+      lastAdminAnnouncementSigRef.current = '';
+      setActiveFloatingNotification(null);
+      setActivePopupNotification(null);
+      return;
+    }
+    if (!globalConfig.announcementActive || !globalConfig.announcementMessage.trim()) {
+      return;
+    }
+    const cleanTitle = globalConfig.announcementTitle.trim() || 'Info Safar Tracking';
+    const cleanMsg = globalConfig.announcementMessage.trim();
+    const sig = `${cleanTitle}|${cleanMsg}`;
+    if (lastAdminAnnouncementSigRef.current === sig) return;
+    lastAdminAnnouncementSigRef.current = sig;
+    dispatchIncomingAlert(
+      {
+        id: `admin-${sig.length}-${cleanTitle.slice(0, 16)}-${cleanMsg.slice(0, 16)}`,
+        type: 'ADMIN_ANNOUNCEMENT',
+        title: cleanTitle,
+        senderLabel: 'Admin Safar Tracking',
+        body: cleanMsg,
+        timeLabel: currentClock(),
+      },
+      { showPopup: true, showFloating: true }
+    );
+  }, [
+    isSessionAuthenticated,
+    globalConfig.announcementActive,
+    globalConfig.announcementTitle,
+    globalConfig.announcementMessage,
+    dispatchIncomingAlert,
+  ]);
   const canCreateRoom =
     !isFamilyAccount &&
     (isVerifiedAdminSession(authUser) ||
@@ -2087,12 +2336,89 @@ export default function App() {
     authUser?.uid,
   ]);
 
-  // Periodic clock tick for Missing Pilgrim staleness detection (75s threshold)
+  // Periodic clock tick (1s for timed FREE rooms so 12h countdown & 15m warnings are accurate, 5s otherwise)
   useEffect(() => {
     if (!activeRoom && !familyGrant) return;
-    const id = setInterval(() => setNowTickMs(Date.now()), 5000);
+    const intervalMs =
+      activeRoom?.expiresAtMs && activeRoom.expiresAtMs > 0 ? 1000 : 5000;
+    const id = setInterval(() => setNowTickMs(Date.now()), intervalMs);
     return () => clearInterval(id);
-  }, [Boolean(activeRoom), Boolean(familyGrant)]);
+  }, [Boolean(activeRoom), Boolean(familyGrant), activeRoom?.expiresAtMs]);
+
+  const roomExpiryEval = useMemo(
+    () => evaluateRoomExpiry(activeRoom?.expiresAtMs, nowTickMs),
+    [activeRoom?.expiresAtMs, nowTickMs]
+  );
+
+  // 11h -> every-15m upgrade reminder & 12h automatic room finish for FREE rooms
+  useEffect(() => {
+    if (!activeRoom || !activeRoom.expiresAtMs || activeRoom.expiresAtMs <= 0) {
+      setActiveUpgradeWarningMsg(null);
+      return;
+    }
+
+    if (roomExpiryEval.isExpired) {
+      if (expiredRoomHandledRef.current === activeRoom.roomId) return;
+      expiredRoomHandledRef.current = activeRoom.roomId;
+      setActiveUpgradeWarningMsg(null);
+
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Safar Tracking · Durasi Room 12 Jam Berakhir', {
+            body: `Room "${activeRoom.roomTitle}" telah mencapai batas 12 jam paket Gratis dan otomatis ditutup. Upgrade ke Member Bulanan/Tahunan untuk durasi tanpa batas.`,
+          });
+        } catch {
+          // ignore notification error
+        }
+      }
+
+      if (activeRoom.isSyncedRoom && authUser) {
+        finishSyncedRoom(activeRoom.roomId).catch(() => {});
+      }
+      handleFinishAndSaveTripRef.current({
+        autoEndedByLeader: true,
+        autoEndReason:
+          'Durasi room Layanan Gratis (12 jam) telah berakhir secara otomatis dan perjalanan disimpan ke riwayat. Upgrade ke Member Bulanan/Tahunan untuk room tanpa batas durasi.',
+      });
+      return;
+    }
+
+    if (roomExpiryEval.isInUpgradeWarningWindow && roomExpiryEval.warningSlotIndex >= 0) {
+      const slot = roomExpiryEval.warningSlotIndex;
+      const lastSlot = getLastNotifiedRoomUpgradeSlot(activeRoom.roomId);
+      const reminderText = `Durasi room Layanan Gratis hampir habis (sisa ${roomExpiryEval.remainingLabel} dari 12 jam). Pengingat otomatis setiap 15 menit: segera upgrade ke Member Bulanan atau Tahunan agar rombongan tidak terputus.`;
+      setActiveUpgradeWarningMsg(reminderText);
+
+      if (lastSlot < slot) {
+        markRoomUpgradeSlotNotified(activeRoom.roomId, slot);
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification('Safar Tracking · Pengingat Upgrade Paket', {
+              body: reminderText,
+            });
+          } catch {
+            // ignore notification error
+          }
+        }
+      }
+    } else {
+      setActiveUpgradeWarningMsg(null);
+    }
+  }, [
+    activeRoom?.roomId,
+    activeRoom?.roomTitle,
+    activeRoom?.isSyncedRoom,
+    activeRoom?.expiresAtMs,
+    roomExpiryEval.isExpired,
+    roomExpiryEval.isInUpgradeWarningWindow,
+    roomExpiryEval.warningSlotIndex,
+    roomExpiryEval.remainingLabel,
+    authUser,
+  ]);
 
   const MISSING_PILGRIM_THRESHOLD_MS = 75_000;
   const missingPilgrimAlert: MissingPilgrimAlertState = (() => {
@@ -2174,6 +2500,7 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     if (isSigningIn) return;
+    requestBrowserNotificationPermission();
     pendingFamilyRedemptionRef.current = null;
     setIsSigningIn(true);
     setAuthError(null);
@@ -3011,12 +3338,16 @@ export default function App() {
     const memberInitLng = gps.lastFix?.longitude ?? startLng;
 
     // Cloud Synced Firestore Room (auto-provisions device cloud session if needed)
+    requestBrowserNotificationPermission();
     setIsCreatingRoom(true);
     setCreateRoomError(null);
     try {
       const cloudUser = authUser ?? (await ensureCloudSignedInUser());
       setAuthUser(cloudUser);
-      const stops = getEffectiveDestinationStops(effectiveConfig);
+      const stops = getEffectiveDestinationStops(effectiveConfig).slice(
+        0,
+        planEntitlements.maxDestinationStops
+      );
       const hasExplicitOrigin =
         effectiveConfig.originLockedByLeader || effectiveConfig.waypoints.length >= 2;
       const nextWaypoints: RoutePoint[] =
@@ -3075,6 +3406,12 @@ export default function App() {
         leaderUid: cloudUser.uid,
         actingLeaderUid: cloudUser.uid,
         leaderTroubleActive: false,
+        ownerPlanTier: effectivePlanTier,
+        maxMembersAllowed: planEntitlements.maxMembersPerRoom,
+        memberCount: 1,
+        expiresAtMs: planEntitlements.roomDurationLimitHours
+          ? Date.now() + FREE_ROOM_DURATION_MS
+          : 0,
         members: [],
       };
       setSelectedMemberId(cloudUser.uid);
@@ -3089,13 +3426,18 @@ export default function App() {
         upperMsg.includes('ADMIN_ONLY_OPERATION') ||
         upperMsg.includes('ADMIN-RESTRICTED-OPERATION') ||
         upperMsg.includes('PASSWORD_LOGIN_DISABLED');
-      setCreateRoomError(
-        isAuthDisabled
-          ? 'Mode Tamu Cloud belum diaktifkan di Firebase Console. Silakan Masuk Google untuk Grup Cloud Live, atau klik "Buat Grup Lokal (Offline / Demo)" di bawah.'
-          : err instanceof Error
-            ? `Gagal membuat grup cloud: ${err.message}`
-            : 'Gagal terhubung ke Firebase Firestore. Periksa koneksi internet dan coba lagi.'
-      );
+      const finalErrMsg = isAuthDisabled
+        ? 'Mode Tamu Cloud belum diaktifkan di Firebase Console. Silakan Masuk Google untuk Grup Cloud Live, atau klik "Buat Grup Lokal (Offline / Demo)" di bawah.'
+        : err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke Firebase Firestore. Periksa koneksi internet dan coba lagi.';
+      setCreateRoomError(finalErrMsg);
+      if (
+        rawMsg.includes('Batas pembuatan room') ||
+        rawMsg.includes('room aktif')
+      ) {
+        openUpgradeModal(rawMsg);
+      }
     } finally {
       setIsCreatingRoom(false);
     }
@@ -3202,6 +3544,12 @@ export default function App() {
       leaderUid: selfMember.id,
       actingLeaderUid: selfMember.id,
       leaderTroubleActive: false,
+      ownerPlanTier: effectivePlanTier,
+      maxMembersAllowed: planEntitlements.maxMembersPerRoom,
+      memberCount: 1 + simulatedPeers.length,
+      expiresAtMs: planEntitlements.roomDurationLimitHours
+        ? Date.now() + FREE_ROOM_DURATION_MS
+        : 0,
       members: [selfMember, ...simulatedPeers],
     };
 
@@ -3278,6 +3626,7 @@ export default function App() {
       return;
     }
 
+    requestBrowserNotificationPermission();
     setIsJoiningRoom(true);
     setJoinError(null);
     try {
@@ -3583,7 +3932,7 @@ export default function App() {
     commitRoomMembers(updated);
   };
 
-  // Audible triple-chime & browser notification for new priority broadcasts
+  // Audible chime, floating banner, popup & browser notification for new priority broadcasts
   useEffect(() => {
     const broadcast = activeRoom?.priorityBroadcast;
     if (!broadcast?.isActive || !broadcast.id) return;
@@ -3591,46 +3940,19 @@ export default function App() {
     lastAlertedBroadcastIdRef.current = broadcast.id;
     setDismissedBroadcastId((prev) => (prev === broadcast.id ? '' : prev));
 
-    if (routeConfigRef.current.soundAlertEnabled) {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext })
-            .webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          [0, 0.18, 0.36].forEach((offset, idx) => {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(idx === 2 ? 987.77 : 783.99, ctx.currentTime + offset);
-            gain.gain.setValueAtTime(0.11, ctx.currentTime + offset);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.16);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(ctx.currentTime + offset);
-            osc.stop(ctx.currentTime + offset + 0.16);
-          });
-        }
-      } catch {
-        // Ignore AudioContext restrictions
-      }
-    }
-
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      try {
-        new Notification(`Pengumuman Rombongan: ${broadcast.title}`, {
-          body: `${broadcast.message} — ${broadcast.senderName}`,
-          tag: `safar-broadcast-${broadcast.id}`,
-        });
-      } catch {
-        // Ignore Notification errors
-      }
-    }
+    dispatchIncomingAlertRef.current(
+      {
+        id: `broadcast-${broadcast.id}`,
+        type: 'BROADCAST',
+        title: broadcast.title || 'Pengumuman Prioritas',
+        senderLabel: broadcast.senderName || 'Mutawwif / Ketua',
+        body: broadcast.message,
+        timeLabel: broadcast.atLabel || currentClock(),
+        roomId: activeRoom?.roomId,
+        broadcastId: broadcast.id,
+      },
+      { showPopup: true, showFloating: true }
+    );
   }, [activeRoom?.priorityBroadcast?.id, activeRoom?.priorityBroadcast?.isActive]);
 
   const handleSendTextMessage = (text: string) => {
@@ -3698,6 +4020,12 @@ export default function App() {
 
   const handleSendPriorityBroadcast = async (title: string, message: string) => {
     if (!activeRoom) return;
+    if (!planEntitlements.canUsePriorityBroadcast) {
+      openUpgradeModal(
+        'Pengumuman Prioritas Darurat/Grup tersedia pada paket Member Bulanan & Tahunan.'
+      );
+      return;
+    }
     const cleanTitle = title.trim();
     const cleanMessage = message.trim();
     if (!cleanTitle || !cleanMessage) return;
@@ -3835,6 +4163,12 @@ export default function App() {
 
   const handleStartVoiceRecord = async () => {
     if (isRecordingVoice) return;
+    if (!planEntitlements.canUseVoiceNotes) {
+      openUpgradeModal(
+        'Pesan Suara (Voice Note) tersedia untuk Member Bulanan & Tahunan. Paket Gratis dapat mengirim pesan teks.'
+      );
+      return;
+    }
     setVoiceStatusMessage(null);
     setRecordingSeconds(0);
     audioChunksRef.current = [];
@@ -4308,7 +4642,14 @@ export default function App() {
     addressLabel?: string
   ) => {
     const existingStops = getEffectiveDestinationStops(routeConfig);
-    if (existingStops.length >= 10) return;
+    if (existingStops.length >= planEntitlements.maxDestinationStops) {
+      if (planEntitlements.maxDestinationStops <= 1) {
+        openUpgradeModal(
+          'Paket Gratis maksimal 1 titik tujuan. Upgrade ke Member Bulanan/Tahunan untuk rute Multi-Titik hingga 12 pemberhentian.'
+        );
+      }
+      return;
+    }
     const resolvedName =
       placeName?.trim() || `Titik Tujuan #${existingStops.length + 1}`;
     const resolvedAddress =
@@ -4672,6 +5013,12 @@ export default function App() {
   const handleToggleLeaderTroubleSim = () => {
     const room = activeRoomRef.current;
     if (!room || room.isSyncedRoom) return;
+    if (!planEntitlements.canUseCoLeaderFailover) {
+      openUpgradeModal(
+        'Simulasi & Auto-Failover Wakil Pembimbing tersedia pada paket Member Bulanan & Tahunan.'
+      );
+      return;
+    }
     if (isLeaderTroubleSimActive || room.leaderTroubleActive) {
       handleReclaimLeader();
       return;
@@ -4751,6 +5098,12 @@ export default function App() {
   const handleGenerateFamilyLink = async () => {
     const room = activeRoomRef.current;
     if (!room || !room.isSyncedRoom || !authUser) return;
+    if (!planEntitlements.canUseFamilyMonitor) {
+      openUpgradeModal(
+        'Link Pantauan Keluarga Real-Time tersedia pada paket Member Bulanan & Tahunan.'
+      );
+      return;
+    }
     const self = room.members.find((m) => m.isCurrentUser);
     setIsGeneratingFamilyLink(true);
     setFamilyLinkError(null);
@@ -4817,13 +5170,18 @@ export default function App() {
     }
   };
 
-  const handleFinishAndSaveTrip = (options?: { autoEndedByLeader?: boolean }) => {
+  const handleFinishAndSaveTrip = (options?: {
+    autoEndedByLeader?: boolean;
+    autoEndReason?: string;
+  }) => {
     const autoEndedByLeader = Boolean(
       options &&
         typeof options === 'object' &&
         'autoEndedByLeader' in options &&
         options.autoEndedByLeader === true
     );
+    const autoEndReason =
+      options && typeof options === 'object' ? options.autoEndReason : undefined;
     const room = activeRoomRef.current ?? activeRoom;
     const cfg = routeConfigRef.current;
     const user = authUserRef.current;
@@ -4921,15 +5279,23 @@ export default function App() {
 
     recordedTrackRef.current = [];
     activeRoomRef.current = null;
-    setTripHistory((prev) => [newRecord, ...prev]);
+    setTripHistory((prev) => {
+      const next = [newRecord, ...prev];
+      return planEntitlements.maxSavedTripsLocal !== null
+        ? next.slice(0, planEntitlements.maxSavedTripsLocal)
+        : next;
+    });
     setSelectedTripId(newRecord.id);
     setLastCompletedTrip(newRecord);
     setAutoFinishNotice(
-      autoEndedByLeader
-        ? 'Mutawwif telah mengakhiri safar. Perjalanan Anda otomatis selesai & tersimpan ke riwayat.'
-        : null
+      autoEndReason
+        ? autoEndReason
+        : autoEndedByLeader
+          ? 'Mutawwif telah mengakhiri safar. Perjalanan Anda otomatis selesai & tersimpan ke riwayat.'
+          : null
     );
     setActiveRoom(null);
+    setActiveUpgradeWarningMsg(null);
     setRoomActivities([]);
     setRoomActivityProgress({});
     setIsOffRouteSimActive(false);
@@ -5379,6 +5745,23 @@ export default function App() {
 
               {/* Compose NavHost Animated Viewport */}
               <div className="relative h-[680px] flex flex-col overflow-hidden">
+                <FloatingTopNotificationBanner
+                  notification={activeFloatingNotification}
+                  onTapBanner={() => {
+                    const current = activeFloatingNotification;
+                    setActiveFloatingNotification(null);
+                    if (current) {
+                      setActivePopupNotification(current);
+                    }
+                  }}
+                  onDismiss={() => setActiveFloatingNotification(null)}
+                />
+                <AlertPopupNotificationModal
+                  notification={activePopupNotification}
+                  isAlreadyOnLiveMap={currentRoute === 'live_map'}
+                  onPrimaryAction={handleAlertPrimaryAction}
+                  onDismiss={() => setActivePopupNotification(null)}
+                />
                 {/* Fixed Makkah Haramain App Background */}
                 <div
                   aria-hidden="true"
@@ -5506,6 +5889,10 @@ export default function App() {
                               }
                             : null
                         }
+                        planEntitlements={planEntitlements}
+                        subscription={mySubscription}
+                        monthlyRoomsCreated={monthlyRoomsCreated}
+                        onOpenUpgradeModal={openUpgradeModal}
                         onOpenAboutApp={() => {
                           setAboutReturnRoute('role_selection');
                           navigateTo('about_app', 1);
@@ -5616,6 +6003,9 @@ export default function App() {
                         onRemoveRoomActivity={handleRemoveRoomActivity}
                         onMoveRoomActivity={handleMoveRoomActivity}
                         onApplyRoomStarterTemplates={handleApplyRoomStarterTemplates}
+                        planEntitlements={planEntitlements}
+                        monthlyRoomsCreated={monthlyRoomsCreated}
+                        onOpenUpgradeModal={openUpgradeModal}
                       />
                     )}
 
@@ -5769,7 +6159,24 @@ export default function App() {
                         isMissingPilgrimSimActive={isMissingPilgrimSimActive}
                         onToggleMissingPilgrimSim={handleToggleMissingPilgrimSim}
                         radioState={liveRadio}
-                        onToggleRadio={() => void liveRadio.toggleRadio()}
+                        onToggleRadio={() => {
+                          if (isEffectiveLeaderForRadio && !planEntitlements.canUseRadioTransmitter) {
+                            openUpgradeModal(
+                              'Live Radio Pemancar (Broadcast Mutawwif) tersedia untuk Member Bulanan & Tahunan. Pada Layanan Gratis Anda tetap bisa menjadi pendengar (Receiver).'
+                            );
+                            return;
+                          }
+                          void liveRadio.toggleRadio();
+                        }}
+                        planEntitlements={planEntitlements}
+                        roomExpiryEval={roomExpiryEval}
+                        activeUpgradeWarningMsg={activeUpgradeWarningMsg}
+                        onDismissUpgradeWarning={() => setActiveUpgradeWarningMsg(null)}
+                        onOpenUpgradeModal={openUpgradeModal}
+                        openChatSignal={openChatSignal}
+                        onChatSheetVisibilityChange={(isOpen) => {
+                          isChatSheetOpenRef.current = isOpen;
+                        }}
                         myFamilyLink={myFamilyLink}
                         isGeneratingFamilyLink={isGeneratingFamilyLink}
                         familyLinkError={familyLinkError}
@@ -5808,6 +6215,8 @@ export default function App() {
                         currentUserAvatarPhotoUrl={vehicleProfile.avatarPhotoUrl}
                         autoFinishNotice={autoFinishNotice}
                         onDismissAutoFinishNotice={() => setAutoFinishNotice(null)}
+                        planEntitlements={planEntitlements}
+                        onOpenUpgradeModal={openUpgradeModal}
                         onBack={() => {
                           setAutoFinishNotice(null);
                           navigateTo('trip_history', -1);
@@ -5886,6 +6295,9 @@ export default function App() {
                         onConsumeInitialPrompt={() =>
                           setAssistantInitialPrompt(null)
                         }
+                        planEntitlements={planEntitlements}
+                        aiUsageUserId={aiUsageUserId}
+                        onOpenUpgradeModal={openUpgradeModal}
                         onBack={() => navigateTo(assistantReturnRoute, -1)}
                       />
                     )}
@@ -6031,6 +6443,21 @@ export default function App() {
           </div>
         </div>
       </main>
+      <SubscriptionPlansModal
+        isOpen={showUpgradeModal}
+        effectivePlanTier={effectivePlanTier}
+        subscription={mySubscription}
+        monthlyRoomsUsed={monthlyRoomsCreated}
+        aiUsedToday={getDailyAiUsageCount(aiUsageUserId)}
+        userEmail={authUser?.email ?? (localUserEmail || null)}
+        userUid={authUser?.uid ?? null}
+        triggerReason={upgradeReason}
+        isAdminUser={isAdminUser}
+        onClose={() => {
+          setShowUpgradeModal(false);
+          setUpgradeReason(null);
+        }}
+      />
     </div>
     </APIProvider>
   );

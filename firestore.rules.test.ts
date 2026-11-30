@@ -154,5 +154,37 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     payload: { claimedByUid: 'attacker-uid', claimedByName: 'Hijacker' },
   },
+  {
+    id: 19,
+    name: 'Non-admin self-upgrading subscription tier to ANNUAL',
+    collectionPath: 'subscriptions/attacker-uid',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payload: { uid: 'attacker-uid', planTier: 'ANNUAL', status: 'ACTIVE' },
+  },
+  {
+    id: 20,
+    name: 'Free user forging maxMembersAllowed=50 or expiresAtMs=0 on room create',
+    collectionPath: 'rooms/KNV-FREE1',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payload: { roomId: 'KNV-FREE1', ownerPlanTier: 'FREE', maxMembersAllowed: 50, expiresAtMs: 0 },
+  },
+  {
+    id: 21,
+    name: '6th participant joining full FREE room (1 leader + 4 members max)',
+    collectionPath: 'rooms/KNV-FREE1/members/member-6',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    payload: { uid: 'member-6', roomId: 'KNV-FREE1', role: 'MEMBER' },
+  },
+  {
+    id: 22,
+    name: 'Free user resetting monthly room creation usage counter',
+    collectionPath: 'room_creation_usage/free-uid_2026-11',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    payload: { roomsCreatedCount: 0 },
+  },
 ];
 

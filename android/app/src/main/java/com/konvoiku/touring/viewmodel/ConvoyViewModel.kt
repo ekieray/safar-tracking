@@ -5,12 +5,16 @@ import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -25,12 +29,14 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.google.firebase.auth.FirebaseUser
+import com.konvoiku.touring.MainActivity
 import com.konvoiku.touring.R
 import com.konvoiku.touring.data.FirestoreConvoyRepository
 import com.konvoiku.touring.data.LiveRadioClient
 import com.konvoiku.touring.data.LocalBrowserGoogleAuthServer
 import com.konvoiku.touring.data.ManasikGuideData
 import com.konvoiku.touring.location.GpsLocationTracker
+import com.konvoiku.touring.model.AlertNotificationType
 import com.konvoiku.touring.model.AssistantChatMessage
 import com.konvoiku.touring.model.AssistantRoleId
 import com.konvoiku.touring.model.AuthProviderType
@@ -44,6 +50,7 @@ import com.konvoiku.touring.model.DestinationStop
 import com.konvoiku.touring.model.FamilyGrantInfo
 import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.model.GpsTrackingStatus
+import com.konvoiku.touring.model.InAppAlertNotification
 import com.konvoiku.touring.model.ManasikCheckInRecord
 import com.konvoiku.touring.model.ManasikGuideProgress
 import com.konvoiku.touring.model.ManasikGuideType
@@ -53,17 +60,20 @@ import com.konvoiku.touring.model.MapPosition
 import com.konvoiku.touring.model.MemberConditionStatus
 import com.konvoiku.touring.model.MissingPilgrimAlertState
 import com.konvoiku.touring.model.OffRouteAlertState
+import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.PriorityBroadcast
 import com.konvoiku.touring.model.RadioUiState
 import com.konvoiku.touring.model.RestCheckpoint
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
+import com.konvoiku.touring.model.RoomExpiryEvaluation
 import com.konvoiku.touring.model.RoomMessage
 import com.konvoiku.touring.model.RouteInstruction
 import com.konvoiku.touring.model.RoutePoint
 import com.konvoiku.touring.model.RoutePreference
 import com.konvoiku.touring.model.SosEmergencyState
 import com.konvoiku.touring.model.StragglerAlertState
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.TripHistoryRecord
 import com.konvoiku.touring.model.TripParticipantSummary
@@ -133,7 +143,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var adminMonitorUnsubscribe: (() -> Unit)? = null
     private var adminTourLeadersUnsubscribe: (() -> Unit)? = null
     private var tourLeaderEligibilityUnsubscribe: (() -> Unit)? = null
+    private var subscriptionUnsubscribe: (() -> Unit)? = null
+    private var monthlyUsageUnsubscribe: (() -> Unit)? = null
     private var authUnsubscribe: (() -> Unit)? = null
+    private var expiryTickerJob: Job? = null
+    private var expiredHandledRoomId = ""
     private var lastTelemetrySentMs = 0L
     private var lastTelemetryLat = Double.NaN
     private var lastTelemetryLng = Double.NaN
@@ -143,6 +157,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var lastFailoverAttemptMs = 0L
     private var lastNotifiedBroadcastId = ""
     private var lastNotifiedMissingSig = ""
+    private var lastNotifiedAdminAnnouncementSig = ""
+    private var seededChatRoomId = ""
+    private val seenChatMessageIds = mutableSetOf<String>()
     private var pendingFamilyRedemptionCode: String? = null
     private var pendingFamilyRedemptionName: String? = null
     @Volatile
@@ -155,8 +172,17 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_BATTERY_SAVER = "safar_battery_saver_v1"
         private const val KEY_OFFLINE_QUEUE = "safar_offline_sync_queue_v1"
         private const val KEY_GEMINI_CHAT_HISTORY = "safar_gemini_chat_history_v1"
-        private const val BROADCAST_CHANNEL_ID = "safar_priority_broadcast"
+        private const val KEY_AI_QUOTA_PREFIX = "safar_ai_quota_v1"
+        private const val KEY_UPGRADE_SLOT_PREFIX = "safar_upgrade_slot_v1"
+        private const val CHAT_CHANNEL_ID = "safar_chat_heads_up_v1"
+        private const val BROADCAST_CHANNEL_ID = "safar_priority_broadcast_v2"
+        private const val ADMIN_ANNOUNCEMENT_CHANNEL_ID = "safar_admin_announcement_v1"
         private const val MISSING_CHANNEL_ID = "safar_missing_pilgrim"
+        private const val UPGRADE_CHANNEL_ID = "safar_plan_upgrade"
+        const val EXTRA_ALERT_ACTION = "safar_alert_action"
+        const val ALERT_ACTION_OPEN_CHAT = "OPEN_CHAT"
+        const val ALERT_ACTION_OPEN_MAP = "OPEN_MAP"
+        const val ALERT_ACTION_OPEN_DASHBOARD = "OPEN_DASHBOARD"
         const val MISSING_PILGRIM_THRESHOLD_MS = 75_000L
     }
 
@@ -250,13 +276,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val initialQueueSize = readOfflineQueue().length()
         val initialChatHistory = loadManasikChatHistory()
         val initialOnline = checkCurrentNetworkOnline()
+        val verifiedAdminInit = syncRepo.isVerifiedAdminSession()
+        val initUid = syncRepo.currentUid()
         _uiState.update { state ->
             val seeded = defaultTripHistory()
+            val tier = SubscriptionPlanCatalog.resolveEffectivePlanTier(null, verifiedAdminInit)
             state.copy(
                 tripHistory = seeded,
                 selectedTripId = seeded.firstOrNull()?.id,
                 isCloudSyncConnected = syncRepo.isAvailable(),
-                isVerifiedAdmin = syncRepo.isVerifiedAdminSession(),
+                isVerifiedAdmin = verifiedAdminInit,
+                effectivePlanTier = tier,
+                aiQuestionsUsedToday = readAiUsageCounter(initUid),
                 batterySaverMode = savedBatterySaver,
                 offlineQueueCount = initialQueueSize,
                 isNetworkOnline = initialOnline,
@@ -269,6 +300,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         registerNetworkObserver()
         startPresenceHeartbeatLoop()
         startLiveMapTicker()
+        startRoomExpiryTicker()
         viewModelScope.launch {
             val savedCustomUrl = profilePrefs.getString("custom_web_base_url", null)
                 ?.trim()
@@ -315,6 +347,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleLiveRadio() {
         val state = _uiState.value
+        val isTx = isRadioTransmitterForState(state)
+        if (!state.radioState.isRadioOn && isTx && !state.planEntitlements.canUseRadioTransmitter) {
+            openUpgradePlansModal(
+                "Siaran Live Radio Pemancar (Transmitter) khusus untuk Member Bulanan dan Member Tahunan. Paket Gratis tetap bisa mendengarkan (Receiver)."
+            )
+            return
+        }
         val curBase = state.activeWebBaseUrl
         val isCurPreview = curBase.contains("ais-dev-", true) || curBase.contains("ais-pre-", true)
         if (!state.radioState.isRadioOn && isCurPreview) {
@@ -328,7 +367,6 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     val selfName = state.vehicleProfile.fullName.trim()
                         .ifBlank { state.authUserName.trim() }
                         .ifBlank { "Anggota" }
-                    val isTx = isRadioTransmitterForState(state)
                     state.activeRoom?.let { room ->
                         liveRadioClient.updateSession(
                             roomId = room.roomId,
@@ -359,17 +397,38 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         liveRadioClient.turnOffRadio()
     }
 
+    fun openUpgradePlansModal(reason: String? = null) {
+        _uiState.update {
+            it.copy(
+                showUpgradePlansModal = true,
+                upgradeModalReason = reason
+            )
+        }
+    }
+
+    fun dismissUpgradePlansModal() {
+        _uiState.update {
+            it.copy(
+                showUpgradePlansModal = false,
+                upgradeModalReason = null
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         liveRadioClient.release()
         unregisterNetworkObserver()
         localBrowserAuthServer.stop()
         authUnsubscribe?.invoke()
+        subscriptionUnsubscribe?.invoke()
+        monthlyUsageUnsubscribe?.invoke()
         roomUnsubscribe?.invoke()
         familyLinkUnsubscribe?.invoke()
         familyMonitorUnsubscribe?.invoke()
         configUnsubscribe?.invoke()
         adminMonitorUnsubscribe?.invoke()
+        expiryTickerJob?.cancel()
         presenceJob?.cancel()
         gpsJob?.cancel()
         voiceTimerJob?.cancel()
@@ -584,7 +643,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         (nowMs - leaderMember.lastUpdatedEpochMs in 1L..20_000L)
                     ) {
                         syncRepo.reclaimOriginalLeader(room.roomId, leaderMember.id)
-                    } else if (!room.leaderTroubleActive) {
+                    } else if (!room.leaderTroubleActive && room.ownerPlanTier != PlanTier.FREE) {
                         val staleLeader = leaderMember != null &&
                             leaderMember.lastUpdatedEpochMs > 0L &&
                             (nowMs - leaderMember.lastUpdatedEpochMs > 120_000L)
@@ -634,6 +693,125 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+    }
+
+    private fun startRoomExpiryTicker() {
+        expiryTickerJob?.cancel()
+        expiryTickerJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                val state = _uiState.value
+                val room = state.activeRoom
+                if (room == null || room.expiresAtMs <= 0L) {
+                    if (state.activeRoomExpiryEval.hasExpiry || state.activeUpgradeWarningMsg != null) {
+                        _uiState.update {
+                            it.copy(
+                                activeRoomExpiryEval = RoomExpiryEvaluation(),
+                                activeUpgradeWarningMsg = null
+                            )
+                        }
+                    }
+                    continue
+                }
+                val eval = SubscriptionPlanCatalog.evaluateRoomExpiry(room.expiresAtMs)
+                if (eval.isExpired) {
+                    _uiState.update {
+                        it.copy(
+                            activeRoomExpiryEval = eval,
+                            activeUpgradeWarningMsg = null
+                        )
+                    }
+                    if (expiredHandledRoomId != room.roomId) {
+                        expiredHandledRoomId = room.roomId
+                        val currentUid = syncRepo.currentUid()
+                        if (room.isSyncedRoom && currentUid != null && currentUid == room.leaderUid) {
+                            launch { syncRepo.finishRoomIfLeader(room.roomId, currentUid) }
+                        }
+                        finishAndSaveCurrentTrip(
+                            autoEndedByLeader = true,
+                            autoEndReason = "Batas waktu aktif room Layanan Gratis (12 jam) telah berakhir. Upgrade ke Member Bulanan atau Member Tahunan untuk room tanpa batas durasi."
+                        )
+                    }
+                    continue
+                }
+                val warningMsg = if (eval.isInUpgradeWarningWindow && eval.warningSlotIndex >= 0) {
+                    val slotKey = "${KEY_UPGRADE_SLOT_PREFIX}:${room.roomId}"
+                    val lastSlot = profilePrefs.getInt(slotKey, -1)
+                    if (eval.warningSlotIndex > lastSlot) {
+                        profilePrefs.edit().putInt(slotKey, eval.warningSlotIndex).apply()
+                        postUpgradeReminderNotification(
+                            roomId = room.roomId,
+                            roomTitle = room.roomTitle,
+                            remainingMinutes = eval.remainingMinutes
+                        )
+                    }
+                    "Waktu aktif room gratis tersisa ~${eval.remainingMinutes} menit (${eval.remainingLabel} dari 12 jam). Upgrade ke Member Bulanan/Tahunan agar perjalanan tetap aktif tanpa batas waktu."
+                } else {
+                    null
+                }
+                if (eval != state.activeRoomExpiryEval || warningMsg != state.activeUpgradeWarningMsg) {
+                    _uiState.update {
+                        it.copy(
+                            activeRoomExpiryEval = eval,
+                            activeUpgradeWarningMsg = warningMsg
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun aiQuotaStorageKey(uid: String?): String {
+        val cleanUid = uid?.trim()?.ifBlank { "guest" } ?: "guest"
+        return "$KEY_AI_QUOTA_PREFIX:$cleanUid:${SubscriptionPlanCatalog.currentUtcDayKey()}"
+    }
+
+    private fun readAiUsageCounter(uid: String?): Int {
+        return profilePrefs.getInt(aiQuotaStorageKey(uid), 0).coerceAtLeast(0)
+    }
+
+    private fun incrementAiUsageCounter(uid: String?) {
+        val next = readAiUsageCounter(uid) + 1
+        profilePrefs.edit().putInt(aiQuotaStorageKey(uid), next).apply()
+        _uiState.update { it.copy(aiQuestionsUsedToday = next) }
+    }
+
+    private fun attachSubscriptionObservers(uid: String?, isVerifiedAdmin: Boolean) {
+        subscriptionUnsubscribe?.invoke()
+        subscriptionUnsubscribe = null
+        monthlyUsageUnsubscribe?.invoke()
+        monthlyUsageUnsubscribe = null
+
+        val cleanUid = uid?.trim().orEmpty()
+        val usageCount = readAiUsageCounter(cleanUid.ifBlank { null })
+        if (cleanUid.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    mySubscription = null,
+                    monthlyRoomUsage = null,
+                    effectivePlanTier = SubscriptionPlanCatalog.resolveEffectivePlanTier(null, isVerifiedAdmin),
+                    aiQuestionsUsedToday = usageCount
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(aiQuestionsUsedToday = usageCount) }
+
+        subscriptionUnsubscribe = syncRepo.observeMySubscription(cleanUid) { sub ->
+            _uiState.update { state ->
+                val resolved = SubscriptionPlanCatalog.resolveEffectivePlanTier(
+                    sub,
+                    state.isVerifiedAdmin || syncRepo.isVerifiedAdminSession()
+                )
+                state.copy(
+                    mySubscription = sub,
+                    effectivePlanTier = resolved
+                )
+            }
+        }
+        monthlyUsageUnsubscribe = syncRepo.observeMonthlyRoomUsage(cleanUid) { usage ->
+            _uiState.update { it.copy(monthlyRoomUsage = usage) }
         }
     }
 
@@ -889,6 +1067,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         pushPresenceSnapshotNow()
         refreshTourLeaderEligibility(resolvedEmail)
+        attachSubscriptionObservers(uid, isVerifiedAdmin)
         val cloudTrips = syncRepo.loadUserTrips(uid)
         mergeCloudTrips(cloudTrips)
     }
@@ -925,6 +1104,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             refreshTourLeaderEligibility(firebaseEmail)
+            attachSubscriptionObservers(firebaseUid, isVerifiedAdmin)
         } else if (sessionRaw != null) {
             runCatching {
                 val json = JSONObject(sessionRaw)
@@ -1266,6 +1446,25 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun handleIncomingIntent(intent: Intent?) {
+        val alertAction = intent?.getStringExtra(EXTRA_ALERT_ACTION)
+        if (!alertAction.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_ALERT_ACTION)
+            when (alertAction) {
+                ALERT_ACTION_OPEN_CHAT -> {
+                    _uiState.update {
+                        it.copy(
+                            pendingOpenLiveMapFromAlert = it.activeRoom != null,
+                            pendingOpenChatFromAlert = it.activeRoom != null
+                        )
+                    }
+                }
+                ALERT_ACTION_OPEN_MAP -> {
+                    _uiState.update {
+                        it.copy(pendingOpenLiveMapFromAlert = it.activeRoom != null)
+                    }
+                }
+            }
+        }
         val dataUri = intent?.data ?: return
         if ((dataUri.scheme == "safartracking" || dataUri.scheme == "konvoiku") && dataUri.host == "auth") {
             val idToken = dataUri.getQueryParameter("id_token")?.trim().orEmpty()
@@ -1501,6 +1700,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     fun generateMyFamilyLink() {
         val state = _uiState.value
         val room = state.activeRoom ?: return
+        if (!state.planEntitlements.canUseFamilyMonitor) {
+            openUpgradePlansModal(
+                "Pantauan Keluarga (Live Family Monitor) khusus untuk Member Bulanan dan Member Tahunan."
+            )
+            return
+        }
         if (!room.isSyncedRoom) {
             _uiState.update {
                 it.copy(
@@ -1823,6 +2028,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 pushPresenceSnapshotNow()
+                refreshTourLeaderEligibility(cleanEmail)
+                attachSubscriptionObservers(uid, syncRepo.isVerifiedAdminSession())
                 val cloudTrips = syncRepo.loadUserTrips(uid)
                 mergeCloudTrips(cloudTrips)
                 onSuccess()
@@ -2078,11 +2285,34 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 messages = emptyList(),
                 roomActivities = emptyList(),
                 roomActivityProgress = emptyMap(),
-                manasikProgress = loadLocalManasikProgress("")
+                manasikProgress = loadLocalManasikProgress(""),
+                mySubscription = null,
+                monthlyRoomUsage = null,
+                effectivePlanTier = PlanTier.FREE,
+                activeRoomExpiryEval = RoomExpiryEvaluation(),
+                activeUpgradeWarningMsg = null,
+                aiQuestionsUsedToday = readAiUsageCounter(null),
+                showUpgradePlansModal = false,
+                upgradeModalReason = null,
+                adminSubscriptionsByUid = emptyMap(),
+                isSavingAdminSubscriptionUid = null,
+                activeFloatingNotification = null,
+                activePopupNotification = null,
+                isChatSheetOpen = false,
+                pendingOpenChatFromAlert = false,
+                pendingOpenLiveMapFromAlert = false
             )
         }
+        lastNotifiedAdminAnnouncementSig = ""
+        seededChatRoomId = ""
+        seenChatMessageIds.clear()
+        lastNotifiedBroadcastId = ""
         tourLeaderEligibilityUnsubscribe?.invoke()
         tourLeaderEligibilityUnsubscribe = null
+        subscriptionUnsubscribe?.invoke()
+        subscriptionUnsubscribe = null
+        monthlyUsageUnsubscribe?.invoke()
+        monthlyUsageUnsubscribe = null
     }
 
     fun canCreateRoom(): Boolean {
@@ -2174,6 +2404,14 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        val entitlements = state.planEntitlements
+        val monthlyCap = entitlements.maxRoomsPerMonth
+        if (monthlyCap != null && state.monthlyRoomsCreated >= monthlyCap && !syncRepo.isVerifiedAdminSession()) {
+            val msg = "Kuota pembuatan room bulan ini (${state.monthlyRoomsCreated}/$monthlyCap room untuk ${entitlements.name}) telah tercapai."
+            _uiState.update { it.copy(roomSetupError = msg) }
+            openUpgradePlansModal(msg)
+            return
+        }
         val profile = state.vehicleProfile
         val routeConfig = state.routeConfig
         val roomCode = generateUniqueRoomId()
@@ -2235,6 +2473,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             activity = item.copy(orderIndex = idx, createdByUid = uid)
                         )
                     }
+                    val syncedExpiresAtMs = _uiState.value.planEntitlements.roomDurationLimitHours?.let { hrs ->
+                        System.currentTimeMillis() + hrs.toLong() * 3_600_000L
+                    } ?: 0L
                     val syncedRoom = TourRoom(
                         roomId = roomCode,
                         roomTitle = customTitle,
@@ -2243,7 +2484,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         members = emptyList(),
                         isSyncedRoom = true,
                         leaderUid = uid,
-                        actingLeaderUid = uid
+                        actingLeaderUid = uid,
+                        ownerPlanTier = _uiState.value.effectivePlanTier,
+                        maxMembersAllowed = _uiState.value.planEntitlements.maxMembersPerRoom,
+                        memberCount = 1,
+                        expiresAtMs = syncedExpiresAtMs
                     )
                     _uiState.update {
                         it.copy(
@@ -2350,7 +2595,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             }
         )
 
-        val simulatedMembers = defaultConvoyTemplates.take(3).mapIndexed { index, tpl ->
+        val entitlements = _uiState.value.planEntitlements
+        val simPeerLimit = (entitlements.maxMembersPerRoom - 1).coerceIn(1, 3)
+        val simulatedMembers = defaultConvoyTemplates.take(simPeerLimit).mapIndexed { index, tpl ->
             ConvoyMember(
                 id = "sim-$index-${UUID.randomUUID()}",
                 fullName = tpl.name,
@@ -2393,6 +2640,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val allMembers = listOf(leaderMember) + simulatedMembers
         extraMemberCounter = 0
         lastSyncedCoLeaderUid = ""
+        val localExpiresAtMs = entitlements.roomDurationLimitHours?.let { hrs ->
+            System.currentTimeMillis() + hrs.toLong() * 3_600_000L
+        } ?: 0L
         _uiState.update {
             it.copy(
                 activeRoom = TourRoom(
@@ -2403,7 +2653,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     members = allMembers,
                     isSyncedRoom = false,
                     leaderUid = leaderMember.id,
-                    actingLeaderUid = leaderMember.id
+                    actingLeaderUid = leaderMember.id,
+                    ownerPlanTier = _uiState.value.effectivePlanTier,
+                    maxMembersAllowed = entitlements.maxMembersPerRoom,
+                    memberCount = allMembers.size,
+                    expiresAtMs = localExpiresAtMs
                 ),
                 selectedMemberId = leaderMember.id,
                 lastCompletedTrip = null,
@@ -2456,6 +2710,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             actingLeaderUid = header.actingLeaderUid,
                             leaderTroubleActive = header.leaderTroubleActive,
                             leaderTroubleReason = header.leaderTroubleReason,
+                            ownerPlanTier = header.ownerPlanTier,
+                            maxMembersAllowed = header.maxMembersAllowed,
+                            memberCount = header.memberCount,
+                            expiresAtMs = header.expiresAtMs,
                             priorityBroadcast = incomingBroadcast,
                             isSyncedRoom = true
                         ) ?: TourRoom(
@@ -2470,6 +2728,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             actingLeaderUid = header.actingLeaderUid,
                             leaderTroubleActive = header.leaderTroubleActive,
                             leaderTroubleReason = header.leaderTroubleReason,
+                            ownerPlanTier = header.ownerPlanTier,
+                            maxMembersAllowed = header.maxMembersAllowed,
+                            memberCount = header.memberCount,
+                            expiresAtMs = header.expiresAtMs,
                             priorityBroadcast = incomingBroadcast
                         )
                     )
@@ -2477,7 +2739,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 val b = header.priorityBroadcast
                 if (b?.isActive == true && b.id.isNotBlank() && b.id != lastNotifiedBroadcastId) {
                     lastNotifiedBroadcastId = b.id
-                    postPriorityBroadcastNotification(b)
+                    dispatchIncomingAlert(
+                        alert = InAppAlertNotification(
+                            id = "broadcast-${b.id}",
+                            type = AlertNotificationType.BROADCAST,
+                            title = b.title.ifBlank { "Pengumuman Prioritas" },
+                            senderLabel = b.senderName.ifBlank { "Mutawwif / Ketua" },
+                            body = b.message,
+                            timeLabel = b.atLabel.ifBlank { currentClockLabel() },
+                            roomId = header.roomId,
+                            broadcastId = b.id
+                        ),
+                        showPopup = true
+                    )
                 }
                 _uiState.value.activeRoom?.members?.let { existing ->
                     if (existing.isNotEmpty()) recomputeAndCommitRoom(existing)
@@ -2492,6 +2766,41 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 }
             },
             onMessages = { msgs ->
+                val curUid = currentUserUid()
+                if (seededChatRoomId != roomId) {
+                    seededChatRoomId = roomId
+                    seenChatMessageIds.clear()
+                    msgs.forEach { seenChatMessageIds.add(it.id) }
+                } else {
+                    val freshIncoming = msgs.filter { msg ->
+                        val isNew = seenChatMessageIds.add(msg.id)
+                        val isChatKind = msg.type == ChatMessageType.TEXT || msg.type == ChatMessageType.VOICE
+                        val isOtherSender = !msg.isFromCurrentUser && msg.senderId != curUid
+                        isNew && isChatKind && isOtherSender
+                    }
+                    val latest = freshIncoming.lastOrNull()
+                    if (latest != null) {
+                        val chatBody = if (latest.type == ChatMessageType.VOICE) {
+                            "Mengirim pesan suara (${latest.voiceDurationSec.coerceAtLeast(1)} dtk)"
+                        } else {
+                            latest.textContent
+                        }
+                        val isChatOpenNow = _uiState.value.isChatSheetOpen
+                        dispatchIncomingAlert(
+                            alert = InAppAlertNotification(
+                                id = "chat-${latest.id}",
+                                type = AlertNotificationType.CHAT,
+                                title = "Pesan dari ${latest.senderName}",
+                                senderLabel = latest.senderName,
+                                body = chatBody,
+                                timeLabel = latest.timestampLabel.ifBlank { currentClockLabel() },
+                                roomId = roomId
+                            ),
+                            showPopup = !isChatOpenNow,
+                            showFloating = !isChatOpenNow
+                        )
+                    }
+                }
                 _uiState.update { it.copy(messages = msgs) }
             },
             onActivities = { acts ->
@@ -2505,9 +2814,16 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun simulateMemberJoin() {
-        val room = _uiState.value.activeRoom ?: return
+        val state = _uiState.value
+        val room = state.activeRoom ?: return
         if (room.isSyncedRoom) return
-        val waypoints = _uiState.value.routeConfig.waypoints
+        if (room.members.size >= room.maxMembersAllowed) {
+            openUpgradePlansModal(
+                "Kapasitas maksimal room ini adalah ${room.maxMembersAllowed} peserta (1 Ketua + ${room.maxMembersAllowed - 1} Anggota). Upgrade ke Member Bulanan atau Member Tahunan untuk menampung lebih banyak jamaah."
+            )
+            return
+        }
+        val waypoints = state.routeConfig.waypoints
         val tpl = defaultConvoyTemplates[extraMemberCounter % defaultConvoyTemplates.size]
         extraMemberCounter++
 
@@ -2860,6 +3176,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleLeaderTroubleSimulation() {
         val state = _uiState.value
         val room = state.activeRoom ?: return
+        if (room.ownerPlanTier == PlanTier.FREE && !state.planEntitlements.canUseCoLeaderFailover) {
+            openUpgradePlansModal(
+                "Co-Leader & Auto-Failover Mutawwif khusus untuk Member Bulanan dan Member Tahunan."
+            )
+            return
+        }
         if (room.isSyncedRoom) {
             val uid = syncRepo.currentUid() ?: return
             if (room.leaderTroubleActive) {
@@ -3230,6 +3552,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         if (cleanTitle.isEmpty() || cleanMsg.isEmpty()) return
         val state = _uiState.value
         val room = state.activeRoom ?: return
+        if (!state.planEntitlements.canUsePriorityBroadcast) {
+            openUpgradePlansModal(
+                "Pengumuman Prioritas dengan suara peringatan khusus untuk Member Bulanan dan Member Tahunan."
+            )
+            return
+        }
         val self = room.members.find { it.isCurrentUser }
         val profile = state.vehicleProfile
         val senderName = self?.fullName?.ifBlank { profile.fullName }
@@ -3380,6 +3708,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startVoiceRecording() {
         if (_uiState.value.isRecordingVoice) return
+        if (!_uiState.value.planEntitlements.canUseVoiceNotes) {
+            openUpgradePlansModal(
+                "Voice Note Walkie-Talkie khusus untuk Member Bulanan dan Member Tahunan. Pesan teks tetap tersedia gratis."
+            )
+            return
+        }
         val appContext = getApplication<Application>().applicationContext
         val hasPermission = ContextCompat.checkSelfPermission(
             appContext,
@@ -3872,7 +4206,15 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val state = _uiState.value
         val existingStops = state.routeConfig.destinationStops
-        if (existingStops.size >= 12) return
+        val maxStops = state.planEntitlements.maxDestinationStops.coerceIn(1, 12)
+        if (existingStops.size >= maxStops) {
+            if (maxStops < 12) {
+                openUpgradePlansModal(
+                    "Paket ${state.planEntitlements.name} hanya mendukung $maxStops tujuan utama. Upgrade ke Member Bulanan atau Tahunan untuk rute Multi-Titik hingga 12 pemberhentian."
+                )
+            }
+            return
+        }
         val resolvedName = placeName?.trim()?.takeIf { it.isNotEmpty() }
             ?: String.format(Locale.US, "Titik Tujuan #%d", existingStops.size + 1)
         val resolvedAddress = addressLabel?.trim()?.takeIf { it.isNotEmpty() }
@@ -3910,6 +4252,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         if (stops.isEmpty()) return
         val state = _uiState.value
         val currentConfig = state.routeConfig
+        val maxStops = state.planEntitlements.maxDestinationStops.coerceIn(1, 12)
         val originWp = currentConfig.waypoints.firstOrNull()
             ?: RoutePoint(
                 0.14f,
@@ -3917,12 +4260,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 state.userGpsLat ?: 21.4180,
                 state.userGpsLng ?: 39.8275
             )
+        val trimmedStops = stops.take(maxStops)
         val allGeo = listOf(LatLngGeo(originWp.latitude, originWp.longitude)) +
-            stops.map { LatLngGeo(it.latitude, it.longitude) }
-        val newWaypoints = if (stops.size == 1) {
+            trimmedStops.map { LatLngGeo(it.latitude, it.longitude) }
+        val newWaypoints = if (trimmedStops.size == 1) {
             buildPolylineToDestination(
                 originWp,
-                RoutePoint(0.86f, 0.14f, stops.first().latitude, stops.first().longitude)
+                RoutePoint(0.86f, 0.14f, trimmedStops.first().latitude, trimmedStops.first().longitude)
             )
         } else {
             GeoUtils.toRoutePoints(allGeo)
@@ -3930,12 +4274,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val estimatedMeters = (GeoUtils.computePolylineLengthMeters(allGeo) * 1.25)
             .roundToInt()
             .coerceAtLeast(500)
-        val finalStop = stops.last()
+        val finalStop = trimmedStops.last()
         lastComputedRouteSig = ""
         val nextConfig = currentConfig.copy(
             destinationName = finalStop.name,
             destinationAddress = finalStop.address,
-            destinationStops = stops.take(12),
+            destinationStops = trimmedStops,
             waypoints = newWaypoints,
             routeInstructions = emptyList(),
             totalRouteMeters = estimatedMeters
@@ -4484,7 +4828,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(autoFinishedTripNotice = null) }
     }
 
-    fun finishAndSaveCurrentTrip(autoEndedByLeader: Boolean = false): TripHistoryRecord? {
+    fun finishAndSaveCurrentTrip(
+        autoEndedByLeader: Boolean = false,
+        autoEndReason: String? = null
+    ): TripHistoryRecord? {
         val state = _uiState.value
         val room = state.activeRoom ?: return null
         if (!autoEndedByLeader && !isCurrentUserRoomCreator()) {
@@ -4492,6 +4839,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         roomUnsubscribe?.invoke()
         roomUnsubscribe = null
+        seededChatRoomId = ""
+        seenChatMessageIds.clear()
         voiceTimerJob?.cancel()
         releaseVoiceRecorder(deleteFile = true)
         stopVoicePlayback()
@@ -4589,13 +4938,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         familyLinkUnsubscribe?.invoke()
         familyLinkUnsubscribe = null
         lastNotifiedMissingSig = ""
+        expiredHandledRoomId = ""
 
-        _uiState.update {
-            it.copy(
-                tripHistory = listOf(record) + it.tripHistory,
+        _uiState.update { cur ->
+            val maxLocalTrips = cur.planEntitlements.maxSavedTripsLocal
+            val mergedTrips = listOf(record) + cur.tripHistory
+            val cappedTrips = if (maxLocalTrips != null) mergedTrips.take(maxLocalTrips) else mergedTrips
+            cur.copy(
+                tripHistory = cappedTrips,
                 selectedTripId = record.id,
                 lastCompletedTrip = record,
                 activeRoom = null,
+                activeRoomExpiryEval = RoomExpiryEvaluation(),
+                activeUpgradeWarningMsg = null,
                 roomActivities = emptyList(),
                 roomActivityProgress = emptyMap(),
                 sosState = SosEmergencyState(),
@@ -4608,7 +4963,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 familyLinkError = null,
                 pendingAutoFinishTripId = if (autoEndedByLeader) record.id else null,
                 autoFinishedTripNotice = if (autoEndedByLeader) {
-                    "Ketua Rombongan telah mengakhiri perjalanan. Catatan safar Anda otomatis tersimpan ke riwayat."
+                    autoEndReason ?: "Ketua Rombongan telah mengakhiri perjalanan. Catatan safar Anda otomatis tersimpan ke riwayat."
                 } else {
                     null
                 }
@@ -4804,7 +5159,120 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(activeWebBaseUrl = activeBase) }
                 }
             }
+            maybeNotifyGlobalAnnouncement(cfg)
         }
+    }
+
+    private fun maybeNotifyGlobalAnnouncement(cfg: GlobalAppConfig) {
+        if (!cfg.announcementActive || cfg.announcementMessage.isBlank()) return
+        if (!_uiState.value.isLoggedIn) return
+        val sig = "${cfg.announcementTitle.trim()}|${cfg.announcementMessage.trim()}"
+        if (sig == lastNotifiedAdminAnnouncementSig) return
+        lastNotifiedAdminAnnouncementSig = sig
+        dispatchIncomingAlert(
+            alert = InAppAlertNotification(
+                id = "admin-${sig.hashCode()}",
+                type = AlertNotificationType.ADMIN_ANNOUNCEMENT,
+                title = cfg.announcementTitle.trim().ifBlank { "Info Safar Tracking" },
+                senderLabel = "Admin Safar Tracking",
+                body = cfg.announcementMessage.trim(),
+                timeLabel = currentClockLabel()
+            ),
+            showPopup = true,
+            showFloating = true
+        )
+    }
+
+    fun setChatSheetOpen(isOpen: Boolean) {
+        _uiState.update { it.copy(isChatSheetOpen = isOpen) }
+    }
+
+    fun dismissFloatingNotification() {
+        _uiState.update { it.copy(activeFloatingNotification = null) }
+    }
+
+    fun dismissPopupNotification() {
+        _uiState.update { it.copy(activePopupNotification = null) }
+    }
+
+    fun openPopupFromFloatingNotification() {
+        _uiState.update { state ->
+            val floating = state.activeFloatingNotification
+            if (floating == null) state else state.copy(
+                activeFloatingNotification = null,
+                activePopupNotification = floating
+            )
+        }
+    }
+
+    fun handleAlertPrimaryAction(notification: InAppAlertNotification) {
+        when (notification.type) {
+            AlertNotificationType.CHAT -> {
+                _uiState.update {
+                    it.copy(
+                        activePopupNotification = null,
+                        activeFloatingNotification = null,
+                        pendingOpenLiveMapFromAlert = it.activeRoom != null,
+                        pendingOpenChatFromAlert = it.activeRoom != null
+                    )
+                }
+            }
+            AlertNotificationType.BROADCAST -> {
+                _uiState.update {
+                    it.copy(
+                        activePopupNotification = null,
+                        activeFloatingNotification = null,
+                        dismissedBroadcastId = notification.broadcastId.ifBlank { it.dismissedBroadcastId },
+                        pendingOpenLiveMapFromAlert = it.activeRoom != null
+                    )
+                }
+            }
+            AlertNotificationType.ADMIN_ANNOUNCEMENT -> {
+                _uiState.update {
+                    it.copy(
+                        activePopupNotification = null,
+                        activeFloatingNotification = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun consumePendingOpenChatFromAlert() {
+        _uiState.update { it.copy(pendingOpenChatFromAlert = false) }
+    }
+
+    fun consumePendingOpenLiveMapFromAlert() {
+        _uiState.update { it.copy(pendingOpenLiveMapFromAlert = false) }
+    }
+
+    fun notifyPendingAdminAnnouncementAfterLogin() {
+        maybeNotifyGlobalAnnouncement(_uiState.value.globalConfig)
+    }
+
+    private fun dispatchIncomingAlert(
+        alert: InAppAlertNotification,
+        showPopup: Boolean = true,
+        showFloating: Boolean = true
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                activeFloatingNotification = if (showFloating) alert else state.activeFloatingNotification,
+                activePopupNotification = if (showPopup) alert else state.activePopupNotification
+            )
+        }
+        if (showFloating && _uiState.value.routeConfig.soundAlertEnabled) {
+            runCatching {
+                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                val toneType = when (alert.type) {
+                    AlertNotificationType.CHAT -> ToneGenerator.TONE_PROP_ACK
+                    AlertNotificationType.BROADCAST -> ToneGenerator.TONE_PROP_BEEP2
+                    AlertNotificationType.ADMIN_ANNOUNCEMENT -> ToneGenerator.TONE_PROP_PROMPT
+                }
+                tone.startTone(toneType, 220)
+            }
+        }
+        postHeadsUpNotification(alert)
     }
 
     private fun startPresenceHeartbeatLoop() {
@@ -4899,6 +5367,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             },
+            onSubscriptions = { subsMap ->
+                _uiState.update {
+                    it.copy(adminSubscriptionsByUid = subsMap)
+                }
+            },
             onError = { msg ->
                 _uiState.update {
                     it.copy(
@@ -4917,6 +5390,26 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(tourLeaderFeedback = msg) }
             }
         )
+    }
+
+    fun adminAssignUserSubscription(targetUid: String, planTier: PlanTier, durationDays: Int) {
+        if (!syncRepo.isVerifiedAdminSession()) return
+        val adminEmail = syncRepo.currentUserEmail().ifBlank { FirestoreConvoyRepository.ADMIN_EMAIL }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingAdminSubscriptionUid = targetUid, adminMonitorError = null) }
+            val result = syncRepo.adminSaveUserSubscription(
+                targetUid = targetUid,
+                planTier = planTier,
+                durationDays = durationDays,
+                adminEmail = adminEmail
+            )
+            _uiState.update { state ->
+                state.copy(
+                    isSavingAdminSubscriptionUid = null,
+                    adminMonitorError = result.exceptionOrNull()?.message
+                )
+            }
+        }
     }
 
     fun stopAdminMonitoring() {
@@ -5530,6 +6023,15 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         if (trimmed.isEmpty() || state.isSendingManasikChat) return
 
+        val aiQuota = state.planEntitlements.aiDailyQuota
+        val usedToday = readAiUsageCounter(syncRepo.currentUid())
+        if (usedToday >= aiQuota && !state.isVerifiedAdmin) {
+            val msg = "Kuota Tanya Mutawwif AI hari ini ($usedToday/$aiQuota) untuk ${state.planEntitlements.name} telah habis. Upgrade paket untuk kuota hingga 75–500 pertanyaan/hari."
+            _uiState.update { it.copy(manasikChatError = msg) }
+            openUpgradePlansModal(msg)
+            return
+        }
+
         val roleId = state.manasikChatRole
         val userMsg = AssistantChatMessage(
             id = "usr-${System.currentTimeMillis()}",
@@ -5597,6 +6099,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 configuredPublicUrl = configuredPublicUrl
             )
             result.onSuccess { (reply, modelName) ->
+                incrementAiUsageCounter(syncRepo.currentUid())
                 val aiMsg = AssistantChatMessage(
                     id = "ai-${System.currentTimeMillis()}",
                     role = "model",
@@ -5903,7 +6406,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun postPriorityBroadcastNotification(broadcast: PriorityBroadcast) {
+    private fun postHeadsUpNotification(alert: InAppAlertNotification) {
         val ctx = getApplication<Application>().applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -5913,32 +6416,98 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             if (!granted) return
         }
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = when (alert.type) {
+            AlertNotificationType.CHAT -> CHAT_CHANNEL_ID
+            AlertNotificationType.BROADCAST -> BROADCAST_CHANNEL_ID
+            AlertNotificationType.ADMIN_ANNOUNCEMENT -> ADMIN_ANNOUNCEMENT_CHANNEL_ID
+        }
+        val channelName = when (alert.type) {
+            AlertNotificationType.CHAT -> "Chat Grup Rombongan"
+            AlertNotificationType.BROADCAST -> "Broadcast Prioritas Rombongan"
+            AlertNotificationType.ADMIN_ANNOUNCEMENT -> "Pengumuman Global Admin"
+        }
+        val channelDesc = when (alert.type) {
+            AlertNotificationType.CHAT -> "Notifikasi floating saat ada chat baru dari jamaah atau mutawwif."
+            AlertNotificationType.BROADCAST -> "Notifikasi instruksi penting dari Mutawwif / Ketua Rombongan."
+            AlertNotificationType.ADMIN_ANNOUNCEMENT -> "Pengumuman resmi dari Admin Safar Tracking untuk seluruh pengguna."
+        }
+        val actionExtra = when (alert.type) {
+            AlertNotificationType.CHAT -> ALERT_ACTION_OPEN_CHAT
+            AlertNotificationType.BROADCAST -> ALERT_ACTION_OPEN_MAP
+            AlertNotificationType.ADMIN_ANNOUNCEMENT -> ALERT_ACTION_OPEN_DASHBOARD
+        }
+
         runCatching {
-            val existing = nm.getNotificationChannel(BROADCAST_CHANNEL_ID)
+            val existing = nm.getNotificationChannel(channelId)
             if (existing == null) {
+                val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
                 val channel = NotificationChannel(
-                    BROADCAST_CHANNEL_ID,
-                    "Pengumuman Prioritas Rombongan",
+                    channelId,
+                    channelName,
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Notifikasi instruksi penting dari Mutawwif / Ketua Rombongan."
+                    description = channelDesc
                     enableVibration(true)
+                    enableLights(true)
+                    setSound(defaultSoundUri, audioAttrs)
                 }
                 nm.createNotificationChannel(channel)
             }
-            val notif = NotificationCompat.Builder(ctx, BROADCAST_CHANNEL_ID)
+
+            val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_ALERT_ACTION, actionExtra)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                ctx,
+                alert.id.hashCode(),
+                launchIntent,
+                pendingFlags
+            )
+
+            val category = when (alert.type) {
+                AlertNotificationType.CHAT -> NotificationCompat.CATEGORY_MESSAGE
+                AlertNotificationType.BROADCAST -> NotificationCompat.CATEGORY_ALARM
+                AlertNotificationType.ADMIN_ANNOUNCEMENT -> NotificationCompat.CATEGORY_STATUS
+            }
+
+            val contentLine = if (alert.senderLabel.isNotBlank()) {
+                "${alert.senderLabel}: ${alert.body}"
+            } else {
+                alert.body
+            }
+            val bigText = buildString {
+                append(alert.body)
+                if (alert.senderLabel.isNotBlank() || alert.timeLabel.isNotBlank()) {
+                    append("\n")
+                    append(
+                        listOfNotNull(
+                            alert.senderLabel.takeIf { it.isNotBlank() },
+                            alert.timeLabel.takeIf { it.isNotBlank() },
+                            alert.roomId.takeIf { it.isNotBlank() }?.let { "Room $it" }
+                        ).joinToString(" · ")
+                    )
+                }
+            }
+
+            val notif = NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Pengumuman: ${broadcast.title}")
-                .setContentText("${broadcast.message} — ${broadcast.senderName}")
-                .setStyle(
-                    NotificationCompat.BigTextStyle()
-                        .bigText("${broadcast.message}\nDari: ${broadcast.senderName} (${broadcast.atLabel})")
-                )
+                .setContentTitle(alert.title)
+                .setContentText(contentLine)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setCategory(category)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .build()
-            nm.notify(broadcast.id.hashCode(), notif)
+
+            nm.notify(alert.id.hashCode(), notif)
         }
     }
 
@@ -5980,6 +6549,47 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 .setAutoCancel(true)
                 .build()
             nm.notify(91042, notif)
+        }
+    }
+
+    private fun postUpgradeReminderNotification(
+        roomId: String,
+        roomTitle: String,
+        remainingMinutes: Int
+    ) {
+        val ctx = getApplication<Application>().applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            val existing = nm.getNotificationChannel(UPGRADE_CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    UPGRADE_CHANNEL_ID,
+                    "Pengingat Masa Aktif Room Gratis",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Notifikasi setiap 15 menit saat durasi room gratis memasuki jam ke-11."
+                    enableVibration(true)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val title = "Room Gratis Tersisa ~${remainingMinutes} Menit"
+            val body = "Room $roomTitle ($roomId) akan selesai otomatis pada batas 12 jam. Upgrade ke Member Bulanan atau Member Tahunan untuk lanjut tanpa batas durasi."
+            val notif = NotificationCompat.Builder(ctx, UPGRADE_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(("upgrade-$roomId").hashCode(), notif)
         }
     }
 

@@ -7,6 +7,7 @@ import {
   Bus,
   CheckCircle2,
   ClipboardCheck,
+  Crown,
   Footprints,
   History,
   Info,
@@ -23,7 +24,7 @@ import {
 } from 'lucide-react';
 import safarTrackingIcon from '../../assets/images/safar_tracking_icon_1795599322033.jpg';
 import { MANASIK_GUIDE_MAP } from '../../data/manasikGuideData';
-import { AuthProviderId, GlobalAppConfig, ManasikProgressState, RoomActivityItem, RoomActivityMemberProgress, TourRoom, TripHistoryRecord, UserRole, VehicleProfile } from '../../types/convoy';
+import { AuthProviderId, GlobalAppConfig, ManasikProgressState, PlanEntitlements, RoomActivityItem, RoomActivityMemberProgress, TourRoom, TripHistoryRecord, UserRole, UserSubscription, VehicleProfile } from '../../types/convoy';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { DualTimezoneClockBar } from '../DualTimezoneClockBar';
 import {
@@ -64,6 +65,10 @@ interface RoleSelectionViewProps {
   roomActivityProgress?: Record<string, RoomActivityMemberProgress>;
   currentMemberUid?: string;
   userGpsLocation?: { lat: number; lng: number } | null;
+  planEntitlements?: PlanEntitlements;
+  subscription?: UserSubscription | null;
+  monthlyRoomsCreated?: number;
+  onOpenUpgradeModal?: (reason?: string) => void;
   onOpenAboutApp: () => void;
 }
 
@@ -108,6 +113,10 @@ export function RoleSelectionView({
   roomActivityProgress = {},
   currentMemberUid = '',
   userGpsLocation = null,
+  planEntitlements,
+  subscription = null,
+  monthlyRoomsCreated = 0,
+  onOpenUpgradeModal,
   onOpenAboutApp,
 }: RoleSelectionViewProps) {
   const umrahDoneCount = manasikProgress?.umrah.length ?? 0;
@@ -301,6 +310,58 @@ export function RoleSelectionView({
               )}
             </div>
           </div>
+
+          {/* 3-Tier Subscription Plan & Quota Card */}
+          {planEntitlements && (
+            <div className="rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 flex items-center justify-between gap-2.5 shadow-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 ${
+                    planEntitlements.tier === 'ANNUAL'
+                      ? 'bg-[#064E3B] text-[#FCD34D]'
+                      : planEntitlements.tier === 'MONTHLY'
+                        ? 'bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7]'
+                        : 'bg-[#FFFBEB] dark:bg-[#451A03] text-[#B45309] dark:text-[#FCD34D]'
+                  }`}
+                >
+                  <Crown className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-xs font-bold truncate">
+                      {planEntitlements.name}
+                    </p>
+                    {subscription &&
+                      planEntitlements.tier !== 'FREE' &&
+                      subscription.expiresAtMs > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-[9px] font-bold">
+                          s/d{' '}
+                          {new Date(subscription.expiresAtMs).toLocaleDateString(
+                            'id-ID',
+                            { day: '2-digit', month: 'short' }
+                          )}
+                        </span>
+                      )}
+                  </div>
+                  <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate tabular-nums">
+                    {planEntitlements.maxRoomsPerMonth === null
+                      ? `Room: Unlimited · Maks. ${planEntitlements.maxMembersPerRoom} peserta`
+                      : `Room: ${monthlyRoomsCreated}/${planEntitlements.maxRoomsPerMonth} bln ini · Maks. ${planEntitlements.maxMembersPerRoom} peserta${planEntitlements.roomDurationLimitHours ? ` · ${planEntitlements.roomDurationLimitHours} jam` : ''}`}
+                  </p>
+                </div>
+              </div>
+
+              {onOpenUpgradeModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenUpgradeModal()}
+                  className="px-3 py-2 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {planEntitlements.tier === 'FREE' ? 'Upgrade' : 'Paket'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Admin Backend Console Quick Access */}
           {isAdminUser && onOpenAdminBackend && (

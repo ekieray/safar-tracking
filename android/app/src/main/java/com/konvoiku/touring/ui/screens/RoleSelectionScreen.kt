@@ -76,6 +76,8 @@ import com.konvoiku.touring.data.ManasikGuideData
 import com.konvoiku.touring.model.AuthProviderType
 import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.model.ManasikProgressState
+import com.konvoiku.touring.model.PlanTier
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.TripHistoryRecord
 import com.konvoiku.touring.model.UserRole
@@ -84,6 +86,8 @@ import com.konvoiku.touring.ui.components.ConvoyAvatar
 import com.konvoiku.touring.ui.components.TouringDashboardCanvasBackdrop
 import com.konvoiku.touring.ui.components.TouringHeroAtmosphereHeader
 import com.konvoiku.touring.util.DualTimezoneClockBar
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,6 +113,10 @@ fun RoleSelectionScreen(
     roomActivitiesDoneCount: Int = 0,
     userGpsLat: Double? = null,
     userGpsLng: Double? = null,
+    effectivePlanTier: PlanTier = PlanTier.FREE,
+    monthlyRoomsCreated: Int = 0,
+    subscriptionExpiresAtMs: Long = 0L,
+    onOpenUpgradeModal: () -> Unit = {},
     onRoleSelected: (UserRole) -> Unit,
     onResumeCurrentConvoy: () -> Unit,
     onRepeatTour: (TripHistoryRecord) -> Unit = {},
@@ -448,6 +456,116 @@ fun RoleSelectionScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Active Subscription Plan & Quota Card
+                val activePlanSpec = remember(effectivePlanTier) {
+                    SubscriptionPlanCatalog.entitlements(effectivePlanTier)
+                }
+                val expiryText = remember(effectivePlanTier, subscriptionExpiresAtMs) {
+                    if (effectivePlanTier != PlanTier.FREE && subscriptionExpiresAtMs > 0L) {
+                        "Aktif hingga ${SimpleDateFormat("dd MMM yyyy", Locale("id", "ID")).format(Date(subscriptionExpiresAtMs))}"
+                    } else if (effectivePlanTier == PlanTier.FREE) {
+                        "Maks. 5 peserta/room · Durasi 12 jam"
+                    } else {
+                        "Aktif"
+                    }
+                }
+                val quotaText = activePlanSpec.maxRoomsPerMonth?.let {
+                    "Kuota room bulan ini: $monthlyRoomsCreated / $it"
+                } ?: "Kuota room bulan ini: $monthlyRoomsCreated / Tanpa batas"
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenUpgradeModal),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (effectivePlanTier == PlanTier.ANNUAL) {
+                            Color(0xFFFFFBEB)
+                        } else if (effectivePlanTier == PlanTier.MONTHLY) {
+                            Color(0xFFECFDF5)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        when (effectivePlanTier) {
+                            PlanTier.ANNUAL -> Color(0xFFF59E0B)
+                            PlanTier.MONTHLY -> Color(0xFF10B981)
+                            PlanTier.FREE -> MaterialTheme.colorScheme.outline
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            color = when (effectivePlanTier) {
+                                PlanTier.ANNUAL -> Color(0xFFFEF3C7)
+                                PlanTier.MONTHLY -> Color(0xFFD1FAE5)
+                                PlanTier.FREE -> MaterialTheme.colorScheme.primaryContainer
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (effectivePlanTier == PlanTier.ANNUAL) Color(0xFFB45309) else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = activePlanSpec.name,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "${activePlanSpec.maxMembersPerRoom} org",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "$quotaText · $expiryText",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenUpgradeModal,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (effectivePlanTier == PlanTier.FREE) "Upgrade" else "Paket",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

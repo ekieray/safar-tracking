@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Crown,
   Database,
   Globe,
   Mail,
@@ -26,17 +27,24 @@ import {
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  PLAN_ENTITLEMENTS,
+  resolveEffectivePlanTier,
+} from '../../data/subscriptionPlans';
+import {
   AdminRoomOverview,
   AdminUserSummary,
   GlobalAppConfig,
+  PlanTier,
   RegisteredTourLeader,
   UserPresenceRecord,
+  UserSubscription,
 } from '../../types/convoy';
 import {
   addRegisteredTourLeader,
   ADMIN_EMAIL,
   adminDeleteRoom,
   adminResolveRoomSos,
+  adminSaveUserSubscription,
   adminSetRoomStatus,
   DEFAULT_GLOBAL_APP_CONFIG,
   isValidTourLeaderEmail,
@@ -45,6 +53,7 @@ import {
   removeSyncedMember,
   saveGlobalAppConfig,
   subscribeToAdminMonitoring,
+  subscribeToAllSubscriptions,
   subscribeToRegisteredTourLeaders,
 } from '../../services/convoySyncService';
 import { ConvoyAvatar } from '../ConvoyAvatar';
@@ -96,6 +105,10 @@ export function AdminBackendView({
   const [isSavingLeader, setIsSavingLeader] = useState(false);
   const [leaderFeedback, setLeaderFeedback] = useState<string | null>(null);
   const [leaderError, setLeaderError] = useState<string | null>(null);
+  const [subscriptionsByUid, setSubscriptionsByUid] = useState<
+    Record<string, UserSubscription>
+  >({});
+  const [subFeedback, setSubFeedback] = useState<string | null>(null);
   const [, setClockTick] = useState(0);
 
   useEffect(() => {
@@ -121,9 +134,20 @@ export function AdminBackendView({
       (list) => setTourLeaders(list),
       (msg) => setLeaderError(msg)
     );
+    const unsubSubs = subscribeToAllSubscriptions(
+      (items) => {
+        const nextMap: Record<string, UserSubscription> = {};
+        for (const item of items) {
+          nextMap[item.uid] = item;
+        }
+        setSubscriptionsByUid(nextMap);
+      },
+      (msg) => setMonitorError(msg)
+    );
     return () => {
       unsubMonitor();
       unsubLeaders();
+      unsubSubs();
     };
   }, [isVerifiedAdmin]);
 
@@ -278,6 +302,33 @@ export function AdminBackendView({
         err instanceof Error
           ? `Gagal menghapus Ketua Rombongan: ${err.message}`
           : 'Gagal mencabut akses Ketua Rombongan.'
+      );
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleSetUserPlanTier = async (
+    targetUser: AdminUserSummary,
+    planTier: PlanTier
+  ) => {
+    if (!authUser || !isVerifiedAdmin) return;
+    setActionBusyKey(`sub-${targetUser.uid}-${planTier}`);
+    setSubFeedback(null);
+    setMonitorError(null);
+    try {
+      await adminSaveUserSubscription(authUser.uid, {
+        uid: targetUser.uid,
+        email: targetUser.email,
+        planTier,
+        status: 'ACTIVE',
+      });
+      setSubFeedback(
+        `Paket ${targetUser.fullName} (${targetUser.email || targetUser.uid}) diubah ke ${PLAN_ENTITLEMENTS[planTier].name}.`
+      );
+    } catch (err) {
+      setMonitorError(
+        err instanceof Error ? err.message : 'Gagal mengubah paket langganan pengguna.'
       );
     } finally {
       setActionBusyKey(null);
@@ -764,40 +815,115 @@ export function AdminBackendView({
                     />
                   </div>
 
+                  {subFeedback && (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{subFeedback}</span>
+                    </div>
+                  )}
+
                   <div className="space-y-2">
-                    {filteredUsers.slice(0, 30).map((u) => (
-                      <div
-                        key={u.uid}
-                        className="rounded-[16px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3.5 py-2.5 flex items-center gap-3"
-                      >
-                        <ConvoyAvatar
-                          preset={u.avatarPreset}
-                          photoUrl={u.avatarPhotoUrl}
-                          name={u.fullName}
-                          sizeClass="w-9 h-9"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <p className="text-xs font-bold truncate">{u.fullName}</p>
-                            <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-[9px] font-bold uppercase">
-                              {u.authProvider}
-                            </span>
+                    {filteredUsers.slice(0, 30).map((u) => {
+                      const userSub = subscriptionsByUid[u.uid] || null;
+                      const effectiveTier = resolveEffectivePlanTier(
+                        userSub,
+                        u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+                      );
+                      const isUserAdmin =
+                        u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                      const expiryLabel =
+                        userSub && effectiveTier !== 'FREE' && userSub.expiresAtMs > 0
+                          ? `s/d ${new Date(userSub.expiresAtMs).toLocaleDateString('id-ID', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })}`
+                          : null;
+
+                      return (
+                        <div
+                          key={u.uid}
+                          className="rounded-[16px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3.5 py-2.5 space-y-2"
+                        >
+                          <div className="flex items-center gap-3">
+                            <ConvoyAvatar
+                              preset={u.avatarPreset}
+                              photoUrl={u.avatarPhotoUrl}
+                              name={u.fullName}
+                              sizeClass="w-9 h-9"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-xs font-bold truncate">{u.fullName}</p>
+                                <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-[9px] font-bold uppercase">
+                                  {u.authProvider}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold inline-flex items-center gap-0.5 ${
+                                    effectiveTier === 'ANNUAL'
+                                      ? 'bg-[#064E3B] text-[#FCD34D]'
+                                      : effectiveTier === 'MONTHLY'
+                                        ? 'bg-[#FFFBEB] dark:bg-[#451A03] text-[#B45309] dark:text-[#FCD34D]'
+                                        : 'bg-[#F4F8F5] dark:bg-[#091812] text-[#4D6659] dark:text-[#9CC2AE]'
+                                  }`}
+                                >
+                                  <Crown className="w-2.5 h-2.5" />
+                                  {effectiveTier === 'ANNUAL'
+                                    ? 'TAHUNAN'
+                                    : effectiveTier === 'MONTHLY'
+                                      ? 'BULANAN'
+                                      : 'GRATIS'}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                                {u.email || 'Belum ada email'}
+                                {u.clubName ? ` · ${u.clubName}` : ''}
+                                {u.homeCity ? ` (${u.homeCity})` : ''}
+                                {expiryLabel ? ` · ${expiryLabel}` : ''}
+                              </p>
+                              {(u.vehicleDetail || u.licensePlate || u.passportNumber) && (
+                                <p className="text-[10px] text-[#2D4A3D] dark:text-[#D1FAE5] truncate">
+                                  {u.vehicleDetail || u.vehicleType}
+                                  {u.licensePlate ? ` · ${u.licensePlate}` : ''}
+                                  {u.passportNumber ? ` · Paspor: ${u.passportNumber}` : ''}
+                                </p>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
-                            {u.email || 'Belum ada email'}
-                            {u.clubName ? ` · ${u.clubName}` : ''}
-                            {u.homeCity ? ` (${u.homeCity})` : ''}
-                          </p>
-                          {(u.vehicleDetail || u.licensePlate || u.passportNumber) && (
-                            <p className="text-[10px] text-[#2D4A3D] dark:text-[#D1FAE5] truncate">
-                              {u.vehicleDetail || u.vehicleType}
-                              {u.licensePlate ? ` · ${u.licensePlate}` : ''}
-                              {u.passportNumber ? ` · Paspor: ${u.passportNumber}` : ''}
-                            </p>
+
+                          {!isUserAdmin && (
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-[#E6EFE9] dark:border-[#1B3B2E]">
+                              {(
+                                [
+                                  { tier: 'FREE' as PlanTier, label: 'Gratis' },
+                                  { tier: 'MONTHLY' as PlanTier, label: 'Bulanan (+30h)' },
+                                  { tier: 'ANNUAL' as PlanTier, label: 'Tahunan (+365h)' },
+                                ] as const
+                              ).map((btn) => {
+                                const isActivePlan = effectiveTier === btn.tier;
+                                const busy =
+                                  actionBusyKey === `sub-${u.uid}-${btn.tier}`;
+                                return (
+                                  <button
+                                    key={btn.tier}
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleSetUserPlanTier(u, btn.tier)}
+                                    className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                                      isActivePlan
+                                        ? 'bg-[#047857] text-white'
+                                        : 'bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-[#2D4A3D] dark:text-[#D1FAE5] hover:border-[#047857]'
+                                    }`}
+                                  >
+                                    {busy ? '...' : btn.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>

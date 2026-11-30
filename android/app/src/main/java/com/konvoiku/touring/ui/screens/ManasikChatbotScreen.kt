@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.konvoiku.touring.model.AssistantChatMessage
 import com.konvoiku.touring.model.AssistantRoleId
+import com.konvoiku.touring.model.PlanTier
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.ui.components.TouringDashboardCanvasBackdrop
 
 private data class QuickManasikPrompt(
@@ -91,6 +93,10 @@ fun ManasikChatbotScreen(
     isSending: Boolean,
     errorMessage: String?,
     activeWebBaseUrl: String = "",
+    planTier: PlanTier = PlanTier.FREE,
+    aiQuestionsUsedToday: Int = 0,
+    aiDailyQuota: Int = 5,
+    onOpenUpgradeModal: (String?) -> Unit = {},
     onSelectRole: (AssistantRoleId) -> Unit,
     onSendMessage: (String) -> Unit,
     onUpdateServerUrl: (String) -> Unit = {},
@@ -216,6 +222,32 @@ fun ManasikChatbotScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                        val planName = SubscriptionPlanCatalog.entitlements(planTier).name
+                        val isNearOrAtLimit = aiQuestionsUsedToday >= aiDailyQuota
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 12.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$planName · Kuota AI hari ini: $aiQuestionsUsedToday / $aiDailyQuota",
+                                fontSize = 11.sp,
+                                fontWeight = if (isNearOrAtLimit) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isNearOrAtLimit) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (planTier != PlanTier.ANNUAL) {
+                                TextButton(
+                                    onClick = {
+                                        onOpenUpgradeModal("Upgrade paket untuk kuota Tanya Mutawwif AI lebih besar (75/hari Bulanan, 500/hari Tahunan).")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Upgrade", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

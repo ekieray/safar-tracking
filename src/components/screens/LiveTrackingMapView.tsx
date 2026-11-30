@@ -15,6 +15,7 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  Crown,
   Eye,
   EyeOff,
   Flag,
@@ -26,6 +27,7 @@ import {
   Link2,
   Loader2,
   LocateFixed,
+  Lock,
   MapPin,
   Megaphone,
   MessageCircle,
@@ -56,6 +58,7 @@ import {
   Tooltip,
   YAxis,
 } from 'recharts';
+import { RoomExpiryEvaluation } from '../../data/subscriptionPlans';
 import {
   ConvoyMember,
   ConvoyRouteConfig,
@@ -68,6 +71,7 @@ import {
   MemberConditionStatus,
   MissingPilgrimAlertState,
   OffRouteAlertState,
+  PlanEntitlements,
   RoomActivityItem,
   RoomActivityMemberProgress,
   RoomMessage,
@@ -207,6 +211,13 @@ interface LiveTrackingMapViewProps {
   onRevokeFamilyLink?: () => void;
   radioState?: LiveRadioHookState;
   onToggleRadio?: () => void;
+  planEntitlements?: PlanEntitlements;
+  roomExpiryEval?: RoomExpiryEvaluation | null;
+  activeUpgradeWarningMsg?: string | null;
+  onDismissUpgradeWarning?: () => void;
+  onOpenUpgradeModal?: (reason?: string) => void;
+  openChatSignal?: number;
+  onChatSheetVisibilityChange?: (isOpen: boolean) => void;
 }
 
 function getMarkerTitle(member: ConvoyMember): string {
@@ -467,6 +478,13 @@ export function LiveTrackingMapView({
   onRevokeFamilyLink,
   radioState,
   onToggleRadio,
+  planEntitlements,
+  roomExpiryEval = null,
+  activeUpgradeWarningMsg = null,
+  onDismissUpgradeWarning,
+  onOpenUpgradeModal,
+  openChatSignal = 0,
+  onChatSheetVisibilityChange,
 }: LiveTrackingMapViewProps) {
   const [isNavigationMode, setIsNavigationMode] = useState(true);
   const [isNavInfoHidden, setIsNavInfoHidden] = useState(true);
@@ -500,6 +518,19 @@ export function LiveTrackingMapView({
   const [chatText, setChatText] = useState('');
   const [dismissedSosKey, setDismissedSosKey] = useState('');
   const [sosFlashSecondsLeft, setSosFlashSecondsLeft] = useState(10);
+
+  useEffect(() => {
+    onChatSheetVisibilityChange?.(showChatSheet);
+    return () => {
+      onChatSheetVisibilityChange?.(false);
+    };
+  }, [showChatSheet, onChatSheetVisibilityChange]);
+
+  useEffect(() => {
+    if (openChatSignal > 0) {
+      setShowChatSheet(true);
+    }
+  }, [openChatSignal]);
 
   const currentSosKey = sosState.isActive
     ? `${sosState.senderId}|${sosState.triggeredAtLabel}`
@@ -884,6 +915,77 @@ export function LiveTrackingMapView({
         className="shrink-0"
       />
 
+      {/* 12-Hour Room Expiry Countdown & 15-Minute Upgrade Reminder Banner */}
+      {roomExpiryEval?.hasExpiry && (
+        <div
+          className={`shrink-0 px-3 py-1.5 border-b flex items-center justify-between gap-2 text-[10px] ${
+            roomExpiryEval.isInUpgradeWarningWindow
+              ? 'bg-[#FFFBEB] dark:bg-[#451A03]/80 border-[#F59E0B] text-[#92400E] dark:text-[#FCD34D]'
+              : 'bg-[#F4F8F5] dark:bg-[#091812] border-[#D8E6DD] dark:border-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE]'
+          }`}
+        >
+          <span className="font-semibold truncate flex items-center gap-1.5 font-mono tabular-nums">
+            <Clock className="w-3 h-3 shrink-0" />
+            <span>
+              Room Gratis · Sisa {roomExpiryEval.remainingLabel}
+              {roomExpiryEval.isInUpgradeWarningWindow ? ' (Segera Berakhir)' : ''}
+            </span>
+          </span>
+          {onOpenUpgradeModal && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenUpgradeModal(
+                  'Upgrade ke Member Bulanan atau Tahunan agar durasi room aktif tanpa batas 12 jam.'
+                )
+              }
+              className="px-2 py-0.5 rounded-md bg-[#B45309] hover:bg-[#92400E] text-white font-bold cursor-pointer shrink-0"
+            >
+              Upgrade
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeUpgradeWarningMsg && (
+        <div
+          role="alert"
+          className="shrink-0 bg-gradient-to-r from-[#B45309] to-[#D97706] text-white px-3.5 py-2 flex items-start justify-between gap-2 shadow-sm"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <Crown className="w-4 h-4 shrink-0 mt-0.5 text-[#FEF3C7]" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold leading-snug">
+                Pengingat Upgrade Paket (Jam ke-11+)
+              </p>
+              <p className="text-[10px] text-white/95 leading-snug">
+                {activeUpgradeWarningMsg}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {onOpenUpgradeModal && (
+              <button
+                type="button"
+                onClick={() => onOpenUpgradeModal(activeUpgradeWarningMsg)}
+                className="px-2 py-1 rounded-lg bg-white text-[#92400E] text-[10px] font-bold cursor-pointer"
+              >
+                Upgrade
+              </button>
+            )}
+            {onDismissUpgradeWarning && (
+              <button
+                type="button"
+                onClick={onDismissUpgradeWarning}
+                className="px-2 py-1 rounded-lg bg-black/25 text-white text-[10px] font-semibold cursor-pointer"
+              >
+                Nanti
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Collapsible Top Participant Strip & Overlay Drawer (Hidden during Clean Navigation Mode) */}
       {!isCleanNavHud && (
         <div className="relative shrink-0 bg-white dark:bg-[#0C1E17] border-b border-[#D8E6DD] dark:border-[#1B3B2E] z-[25]">
@@ -893,7 +995,7 @@ export function LiveTrackingMapView({
           className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-[#047857] dark:text-[#34D399] cursor-pointer"
         >
           <span className="truncate">
-            Jamaah ({members.length})
+            Jamaah ({members.length}{activeRoom?.maxMembersAllowed ? `/${activeRoom.maxMembersAllowed}` : ''})
             {actingLeaderMember && activeRoom?.leaderTroubleActive
               ? ` · Plt.Pembimbing: ${actingLeaderMember.fullName}`
               : coLeaderMember
@@ -1551,13 +1653,28 @@ export function LiveTrackingMapView({
                 <button
                   type="button"
                   onClick={() => {
+                    if (planEntitlements && !planEntitlements.canUsePriorityBroadcast) {
+                      setShowSideInfoDrawer(false);
+                      onOpenUpgradeModal?.(
+                        'Pengumuman Broadcast Prioritas tersedia untuk Member Bulanan & Tahunan.'
+                      );
+                      return;
+                    }
                     setShowSideInfoDrawer(false);
                     setShowBroadcastModal(true);
                   }}
                   className="w-full min-h-[38px] px-3 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Megaphone className="w-3.5 h-3.5 shrink-0" />
-                  <span>Broadcast Pengumuman Prioritas</span>
+                  {planEntitlements && !planEntitlements.canUsePriorityBroadcast ? (
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {planEntitlements && !planEntitlements.canUsePriorityBroadcast
+                      ? 'Broadcast Prioritas (Member)'
+                      : 'Broadcast Pengumuman Prioritas'}
+                  </span>
                 </button>
               )}
             </div>
@@ -1747,7 +1864,11 @@ export function LiveTrackingMapView({
                   onClick={() => {
                     setShowSideInfoDrawer(false);
                     setShowShareRoomModal(true);
-                    if (activeRoom.isSyncedRoom && !myFamilyLink) {
+                    if (
+                      activeRoom.isSyncedRoom &&
+                      !myFamilyLink &&
+                      (!planEntitlements || planEntitlements.canUseFamilyMonitor)
+                    ) {
                       onGenerateFamilyLink?.();
                     }
                   }}
@@ -1781,7 +1902,7 @@ export function LiveTrackingMapView({
             <div className="space-y-2 pb-2.5 border-b border-[#D8E6DD] dark:border-[#1B3B2E]">
               <div className="flex items-center justify-between">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-[#4D6659] dark:text-[#9CC2AE]">
-                  Jamaah Rombongan ({members.length})
+                  Jamaah Rombongan ({members.length}{activeRoom?.maxMembersAllowed ? `/${activeRoom.maxMembersAllowed}` : ''})
                 </p>
               </div>
 
@@ -2024,6 +2145,9 @@ export function LiveTrackingMapView({
             const isRadioTransmitter = activeRoom.isSyncedRoom
               ? isRoomCreator
               : isEffectiveLeader;
+            const isTransmitterLocked =
+              isRadioTransmitter &&
+              Boolean(planEntitlements && !planEntitlements.canUseRadioTransmitter);
             const isTxSpeaking =
               isRadioTransmitter && radioState.isRadioOn && radioState.isTransmitterSpeaking;
             const isMutawwifSpeakingNow =
@@ -2034,7 +2158,15 @@ export function LiveTrackingMapView({
             return (
               <button
                 type="button"
-                onClick={onToggleRadio}
+                onClick={() => {
+                  if (isTransmitterLocked) {
+                    onOpenUpgradeModal?.(
+                      'Pemancar Radio Live suara (Transmitter) khusus Member Bulanan & Tahunan. Layanan Gratis tetap bisa mendengarkan sebagai Penerima (Receiver) & memakai tombol SOS.'
+                    );
+                    return;
+                  }
+                  onToggleRadio();
+                }}
                 aria-pressed={radioState.isRadioOn}
                 aria-label={
                   isRadioTransmitter
@@ -2159,6 +2291,10 @@ export function LiveTrackingMapView({
                 if (isRecordingVoice) {
                   onStopVoiceRecord();
                   setShowChatSheet(true);
+                } else if (planEntitlements && !planEntitlements.canUseVoiceNotes) {
+                  onOpenUpgradeModal?.(
+                    'Pesan Suara (Voice Note) tersedia untuk Member Bulanan & Tahunan. Chat teks & tombol SOS tetap gratis!'
+                  );
                 } else {
                   onStartVoiceRecord();
                 }
@@ -2445,7 +2581,7 @@ export function LiveTrackingMapView({
               <div className="min-w-0">
                 <h3 className="text-sm font-bold truncate">Komunikasi Rombongan</h3>
                 <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
-                  {activeRoom?.roomId || 'UMR-8492'} · {members.length} Jamaah Terhubung
+                  {activeRoom?.roomId || 'UMR-8492'} · {members.length}{activeRoom?.maxMembersAllowed ? `/${activeRoom.maxMembersAllowed}` : ''} Jamaah Terhubung
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2453,12 +2589,23 @@ export function LiveTrackingMapView({
                   <button
                     type="button"
                     onClick={() => {
+                      if (planEntitlements && !planEntitlements.canUsePriorityBroadcast) {
+                        setShowChatSheet(false);
+                        onOpenUpgradeModal?.(
+                          'Pengumuman Broadcast Prioritas tersedia untuk Member Bulanan & Tahunan.'
+                        );
+                        return;
+                      }
                       setShowChatSheet(false);
                       setShowBroadcastModal(true);
                     }}
                     className="px-2.5 py-1.5 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                    {planEntitlements && !planEntitlements.canUsePriorityBroadcast ? (
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                    )}
                     <span>Broadcast</span>
                   </button>
                 )}
@@ -2678,8 +2825,15 @@ export function LiveTrackingMapView({
               <button
                 type="button"
                 onClick={() => {
-                  if (isRecordingVoice) onStopVoiceRecord();
-                  else onStartVoiceRecord();
+                  if (isRecordingVoice) {
+                    onStopVoiceRecord();
+                  } else if (planEntitlements && !planEntitlements.canUseVoiceNotes) {
+                    onOpenUpgradeModal?.(
+                      'Pesan Suara (Voice Note) tersedia untuk Member Bulanan & Tahunan. Chat teks & tombol SOS tetap gratis!'
+                    );
+                  } else {
+                    onStartVoiceRecord();
+                  }
                 }}
                 className={`w-full min-h-[60px] px-4 rounded-[18px] text-white shadow-md flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                   isRecordingVoice
@@ -2690,6 +2844,8 @@ export function LiveTrackingMapView({
                 <div className="flex items-center gap-2.5 text-left min-w-0">
                   {isRecordingVoice ? (
                     <Square className="w-5 h-5 fill-current shrink-0" />
+                  ) : planEntitlements && !planEntitlements.canUseVoiceNotes ? (
+                    <Lock className="w-5 h-5 shrink-0" />
                   ) : (
                     <Mic className="w-5 h-5 shrink-0" />
                   )}
@@ -2697,12 +2853,16 @@ export function LiveTrackingMapView({
                     <p className="text-xs font-bold truncate">
                       {isRecordingVoice
                         ? 'Sedang Merekam · Ketuk Kirim'
-                        : 'Tekan untuk Bicara (Walkie-Talkie)'}
+                        : planEntitlements && !planEntitlements.canUseVoiceNotes
+                          ? 'Voice Note (Khusus Member · Upgrade)'
+                          : 'Tekan untuk Bicara (Walkie-Talkie)'}
                     </p>
                     <p className="text-[11px] text-white/85 truncate font-mono tabular-nums">
                       {isRecordingVoice
                         ? `0:${recordingSeconds.toString().padStart(2, '0')} · Audio rombongan aktif`
-                        : 'Pesan suara instan ke semua jamaah'}
+                        : planEntitlements && !planEntitlements.canUseVoiceNotes
+                          ? 'Chat teks di bawah & SOS tetap 100% gratis'
+                          : 'Pesan suara instan ke semua jamaah'}
                     </p>
                   </div>
                 </div>
@@ -2966,6 +3126,20 @@ export function LiveTrackingMapView({
                 <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-dashed border-[#C6DACD] dark:border-[#1E3F31] p-2.5 text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
                   Link pantauan keluarga aktif secara real-time saat bergabung menggunakan Room Cloud Sync (Google / Email).
                 </div>
+              ) : planEntitlements && !planEntitlements.canUseFamilyMonitor ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShareRoomModal(false);
+                    onOpenUpgradeModal?.(
+                      'Fitur Link Pantauan Keluarga real-time tersedia untuk Member Bulanan & Tahunan.'
+                    );
+                  }}
+                  className="w-full min-h-[40px] rounded-xl bg-[#FFFBEB] dark:bg-[#451A03]/70 border border-[#F59E0B] text-[#92400E] dark:text-[#FCD34D] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Pantauan Keluarga (Member) · Upgrade</span>
+                </button>
               ) : !myFamilyLink ? (
                 <button
                   type="button"

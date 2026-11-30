@@ -35,20 +35,25 @@ import com.konvoiku.touring.model.ManasikGuideType
 import com.konvoiku.touring.model.ManasikProgressState
 import com.konvoiku.touring.model.MapPosition
 import com.konvoiku.touring.model.MemberConditionStatus
+import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.PriorityBroadcast
 import com.konvoiku.touring.model.RegisteredTourLeader
 import com.konvoiku.touring.model.RestCheckpoint
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
+import com.konvoiku.touring.model.RoomCreationUsage
 import com.konvoiku.touring.model.RoomMessage
 import com.konvoiku.touring.model.RouteInstruction
 import com.konvoiku.touring.model.RoutePoint
 import com.konvoiku.touring.model.RoutePreference
 import com.konvoiku.touring.model.SosEmergencyState
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
+import com.konvoiku.touring.model.SubscriptionStatus
 import com.konvoiku.touring.model.TripHistoryRecord
 import com.konvoiku.touring.model.TripParticipantSummary
 import com.konvoiku.touring.model.UserPresenceInfo
 import com.konvoiku.touring.model.UserRole
+import com.konvoiku.touring.model.UserSubscription
 import com.konvoiku.touring.model.VehicleProfile
 import com.konvoiku.touring.model.VehicleType
 import com.konvoiku.touring.util.GeoUtils
@@ -76,6 +81,10 @@ data class SyncedRoomHeader(
     val leaderTroubleActive: Boolean = false,
     val leaderTroubleReason: String = "",
     val status: String = "ACTIVE",
+    val ownerPlanTier: PlanTier = PlanTier.FREE,
+    val maxMembersAllowed: Int = SubscriptionPlanCatalog.FREE_ROOM_MAX_MEMBERS,
+    val memberCount: Int = 1,
+    val expiresAtMs: Long = 0L,
     val routeConfig: ConvoyRouteConfig,
     val sosState: SosEmergencyState,
     val priorityBroadcast: PriorityBroadcast? = null
@@ -649,6 +658,60 @@ class FirestoreConvoyRepository {
         ).take(16000)
 
         return runCatching {
+            val nowMs = System.currentTimeMillis()
+            val leaderEmail = currentUserEmail()
+            val isAdmin = isAdminEmail(leaderEmail)
+            val subSnap = runCatching {
+                db.collection("subscriptions").document(leaderUid).get().await()
+            }.getOrNull()
+            val mySub = if (subSnap != null && subSnap.exists()) {
+                UserSubscription(
+                    uid = subSnap.getString("uid") ?: subSnap.id,
+                    planTier = PlanTier.fromId(subSnap.getString("planTier")),
+                    status = SubscriptionStatus.fromId(subSnap.getString("status")),
+                    startedAtMs = subSnap.getLong("startedAtMs") ?: 0L,
+                    expiresAtMs = subSnap.getLong("expiresAtMs") ?: 0L,
+                    assignedByEmail = subSnap.getString("assignedByEmail").orEmpty(),
+                    note = subSnap.getString("note").orEmpty(),
+                    updatedAtMs = subSnap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                )
+            } else null
+
+            val effectiveTier = SubscriptionPlanCatalog.resolveEffectivePlanTier(mySub, isAdmin, nowMs)
+            val entitlements = SubscriptionPlanCatalog.entitlements(effectiveTier)
+
+            val monthKey = SubscriptionPlanCatalog.currentUtcMonthKey(nowMs)
+            val usageId = "${leaderUid}_$monthKey"
+            val usageRef = db.collection("room_creation_usage").document(usageId)
+            val usageSnap = runCatching { usageRef.get().await() }.getOrNull()
+            val currentMonthCount = (usageSnap?.getLong("roomsCreatedCount") ?: 0L).toInt().coerceAtLeast(0)
+
+            val maxPerMonth = entitlements.maxRoomsPerMonth
+            if (maxPerMonth != null && currentMonthCount >= maxPerMonth) {
+                throw IllegalStateException(
+                    "Batas pembuatan room bulan ini ($maxPerMonth room/bulan untuk paket ${entitlements.name}) sudah tercapai. Upgrade ke Member Bulanan atau Member Tahunan untuk membuat lebih banyak room."
+                )
+            }
+
+            val maxConcurrent = entitlements.maxConcurrentActiveRooms
+            if (maxConcurrent != null) {
+                val activeOwnedSnap = db.collection("rooms")
+                    .whereEqualTo("leaderUid", leaderUid)
+                    .whereEqualTo("status", "ACTIVE")
+                    .get()
+                    .await()
+                val activeNonExpiredCount = activeOwnedSnap.documents.count { doc ->
+                    val exp = doc.getLong("expiresAtMs") ?: 0L
+                    exp <= 0L || exp > nowMs
+                }
+                if (activeNonExpiredCount >= maxConcurrent) {
+                    throw IllegalStateException(
+                        "Paket ${entitlements.name} hanya mendukung maksimal $maxConcurrent room aktif bersamaan. Akhiri room lama terlebih dahulu atau upgrade paket."
+                    )
+                }
+            }
+
+            val maxStops = entitlements.maxDestinationStops
             val safeOriginName = routeConfig.originName.trim().ifBlank { "Titik Keberangkatan" }.take(120)
             val safeOriginAddress = routeConfig.originAddress.trim().ifBlank {
                 String.format(Locale.US, "%.4f, %.4f", origin?.latitude ?: initialLat, origin?.longitude ?: initialLng)
@@ -659,7 +722,7 @@ class FirestoreConvoyRepository {
             }.take(240)
 
             val stopsPayload = routeConfig.destinationStops
-                .take(12)
+                .take(maxStops)
                 .mapIndexed { idx, s ->
                     val sName = s.name.trim().ifBlank { "Tujuan ${idx + 1}" }.take(120)
                     val sAddr = s.address.trim().ifBlank {
@@ -674,6 +737,10 @@ class FirestoreConvoyRepository {
                     )
                 }
 
+            val expiresAtMs = entitlements.roomDurationLimitHours?.let { hrs ->
+                nowMs + hrs.toLong() * 3_600_000L
+            } ?: 0L
+
             val roomData = hashMapOf<String, Any>(
                 "roomId" to cleanRoomId,
                 "roomTitle" to roomTitle.trim().ifBlank { "Rombongan Safar" }.take(100),
@@ -682,6 +749,10 @@ class FirestoreConvoyRepository {
                 "actingLeaderUid" to leaderUid,
                 "leaderTroubleActive" to false,
                 "leaderTroubleReason" to "",
+                "ownerPlanTier" to effectiveTier.id,
+                "maxMembersAllowed" to entitlements.maxMembersPerRoom,
+                "memberCount" to 1,
+                "expiresAtMs" to expiresAtMs,
                 "originName" to safeOriginName,
                 "originAddress" to safeOriginAddress,
                 "destinationName" to safeDestName,
@@ -711,7 +782,31 @@ class FirestoreConvoyRepository {
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("rooms").document(cleanRoomId).set(roomData).await()
+            val batch = db.batch()
+            batch.set(db.collection("rooms").document(cleanRoomId), roomData)
+            if (usageSnap != null && usageSnap.exists()) {
+                batch.update(
+                    usageRef,
+                    mapOf(
+                        "roomsCreatedCount" to (currentMonthCount + 1),
+                        "lastRoomId" to cleanRoomId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    usageRef,
+                    mapOf(
+                        "usageId" to usageId,
+                        "uid" to leaderUid,
+                        "monthKey" to monthKey,
+                        "roomsCreatedCount" to 1,
+                        "lastRoomId" to cleanRoomId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
 
             val memberData = hashMapOf(
                 "uid" to leaderUid,
@@ -776,67 +871,96 @@ class FirestoreConvoyRepository {
         val db = getFirestore() ?: return Result.failure(IllegalStateException("Firestore unavailable"))
         val cleanRoomId = normalizeRoomId(roomId)
         return runCatching {
-            val snap = db.collection("rooms").document(cleanRoomId).get().await()
-            if (!snap.exists()) {
-                throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan di server.")
-            }
-            if (snap.getString("status") == "FINISHED") {
-                throw IllegalStateException("Perjalanan pada Room $cleanRoomId sudah berakhir.")
-            }
-            val leaderUid = snap.getString("leaderUid").orEmpty()
-            val role = if (leaderUid == uid) UserRole.TOUR_LEADER else UserRole.MEMBER
-            val memberRef = db.collection("rooms").document(cleanRoomId)
-                .collection("members").document(uid)
-            val existingMember = runCatching { memberRef.get().await() }.getOrNull()
+            val roomRef = db.collection("rooms").document(cleanRoomId)
+            val memberRef = roomRef.collection("members").document(uid)
 
-            if (existingMember != null && existingMember.exists()) {
-                val existingRole = runCatching {
-                    UserRole.valueOf(existingMember.getString("role") ?: role.name)
-                }.getOrDefault(role)
-                memberRef.update(
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) {
+                    throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan di server.")
+                }
+                if (snap.getString("status") == "FINISHED") {
+                    throw IllegalStateException("Perjalanan pada Room $cleanRoomId sudah berakhir.")
+                }
+                val expiresAtMs = snap.getLong("expiresAtMs") ?: 0L
+                val nowMs = System.currentTimeMillis()
+                if (expiresAtMs > 0L && nowMs >= expiresAtMs) {
+                    throw IllegalStateException("Masa aktif Room $cleanRoomId (12 jam Layanan Gratis) sudah berakhir.")
+                }
+                val leaderUid = snap.getString("leaderUid").orEmpty()
+                val role = if (leaderUid == uid) UserRole.TOUR_LEADER else UserRole.MEMBER
+                val existingMember = tx.get(memberRef)
+
+                if (existingMember.exists()) {
+                    val existingRole = runCatching {
+                        UserRole.valueOf(existingMember.getString("role") ?: role.name)
+                    }.getOrDefault(role)
+                    tx.update(
+                        memberRef,
+                        mapOf(
+                            "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
+                            "vehicleType" to profile.vehicleType.name,
+                            "vehicleDetail" to profile.displayVehicleLabel.take(80),
+                            "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
+                            "avatarPreset" to profile.avatarPreset.name,
+                            "conditionStatus" to MemberConditionStatus.AMAN.name,
+                            "connectionStatus" to ConnectionStatus.CONNECTED.name,
+                            "lastLocationText" to "GPS Aktif",
+                            "latitude" to initialLat,
+                            "longitude" to initialLng,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    return@runTransaction existingRole
+                }
+
+                val maxMembersAllowed = (snap.getLong("maxMembersAllowed")
+                    ?: SubscriptionPlanCatalog.FREE_ROOM_MAX_MEMBERS.toLong()).toInt()
+                val currentMemberCount = (snap.getLong("memberCount") ?: 1L).toInt().coerceAtLeast(1)
+                if (role != UserRole.TOUR_LEADER && maxMembersAllowed > 0 && currentMemberCount >= maxMembersAllowed) {
+                    val ownerPlanTier = PlanTier.fromId(snap.getString("ownerPlanTier"))
+                    val upgradeHint = if (ownerPlanTier == PlanTier.FREE) {
+                        " Mutawwif/pembuat room dapat upgrade ke Member Bulanan (50 orang) atau Tahunan (250 orang)."
+                    } else ""
+                    throw IllegalStateException(
+                        "Room $cleanRoomId sudah penuh ($currentMemberCount/$maxMembersAllowed peserta).$upgradeHint"
+                    )
+                }
+
+                val memberData = hashMapOf(
+                    "uid" to uid,
+                    "roomId" to cleanRoomId,
+                    "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
+                    "vehicleType" to profile.vehicleType.name,
+                    "vehicleDetail" to profile.displayVehicleLabel.take(80),
+                    "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
+                    "role" to role.name,
+                    "isSweeper" to false,
+                    "avatarPreset" to profile.avatarPreset.name,
+                    "conditionStatus" to MemberConditionStatus.AMAN.name,
+                    "connectionStatus" to ConnectionStatus.CONNECTED.name,
+                    "lastLocationText" to "GPS Aktif",
+                    "latitude" to initialLat,
+                    "longitude" to initialLng,
+                    "speedKmh" to 0,
+                    "heading" to 0,
+                    "accuracyMeters" to 20,
+                    "routeProgress" to 0.05,
+                    "xFraction" to 0.2,
+                    "yFraction" to 0.8,
+                    "joinedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(memberRef, memberData)
+                tx.update(
+                    roomRef,
                     mapOf(
-                        "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
-                        "vehicleType" to profile.vehicleType.name,
-                        "vehicleDetail" to profile.displayVehicleLabel.take(80),
-                        "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
-                        "avatarPreset" to profile.avatarPreset.name,
-                        "conditionStatus" to MemberConditionStatus.AMAN.name,
-                        "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                        "lastLocationText" to "GPS Aktif",
-                        "latitude" to initialLat,
-                        "longitude" to initialLng,
+                        "memberCount" to (currentMemberCount + 1),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
-                return@runCatching existingRole
-            }
-
-            val memberData = hashMapOf(
-                "uid" to uid,
-                "roomId" to cleanRoomId,
-                "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
-                "vehicleType" to profile.vehicleType.name,
-                "vehicleDetail" to profile.displayVehicleLabel.take(80),
-                "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
-                "role" to role.name,
-                "isSweeper" to false,
-                "avatarPreset" to profile.avatarPreset.name,
-                "conditionStatus" to MemberConditionStatus.AMAN.name,
-                "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                "lastLocationText" to "GPS Aktif",
-                "latitude" to initialLat,
-                "longitude" to initialLng,
-                "speedKmh" to 0,
-                "heading" to 0,
-                "accuracyMeters" to 20,
-                "routeProgress" to 0.05,
-                "xFraction" to 0.2,
-                "yFraction" to 0.8,
-                "joinedAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            memberRef.set(memberData).await()
-            role
+                )
+                role
+            }.await()
         }
     }
 
@@ -957,6 +1081,11 @@ class FirestoreConvoyRepository {
                         atLabel = snap.getString("priorityBroadcastAtLabel") ?: ""
                     )
                 } else null
+                val ownerTier = PlanTier.fromId(snap.getString("ownerPlanTier"))
+                val maxMembersAllowed = (snap.getLong("maxMembersAllowed")
+                    ?: SubscriptionPlanCatalog.entitlements(ownerTier).maxMembersPerRoom.toLong()).toInt()
+                val memberCount = (snap.getLong("memberCount") ?: 1L).toInt().coerceAtLeast(1)
+                val expiresAtMs = (snap.getLong("expiresAtMs") ?: 0L).coerceAtLeast(0L)
                 onRoomHeader(
                     SyncedRoomHeader(
                         roomId = snap.getString("roomId") ?: cleanRoomId,
@@ -967,6 +1096,10 @@ class FirestoreConvoyRepository {
                         leaderTroubleActive = snap.getBoolean("leaderTroubleActive") ?: false,
                         leaderTroubleReason = snap.getString("leaderTroubleReason") ?: "",
                         status = if (snap.getString("status") == "FINISHED") "FINISHED" else "ACTIVE",
+                        ownerPlanTier = ownerTier,
+                        maxMembersAllowed = maxMembersAllowed,
+                        memberCount = memberCount,
+                        expiresAtMs = expiresAtMs,
                         routeConfig = cfg,
                         sosState = sos,
                         priorityBroadcast = broadcast
@@ -1816,10 +1949,119 @@ class FirestoreConvoyRepository {
         )
     }
 
+    fun observeMySubscription(
+        uid: String,
+        onChange: (UserSubscription?) -> Unit
+    ): () -> Unit {
+        val cleanUid = uid.trim()
+        val db = getFirestore()
+        if (db == null || cleanUid.isBlank()) {
+            onChange(null)
+            return {}
+        }
+        val reg = db.collection("subscriptions").document(cleanUid)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) {
+                    onChange(null)
+                    return@addSnapshotListener
+                }
+                onChange(
+                    UserSubscription(
+                        uid = snap.getString("uid") ?: snap.id,
+                        planTier = PlanTier.fromId(snap.getString("planTier")),
+                        status = SubscriptionStatus.fromId(snap.getString("status")),
+                        startedAtMs = snap.getLong("startedAtMs") ?: 0L,
+                        expiresAtMs = snap.getLong("expiresAtMs") ?: 0L,
+                        assignedByEmail = snap.getString("assignedByEmail").orEmpty(),
+                        note = snap.getString("note").orEmpty(),
+                        updatedAtMs = snap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                    )
+                )
+            }
+        return { reg.remove() }
+    }
+
+    fun observeMonthlyRoomUsage(
+        uid: String,
+        onChange: (RoomCreationUsage?) -> Unit
+    ): () -> Unit {
+        val cleanUid = uid.trim()
+        val db = getFirestore()
+        if (db == null || cleanUid.isBlank()) {
+            onChange(null)
+            return {}
+        }
+        val monthKey = SubscriptionPlanCatalog.currentUtcMonthKey()
+        val usageId = "${cleanUid}_$monthKey"
+        val reg = db.collection("room_creation_usage").document(usageId)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) {
+                    onChange(
+                        RoomCreationUsage(
+                            usageId = usageId,
+                            uid = cleanUid,
+                            monthKey = monthKey,
+                            roomsCreatedCount = 0
+                        )
+                    )
+                    return@addSnapshotListener
+                }
+                onChange(
+                    RoomCreationUsage(
+                        usageId = snap.getString("usageId") ?: usageId,
+                        uid = snap.getString("uid") ?: cleanUid,
+                        monthKey = snap.getString("monthKey") ?: monthKey,
+                        roomsCreatedCount = (snap.getLong("roomsCreatedCount") ?: 0L).toInt().coerceAtLeast(0),
+                        lastRoomId = snap.getString("lastRoomId").orEmpty(),
+                        updatedAtMs = snap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                    )
+                )
+            }
+        return { reg.remove() }
+    }
+
+    suspend fun adminSaveUserSubscription(
+        targetUid: String,
+        planTier: PlanTier,
+        durationDays: Int,
+        adminEmail: String,
+        note: String = ""
+    ): Result<Unit> {
+        val db = getFirestore()
+            ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanUid = targetUid.trim()
+        if (cleanUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("UID pengguna tidak valid."))
+        }
+        return runCatching {
+            val nowMs = System.currentTimeMillis()
+            val expiresAtMs = when (planTier) {
+                PlanTier.FREE -> 0L
+                PlanTier.MONTHLY, PlanTier.ANNUAL -> {
+                    val safeDays = durationDays.coerceIn(1, 3650)
+                    nowMs + safeDays.toLong() * 24L * 60L * 60L * 1000L
+                }
+            }
+            val payload = hashMapOf<String, Any>(
+                "uid" to cleanUid,
+                "planTier" to planTier.id,
+                "status" to SubscriptionStatus.ACTIVE.id,
+                "startedAtMs" to nowMs,
+                "expiresAtMs" to expiresAtMs,
+                "assignedByEmail" to adminEmail.trim().lowercase(Locale.ROOT).take(160),
+                "note" to note.trim().take(200),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("subscriptions").document(cleanUid).set(payload).await()
+            Unit
+        }
+    }
+
     fun subscribeToAdminMonitoring(
         onPresence: (List<UserPresenceInfo>) -> Unit,
         onRooms: (List<AdminRoomOverview>) -> Unit,
         onUsers: (List<AdminUserSummary>) -> Unit,
+        onSubscriptions: (Map<String, UserSubscription>) -> Unit = {},
         onError: (String) -> Unit
     ): () -> Unit {
         val db = getFirestore() ?: return {}
@@ -1891,6 +2133,25 @@ class FirestoreConvoyRepository {
             onUsers(list)
         }
 
+        regs += db.collection("subscriptions").addSnapshotListener { snap, _ ->
+            if (snap == null) return@addSnapshotListener
+            val subsMap = linkedMapOf<String, UserSubscription>()
+            snap.documents.forEach { doc ->
+                val subUid = doc.getString("uid") ?: doc.id
+                subsMap[subUid] = UserSubscription(
+                    uid = subUid,
+                    planTier = PlanTier.fromId(doc.getString("planTier")),
+                    status = SubscriptionStatus.fromId(doc.getString("status")),
+                    startedAtMs = doc.getLong("startedAtMs") ?: 0L,
+                    expiresAtMs = doc.getLong("expiresAtMs") ?: 0L,
+                    assignedByEmail = doc.getString("assignedByEmail").orEmpty(),
+                    note = doc.getString("note").orEmpty(),
+                    updatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                )
+            }
+            onSubscriptions(subsMap)
+        }
+
         regs += db.collection("rooms").addSnapshotListener { snap, err ->
             if (err != null) {
                 onError("Gagal memuat daftar room konvoi: ${err.message}")
@@ -1952,6 +2213,9 @@ class FirestoreConvoyRepository {
                         }
                 }
                 val updatedTs = doc.getTimestamp("updatedAt")
+                val ownerTier = PlanTier.fromId(doc.getString("ownerPlanTier"))
+                val maxAllowed = (doc.getLong("maxMembersAllowed")
+                    ?: SubscriptionPlanCatalog.entitlements(ownerTier).maxMembersPerRoom.toLong()).toInt()
                 AdminRoomOverview(
                     roomId = roomId,
                     roomTitle = doc.getString("roomTitle") ?: "Rombongan Safar Live",
@@ -1964,7 +2228,10 @@ class FirestoreConvoyRepository {
                     maxStragglerDistanceMeters = (doc.getLong("maxStragglerDistanceMeters") ?: 1000L).toInt(),
                     createdAtLabel = formatTimestamp(doc.getTimestamp("createdAt"), "-"),
                     updatedAtMs = updatedTs?.toDate()?.time ?: 0L,
-                    updatedAtLabel = formatTimestamp(updatedTs, "-")
+                    updatedAtLabel = formatTimestamp(updatedTs, "-"),
+                    ownerPlanTier = ownerTier,
+                    maxMembersAllowed = maxAllowed,
+                    expiresAtMs = (doc.getLong("expiresAtMs") ?: 0L).coerceAtLeast(0L)
                 )
             }
             val staleIds = memberRegs.keys.filterNot { it in activeIds }
@@ -2020,11 +2287,28 @@ class FirestoreConvoyRepository {
     suspend fun adminRemoveMember(roomId: String, memberUid: String): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanRoomId = normalizeRoomId(roomId)
         return runCatching {
-            db.collection("rooms").document(roomId)
-                .collection("members").document(memberUid)
-                .delete().await()
-            Unit
+            val roomRef = db.collection("rooms").document(cleanRoomId)
+            val memberRef = roomRef.collection("members").document(memberUid)
+            db.runTransaction { tx ->
+                val rSnap = tx.get(roomRef)
+                val mSnap = tx.get(memberRef)
+                if (mSnap.exists()) {
+                    tx.delete(memberRef)
+                    if (rSnap.exists()) {
+                        val currentCount = (rSnap.getLong("memberCount") ?: 1L).toInt()
+                        tx.update(
+                            roomRef,
+                            mapOf(
+                                "memberCount" to (currentCount - 1).coerceAtLeast(1),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                Unit
+            }.await()
         }
     }
 

@@ -13,12 +13,14 @@ import {
   Clock,
   Code2,
   Copy,
+  Crown,
   Download,
   Flag,
   Footprints,
   Gauge,
   ImagePlus,
   Landmark,
+  Lock,
   Route,
   Share2,
   Trash2,
@@ -28,6 +30,7 @@ import scenicUmrahPhoto from '../../assets/images/makkah_scenic_card_17955116327
 import { GMP_ATTRIBUTION_ID } from '../../services/googleMapsService';
 import {
   AvatarPreset,
+  PlanEntitlements,
   TripCardTheme,
   TripHistoryRecord,
 } from '../../types/convoy';
@@ -48,6 +51,8 @@ interface TripDetailViewProps {
   currentUserAvatarPreset?: AvatarPreset;
   currentUserAvatarPhotoUrl?: string;
   autoFinishNotice?: string | null;
+  planEntitlements?: PlanEntitlements;
+  onOpenUpgradeModal?: (reason?: string) => void;
   onDismissAutoFinishNotice?: () => void;
   onBack: () => void;
 }
@@ -122,9 +127,17 @@ export function TripDetailView({
   currentUserAvatarPreset,
   currentUserAvatarPhotoUrl,
   autoFinishNotice,
+  planEntitlements,
+  onOpenUpgradeModal,
   onDismissAutoFinishNotice,
   onBack,
 }: TripDetailViewProps) {
+  const canExportTrips = planEntitlements ? planEntitlements.canExportTrips : true;
+  const triggerExportUpgrade = (featureName: string) => {
+    onOpenUpgradeModal?.(
+      `Fitur ${featureName} tersedia untuk Member Bulanan & Tahunan. Layanan Gratis menyimpan hingga 3 riwayat lokal.`
+    );
+  };
   const [showGpxPreview, setShowGpxPreview] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [sharePreviewText, setSharePreviewText] = useState<string | null>(null);
@@ -460,25 +473,39 @@ export function TripDetailView({
           <button
             type="button"
             disabled={isRenderingCard}
-            onClick={handleShareCardImage}
+            onClick={() => {
+              if (!canExportTrips) {
+                triggerExportUpgrade('Bagikan Kartu Safar PNG');
+                return;
+              }
+              void handleShareCardImage();
+            }}
             className="w-full min-h-[48px] px-4 rounded-[14px] bg-[#B45309] hover:bg-[#92400E] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <Share2 className="w-4 h-4 shrink-0" />
+            {canExportTrips ? <Share2 className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 shrink-0" />}
             <span>
               {isRenderingCard
                 ? 'Merender Kartu PNG...'
-                : 'Bagikan Kartu Safar (Share Image)'}
+                : canExportTrips
+                  ? 'Bagikan Kartu Safar (Share Image)'
+                  : 'Bagikan Kartu PNG (Member · Upgrade)'}
             </span>
           </button>
 
           <button
             type="button"
             disabled={isRenderingCard}
-            onClick={handleDownloadCardPng}
+            onClick={() => {
+              if (!canExportTrips) {
+                triggerExportUpgrade('Simpan Kartu PNG');
+                return;
+              }
+              void handleDownloadCardPng();
+            }}
             className="w-full min-h-[44px] px-4 rounded-[14px] border border-[#C6DACD] dark:border-[#1E3F31] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>Simpan Kartu ke Galeri (.PNG)</span>
+            {canExportTrips ? <Download className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 shrink-0 text-[#B45309]" />}
+            <span>{canExportTrips ? 'Simpan Kartu ke Galeri (.PNG)' : 'Simpan Kartu PNG (Khusus Member)'}</span>
           </button>
         </div>
 
@@ -696,23 +723,51 @@ export function TripDetailView({
             </p>
           </div>
 
+          {!canExportTrips && (
+            <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#451A03]/50 border border-[#FDE68A] dark:border-[#92400E] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#92400E] dark:text-[#FCD34D]">
+              <span>Ekspor GPX, JSON &amp; Kartu PNG tersedia untuk Member.</span>
+              {onOpenUpgradeModal && (
+                <button
+                  type="button"
+                  onClick={() => triggerExportUpgrade('Ekspor GPX & JSON')}
+                  className="inline-flex items-center gap-1 font-bold underline cursor-pointer shrink-0"
+                >
+                  <Crown className="w-3 h-3" />
+                  <span>Upgrade</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={handleExportGpx}
+            onClick={() => {
+              if (!canExportTrips) {
+                triggerExportUpgrade('Ekspor Rute GPX');
+                return;
+              }
+              handleExportGpx();
+            }}
             className="w-full min-h-[46px] px-4 rounded-[14px] bg-[#047857] hover:bg-[#065F46] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>Ekspor Rute (.GPX)</span>
+            {canExportTrips ? <Download className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 shrink-0" />}
+            <span>{canExportTrips ? 'Ekspor Rute (.GPX)' : 'Ekspor Rute .GPX (Member)'}</span>
           </button>
 
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={handleExportJson}
+              onClick={() => {
+                if (!canExportTrips) {
+                  triggerExportUpgrade('Ekspor Log JSON');
+                  return;
+                }
+                handleExportJson();
+              }}
               className="min-h-[44px] px-3 rounded-[14px] border border-[#C6DACD] dark:border-[#1E3F31] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Code2 className="w-4 h-4 shrink-0" />
-              <span>Ekspor JSON</span>
+              {canExportTrips ? <Code2 className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 shrink-0 text-[#B45309]" />}
+              <span>{canExportTrips ? 'Ekspor JSON' : 'JSON (Member)'}</span>
             </button>
 
             <button

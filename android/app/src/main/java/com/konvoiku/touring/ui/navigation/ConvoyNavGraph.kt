@@ -1,5 +1,10 @@
 package com.konvoiku.touring.ui.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,11 +18,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -28,6 +38,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.konvoiku.touring.R
 import com.konvoiku.touring.model.UserRole
+import com.konvoiku.touring.ui.components.AlertPopupNotificationDialog
+import com.konvoiku.touring.ui.components.FloatingTopNotificationBanner
+import com.konvoiku.touring.ui.components.SubscriptionPlansDialog
 import com.konvoiku.touring.ui.screens.AboutAppScreen
 import com.konvoiku.touring.ui.screens.AdminBackendScreen
 import com.konvoiku.touring.ui.screens.CustomizeProfileScreen
@@ -72,6 +85,38 @@ fun ConvoyNavGraph(
     val appContext = LocalContext.current
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentNavRoute = currentBackStackEntry?.destination?.route
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+    var hasPromptedPostNotif by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.isLoggedIn) {
+        if (uiState.isLoggedIn) {
+            viewModel.notifyPendingAdminAnnouncementAfterLogin()
+            if (!hasPromptedPostNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                hasPromptedPostNotif = true
+                val granted = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.pendingOpenLiveMapFromAlert, uiState.activeRoom, currentNavRoute) {
+        if (uiState.pendingOpenLiveMapFromAlert) {
+            viewModel.consumePendingOpenLiveMapFromAlert()
+            if (uiState.activeRoom != null && currentNavRoute != ConvoyRoute.LiveMap.route) {
+                navController.navigate(ConvoyRoute.LiveMap.route) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     LaunchedEffect(uiState.pendingAutoFinishTripId, currentNavRoute) {
         val pendingTripId = uiState.pendingAutoFinishTripId ?: return@LaunchedEffect
@@ -309,6 +354,10 @@ fun ConvoyNavGraph(
                 roomActivitiesDoneCount = doneActCount,
                 userGpsLat = uiState.userGpsLat,
                 userGpsLng = uiState.userGpsLng,
+                effectivePlanTier = uiState.effectivePlanTier,
+                monthlyRoomsCreated = uiState.monthlyRoomsCreated,
+                subscriptionExpiresAtMs = uiState.mySubscription?.expiresAtMs ?: 0L,
+                onOpenUpgradeModal = { viewModel.openUpgradePlansModal() },
                 onRoleSelected = { role ->
                     val effectiveRole = if (role == UserRole.TOUR_LEADER && !viewModel.canCreateRoom()) {
                         UserRole.MEMBER
@@ -377,6 +426,9 @@ fun ConvoyNavGraph(
                 configFeedback = uiState.globalConfigFeedback,
                 isSavingTourLeader = uiState.isSavingTourLeader,
                 tourLeaderFeedback = uiState.tourLeaderFeedback,
+                subscriptionsByUid = uiState.adminSubscriptionsByUid,
+                savingSubscriptionUid = uiState.isSavingAdminSubscriptionUid,
+                onAssignSubscription = viewModel::adminAssignUserSubscription,
                 onGoogleSignIn = { activity -> viewModel.signInWithGoogle(activity) },
                 onOpenGoogleBrowserSync = { viewModel.openGoogleBrowserSync(appContext) },
                 onOpenCustomGoogleBrowserSync = { customUrl ->
@@ -458,6 +510,9 @@ fun ConvoyNavGraph(
                 roomSetupError = uiState.roomSetupError,
                 activeWebBaseUrl = uiState.activeWebBaseUrl,
                 draftRoomActivities = uiState.draftRoomActivities,
+                planEntitlements = uiState.planEntitlements,
+                monthlyRoomsCreated = uiState.monthlyRoomsCreated,
+                onOpenUpgradeModal = { reason -> viewModel.openUpgradePlansModal(reason) },
                 onPickOriginLatLng = { lat, lng, placeName, addressLabel ->
                     viewModel.setCustomOriginLatLng(lat, lng, placeName, addressLabel)
                 },
@@ -566,6 +621,13 @@ fun ConvoyNavGraph(
                 myFamilyLink = uiState.myFamilyLink,
                 isGeneratingFamilyLink = uiState.isGeneratingFamilyLink,
                 familyLinkError = uiState.familyLinkError,
+                planEntitlements = uiState.planEntitlements,
+                expiryEval = uiState.activeRoomExpiryEval,
+                upgradeWarningMsg = uiState.activeUpgradeWarningMsg,
+                onOpenUpgradeModal = { reason -> viewModel.openUpgradePlansModal(reason) },
+                pendingOpenChatFromAlert = uiState.pendingOpenChatFromAlert,
+                onConsumePendingOpenChatFromAlert = viewModel::consumePendingOpenChatFromAlert,
+                onChatSheetVisibilityChange = viewModel::setChatSheetOpen,
                 onOpenManasik = { tab ->
                     navController.navigate(ConvoyRoute.ManasikGuide.createRoute(tab))
                 },
@@ -667,6 +729,8 @@ fun ConvoyNavGraph(
                 currentUserAvatarPreset = uiState.vehicleProfile.avatarPreset,
                 currentUserAvatarPhotoUri = uiState.vehicleProfile.avatarPhotoUri,
                 autoFinishNotice = uiState.autoFinishedTripNotice,
+                canExportTrips = uiState.planEntitlements.canExportTrips,
+                onOpenUpgradeModal = { reason -> viewModel.openUpgradePlansModal(reason) },
                 onDismissAutoFinishNotice = viewModel::clearAutoFinishNotice,
                 onBack = {
                     viewModel.clearAutoFinishNotice()
@@ -732,6 +796,10 @@ fun ConvoyNavGraph(
                 isSending = uiState.isSendingManasikChat,
                 errorMessage = uiState.manasikChatError,
                 activeWebBaseUrl = uiState.activeWebBaseUrl,
+                planTier = uiState.effectivePlanTier,
+                aiQuestionsUsedToday = uiState.aiQuestionsUsedToday,
+                aiDailyQuota = uiState.planEntitlements.aiDailyQuota,
+                onOpenUpgradeModal = { reason -> viewModel.openUpgradePlansModal(reason) },
                 onSelectRole = viewModel::setManasikChatRole,
                 onSendMessage = viewModel::sendManasikChatMessage,
                 onUpdateServerUrl = viewModel::updateCustomWebBaseUrl,
@@ -740,5 +808,30 @@ fun ConvoyNavGraph(
             )
         }
         }
+
+        if (uiState.showUpgradePlansModal) {
+            SubscriptionPlansDialog(
+                currentTier = uiState.effectivePlanTier,
+                subscription = uiState.mySubscription,
+                monthlyRoomsCreated = uiState.monthlyRoomsCreated,
+                authUserEmail = uiState.authUserEmail,
+                triggerReason = uiState.upgradeModalReason,
+                onDismiss = viewModel::dismissUpgradePlansModal
+            )
+        }
+
+        FloatingTopNotificationBanner(
+            notification = uiState.activeFloatingNotification,
+            onTapBanner = viewModel::openPopupFromFloatingNotification,
+            onDismiss = viewModel::dismissFloatingNotification,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        AlertPopupNotificationDialog(
+            notification = uiState.activePopupNotification,
+            isAlreadyOnLiveMap = currentNavRoute == ConvoyRoute.LiveMap.route,
+            onPrimaryAction = viewModel::handleAlertPrimaryAction,
+            onDismiss = viewModel::dismissPopupNotification
+        )
     }
 }

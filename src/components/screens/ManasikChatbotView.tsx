@@ -3,15 +3,21 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpenCheck,
+  Crown,
   Loader2,
   Send,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
+  getDailyAiUsageCount,
+  incrementDailyAiUsageCount,
+} from '../../data/subscriptionPlans';
+import {
   AssistantChatMessage,
   AssistantRoleId,
   ManasikProgressState,
+  PlanEntitlements,
 } from '../../types/convoy';
 import { TouringCanvasBackdrop } from '../TouringAtmosphereBackdrop';
 
@@ -19,6 +25,9 @@ interface ManasikChatbotViewProps {
   manasikProgress: ManasikProgressState;
   currentLocationText?: string;
   initialPrompt?: string | null;
+  planEntitlements?: PlanEntitlements;
+  aiUsageUserId?: string;
+  onOpenUpgradeModal?: (reason?: string) => void;
   onConsumeInitialPrompt?: () => void;
   onBack: () => void;
 }
@@ -75,10 +84,21 @@ export function ManasikChatbotView({
   manasikProgress,
   currentLocationText = '',
   initialPrompt = null,
+  planEntitlements,
+  aiUsageUserId = 'guest',
+  onOpenUpgradeModal,
   onConsumeInitialPrompt,
   onBack,
 }: ManasikChatbotViewProps) {
   const [roleId, setRoleId] = useState<AssistantRoleId>('mutawwif');
+  const [aiUsedToday, setAiUsedToday] = useState<number>(() =>
+    getDailyAiUsageCount(aiUsageUserId)
+  );
+  const dailyQuota = planEntitlements?.aiDailyQuota ?? 5;
+
+  useEffect(() => {
+    setAiUsedToday(getDailyAiUsageCount(aiUsageUserId));
+  }, [aiUsageUserId]);
   const [messages, setMessages] = useState<AssistantChatMessage[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -114,6 +134,12 @@ export function ManasikChatbotView({
   const sendMessageText = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed || isSending) return;
+    if (aiUsedToday >= dailyQuota) {
+      const quotaReason = `Kuota harian Tanya Mutawwif AI (${dailyQuota} pertanyaan/hari untuk ${planEntitlements?.name || 'Layanan Gratis'}) telah habis. Upgrade ke Member Bulanan (75/hari) atau Tahunan (500/hari).`;
+      setErrorMsg(quotaReason);
+      onOpenUpgradeModal?.(quotaReason);
+      return;
+    }
 
     const userMsg: AssistantChatMessage = {
       id: `usr-${Date.now()}`,
@@ -215,6 +241,7 @@ export function ManasikChatbotView({
         roleId,
         modelName: data.model,
       };
+      setAiUsedToday(incrementDailyAiUsageCount(aiUsageUserId));
       setMessages((prev) => [...prev, modelMsg]);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -282,8 +309,8 @@ export function ManasikChatbotView({
         )}
       </div>
 
-      {/* Role Selector */}
-      <div className="shrink-0 z-10 px-3 py-2 bg-white/90 dark:bg-[#0C1E17]/90 border-b border-[#D8E6DD] dark:border-[#1B3B2E]">
+      {/* Role Selector & Daily AI Quota Strip */}
+      <div className="shrink-0 z-10 px-3 py-2 bg-white/90 dark:bg-[#0C1E17]/90 border-b border-[#D8E6DD] dark:border-[#1B3B2E] space-y-1.5">
         <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#E6EFE9] dark:bg-[#091812]">
           {ROLE_OPTIONS.map((roleOpt) => {
             const active = roleOpt.id === roleId;
@@ -302,6 +329,21 @@ export function ManasikChatbotView({
               </button>
             );
           })}
+        </div>
+        <div className="flex items-center justify-between gap-2 px-1 text-[10px]">
+          <span className="font-semibold text-[#4D6659] dark:text-[#9CC2AE] tabular-nums">
+            Kuota AI Hari Ini: {aiUsedToday}/{dailyQuota} ({planEntitlements?.name || 'Gratis'})
+          </span>
+          {onOpenUpgradeModal && (planEntitlements?.tier === 'FREE' || aiUsedToday >= dailyQuota) && (
+            <button
+              type="button"
+              onClick={() => onOpenUpgradeModal()}
+              className="inline-flex items-center gap-1 font-bold text-[#B45309] dark:text-[#FCD34D] hover:underline cursor-pointer"
+            >
+              <Crown className="w-3 h-3" />
+              <span>Upgrade Kuota</span>
+            </button>
+          )}
         </div>
       </div>
 

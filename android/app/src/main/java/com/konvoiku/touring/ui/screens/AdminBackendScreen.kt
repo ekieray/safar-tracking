@@ -94,9 +94,15 @@ import com.konvoiku.touring.data.FirestoreConvoyRepository
 import com.konvoiku.touring.model.AdminRoomOverview
 import com.konvoiku.touring.model.AdminUserSummary
 import com.konvoiku.touring.model.GlobalAppConfig
+import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.RegisteredTourLeader
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.UserPresenceInfo
+import com.konvoiku.touring.model.UserSubscription
 import com.konvoiku.touring.ui.components.ConvoyAvatar
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -125,6 +131,9 @@ fun AdminBackendScreen(
     configFeedback: String?,
     isSavingTourLeader: Boolean = false,
     tourLeaderFeedback: String? = null,
+    subscriptionsByUid: Map<String, UserSubscription> = emptyMap(),
+    savingSubscriptionUid: String? = null,
+    onAssignSubscription: (targetUid: String, planTier: PlanTier, durationDays: Int) -> Unit = { _, _, _ -> },
     onGoogleSignIn: (Activity?) -> Unit = {},
     onOpenGoogleBrowserSync: () -> Unit = {},
     onOpenCustomGoogleBrowserSync: (String) -> Unit = {},
@@ -956,7 +965,7 @@ fun AdminBackendScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "Tujuan: ${room.destinationName} · ${room.members.size} anggota",
+                                                text = "Tujuan: ${room.destinationName} · ${room.members.size}/${room.maxMembersAllowed} anggota · ${room.ownerPlanTier.displayName}",
                                                 fontSize = 11.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -1094,51 +1103,122 @@ fun AdminBackendScreen(
                     )
 
                     filteredUsers.take(25).forEach { u ->
+                        val sub = subscriptionsByUid[u.uid]
+                        val isTargetAdmin = u.email.equals(FirestoreConvoyRepository.ADMIN_EMAIL, ignoreCase = true)
+                        val resolvedTier = SubscriptionPlanCatalog.resolveEffectivePlanTier(sub, isTargetAdmin)
+                        val expLabel = if (resolvedTier != PlanTier.FREE && !isTargetAdmin && (sub?.expiresAtMs ?: 0L) > 0L) {
+                            "s.d. ${SimpleDateFormat("dd MMM yyyy", Locale("id", "ID")).format(Date(sub!!.expiresAtMs))}"
+                        } else null
+                        val isSavingThis = savingSubscriptionUid == u.uid
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.background,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ConvoyAvatar(
-                                    preset = u.avatarPreset,
-                                    photoUri = u.avatarPhotoUri,
-                                    displayName = u.fullName,
-                                    size = 38.dp
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = u.fullName,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ConvoyAvatar(
+                                        preset = u.avatarPreset,
+                                        photoUri = u.avatarPhotoUri,
+                                        displayName = u.fullName,
+                                        size = 38.dp
                                     )
-                                    Text(
-                                        text = "${u.email.ifBlank { "-" }} · ${u.authProvider.label}",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val meta = listOfNotNull(
-                                        u.vehicleDetail.takeIf { it.isNotBlank() },
-                                        u.licensePlate.takeIf { it.isNotBlank() },
-                                        u.passportNumber.takeIf { it.isNotBlank() }?.let { "Paspor: $it" },
-                                        u.clubName.takeIf { it.isNotBlank() }
-                                    ).joinToString(" · ")
-                                    if (meta.isNotBlank()) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = u.fullName,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = when (resolvedTier) {
+                                                    PlanTier.ANNUAL -> Color(0xFFFEF3C7)
+                                                    PlanTier.MONTHLY -> Color(0xFFDCFCE7)
+                                                    PlanTier.FREE -> Color(0xFFE2E8F0)
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = resolvedTier.displayName,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when (resolvedTier) {
+                                                        PlanTier.ANNUAL -> Color(0xFFB45309)
+                                                        PlanTier.MONTHLY -> Color(0xFF15803D)
+                                                        PlanTier.FREE -> Color(0xFF475569)
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = meta,
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            text = "${u.email.ifBlank { "-" }} · ${u.authProvider.label}${expLabel?.let { " · $it" }.orEmpty()}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val meta = listOfNotNull(
+                                            u.vehicleDetail.takeIf { it.isNotBlank() },
+                                            u.licensePlate.takeIf { it.isNotBlank() },
+                                            u.passportNumber.takeIf { it.isNotBlank() }?.let { "Paspor: $it" },
+                                            u.clubName.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!isTargetAdmin) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onAssignSubscription(u.uid, PlanTier.FREE, 0) },
+                                            enabled = !isSavingThis,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Gratis", fontSize = 10.sp, maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onAssignSubscription(u.uid, PlanTier.MONTHLY, 30) },
+                                            enabled = !isSavingThis,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Bulanan +30h", fontSize = 10.sp, maxLines = 1)
+                                        }
+                                        Button(
+                                            onClick = { onAssignSubscription(u.uid, PlanTier.ANNUAL, 365) },
+                                            enabled = !isSavingThis,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB45309))
+                                        ) {
+                                            Text("Tahunan +365h", fontSize = 10.sp, maxLines = 1)
+                                        }
                                     }
                                 }
                             }

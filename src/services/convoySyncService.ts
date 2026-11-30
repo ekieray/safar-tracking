@@ -6,6 +6,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -34,22 +35,33 @@ import {
   FamilyMonitorSnapshot,
   GlobalAppConfig,
   MemberConditionStatus,
+  PlanTier,
   RegisteredTourLeader,
   RestCheckpoint,
   RoomActivityItem,
   RoomActivityMemberProgress,
+  RoomCreationUsage,
   RoomMessage,
   RouteInstruction,
   RoutePoint,
   RoutePreference,
   SosEmergencyState,
+  SubscriptionPaymentSource,
+  SubscriptionStatus,
   TourRoom,
   TripHistoryRecord,
   UserPresenceRecord,
   UserRole,
+  UserSubscription,
   VehicleProfile,
   VehicleType,
 } from '../types/convoy';
+import {
+  FREE_ROOM_DURATION_MS,
+  getCurrentUtcMonthKey,
+  getPlanEntitlements,
+  resolveEffectivePlanTier,
+} from '../data/subscriptionPlans';
 import {
   compactInstructionsForSync,
   decodePolyline,
@@ -319,6 +331,81 @@ export async function createSyncedRoom(params: {
     initialLng,
     initialActivities,
   } = params;
+
+  const isAdminUser = isVerifiedAdminSession(auth.currentUser);
+  let loadedSub: UserSubscription | null = null;
+  if (!isAdminUser) {
+    try {
+      const subSnap = await getDoc(doc(db, 'subscriptions', leaderUid));
+      if (subSnap.exists()) {
+        loadedSub = mapDocToUserSubscription(leaderUid, subSnap.data());
+      }
+    } catch {
+      loadedSub = null;
+    }
+  }
+
+  const effectiveTier = resolveEffectivePlanTier(loadedSub, isAdminUser);
+  const entitlements = getPlanEntitlements(effectiveTier);
+  const monthKey = getCurrentUtcMonthKey();
+  const usageId = `${leaderUid}_${monthKey}`;
+  const usageRef = doc(db, 'room_creation_usage', usageId);
+
+  let currentRoomsCreated = 0;
+  let usageExists = false;
+  try {
+    const usageSnap = await getDoc(usageRef);
+    usageExists = usageSnap.exists();
+    if (usageExists) {
+      currentRoomsCreated = Math.max(0, Number(usageSnap.data()?.roomsCreatedCount ?? 0));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `room_creation_usage/${usageId}`);
+  }
+
+  if (
+    entitlements.maxRoomsPerMonth !== null &&
+    currentRoomsCreated >= entitlements.maxRoomsPerMonth
+  ) {
+    throw new Error(
+      `Batas pembuatan room bulan ini (${currentRoomsCreated}/${entitlements.maxRoomsPerMonth} room) untuk ${entitlements.name} telah habis. Upgrade ke Member Bulanan/Tahunan untuk membuat lebih banyak room.`
+    );
+  }
+
+  if (entitlements.maxConcurrentActiveRooms !== null) {
+    try {
+      const activeSnap = await getDocs(
+        query(
+          collection(db, 'rooms'),
+          where('leaderUid', '==', leaderUid),
+          where('status', '==', 'ACTIVE')
+        )
+      );
+      const nowMs = Date.now();
+      const activeNonExpiredCount = activeSnap.docs.filter((d) => {
+        const exp = Number(d.data()?.expiresAtMs ?? 0);
+        return !(exp > 0 && nowMs >= exp);
+      }).length;
+      if (activeNonExpiredCount >= entitlements.maxConcurrentActiveRooms) {
+        throw new Error(
+          `Paket ${entitlements.name} maksimal ${entitlements.maxConcurrentActiveRooms} room aktif bersamaan. Selesaikan room aktif sebelumnya atau upgrade ke Member Bulanan/Tahunan.`
+        );
+      }
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        err.message.includes('maksimal') &&
+        err.message.includes('room aktif')
+      ) {
+        throw err;
+      }
+    }
+  }
+
+  const expiresAtMs = entitlements.roomDurationLimitHours
+    ? Date.now() + FREE_ROOM_DURATION_MS
+    : 0;
+
   const waypoints = routeConfig.waypoints;
   const origin = waypoints[0] ?? { latitude: initialLat, longitude: initialLng };
   const dest = waypoints[waypoints.length - 1] ?? {
@@ -334,11 +421,15 @@ export async function createSyncedRoom(params: {
       ? routeConfig.routePreference
       : 'fastest';
   const routeInstructions = compactInstructionsForSync(routeConfig.routeInstructions, 50);
-  const destinationStops = sanitizeDestinationStops(routeConfig.destinationStops);
+  const destinationStops = sanitizeDestinationStops(routeConfig.destinationStops).slice(
+    0,
+    entitlements.maxDestinationStops
+  );
 
   const roomPath = `rooms/${roomId}`;
   try {
-    await setDoc(doc(db, 'rooms', roomId), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'rooms', roomId), {
       roomId,
       roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
       leaderUid,
@@ -367,6 +458,10 @@ export async function createSyncedRoom(params: {
       maxStragglerDistanceMeters: Math.max(100, Math.min(50000, Math.round(routeConfig.maxStragglerDistanceMeters))),
       soundAlertEnabled: Boolean(routeConfig.soundAlertEnabled),
       status: 'ACTIVE',
+      ownerPlanTier: effectiveTier,
+      maxMembersAllowed: entitlements.maxMembersPerRoom,
+      memberCount: 1,
+      expiresAtMs,
       sosActive: false,
       sosSenderUid: '',
       sosSenderName: '',
@@ -378,6 +473,24 @@ export async function createSyncedRoom(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    if (usageExists) {
+      batch.update(usageRef, {
+        roomsCreatedCount: currentRoomsCreated + 1,
+        lastRoomId: roomId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(usageRef, {
+        uid: leaderUid,
+        monthKey,
+        roomsCreatedCount: 1,
+        lastRoomId: roomId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, roomPath);
   }
@@ -437,7 +550,10 @@ export async function createSyncedRoom(params: {
     senderVehicle: '',
     senderAvatarPreset: 'RIDER_CAPTAIN',
     type: 'SYSTEM',
-    textContent: `Grup ${roomId} dibuat & disinkronkan real-time. Tujuan: ${routeConfig.destinationName}.`,
+    textContent:
+      effectiveTier === 'FREE'
+        ? `Grup Gratis ${roomId} dibuat (maks. 5 peserta: 1 Ketua + 4 Anggota, aktif 12 jam). Tujuan: ${routeConfig.destinationName}.`
+        : `Grup ${roomId} dibuat & disinkronkan real-time. Tujuan: ${routeConfig.destinationName}.`,
     voiceDurationSec: 0,
   });
 }
@@ -451,83 +567,108 @@ export async function joinSyncedRoom(params: {
 }): Promise<{ ok: boolean; error?: string; role: UserRole }> {
   const roomId = params.roomId.trim().toUpperCase();
   const { uid, profile, initialLat, initialLng } = params;
+  const roomRef = doc(db, 'rooms', roomId);
+  const memberRef = doc(db, 'rooms', roomId, 'members', uid);
   const roomPath = `rooms/${roomId}`;
 
-  let roomData: Record<string, unknown> | undefined;
+  let resolvedRole: UserRole = 'MEMBER';
+  let failureReason: string | null = null;
+
   try {
-    const snap = await getDoc(doc(db, 'rooms', roomId));
-    if (!snap.exists()) {
-      return {
-        ok: false,
-        error: `Grup ${roomId} tidak ditemukan. Pastikan kode rombongan dari Mutawwif benar.`,
-        role: 'MEMBER',
-      };
-    }
-    roomData = snap.data();
-    if (roomData?.status === 'FINISHED') {
-      return {
-        ok: false,
-        error: `Perjalanan pada Grup ${roomId} sudah berakhir.`,
-        role: 'MEMBER',
-      };
-    }
+    await runTransaction(db, async (tx) => {
+      const roomSnap = await tx.get(roomRef);
+      if (!roomSnap.exists()) {
+        failureReason = `Grup ${roomId} tidak ditemukan. Pastikan kode rombongan dari Mutawwif benar.`;
+        return;
+      }
+      const roomData = roomSnap.data();
+      if (roomData?.status === 'FINISHED') {
+        failureReason = `Perjalanan pada Grup ${roomId} sudah berakhir.`;
+        return;
+      }
+
+      const expiresAtMs = Number(roomData?.expiresAtMs ?? 0);
+      if (expiresAtMs > 0 && Date.now() >= expiresAtMs) {
+        failureReason = `Masa aktif room Gratis ${roomId} (12 jam) telah berakhir. Hubungi Ketua Rombongan untuk membuat room baru atau upgrade paket.`;
+        return;
+      }
+
+      const isLeader = roomData?.leaderUid === uid;
+      resolvedRole = isLeader ? 'TOUR_LEADER' : 'MEMBER';
+      const existingMember = await tx.get(memberRef);
+
+      if (!existingMember.exists()) {
+        const maxAllowed = Number(roomData?.maxMembersAllowed ?? 0);
+        const currentCount = Number(roomData?.memberCount ?? 0);
+        if (!isLeader && maxAllowed > 0 && currentCount >= maxAllowed) {
+          failureReason =
+            maxAllowed <= 5
+              ? `Room Gratis ${roomId} sudah penuh (${currentCount}/${maxAllowed} peserta: 1 Ketua + 4 Anggota). Minta Ketua Rombongan upgrade paket untuk kapasitas lebih besar.`
+              : `Kapasitas peserta pada Grup ${roomId} sudah penuh (${currentCount}/${maxAllowed}).`;
+          return;
+        }
+
+        tx.set(memberRef, {
+          uid,
+          roomId,
+          fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
+          vehicleType: profile.vehicleType,
+          vehicleDetail: (
+            profile.vehicleDetail.trim() ||
+            (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
+          ).slice(0, 80),
+          licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
+          role: resolvedRole,
+          isSweeper: false,
+          avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
+          conditionStatus: 'AMAN',
+          connectionStatus: 'CONNECTED',
+          lastLocationText: 'GPS Aktif',
+          latitude: initialLat,
+          longitude: initialLng,
+          speedKmh: 0,
+          heading: 0,
+          accuracyMeters: 20,
+          routeProgress: 0.05,
+          xFraction: 0.2,
+          yFraction: 0.8,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (!isLeader && typeof roomData?.memberCount === 'number') {
+          tx.update(roomRef, {
+            memberCount: currentCount + 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        tx.update(memberRef, {
+          fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
+          vehicleType: profile.vehicleType,
+          vehicleDetail: (
+            profile.vehicleDetail.trim() ||
+            (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
+          ).slice(0, 80),
+          licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
+          avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
+          latitude: initialLat,
+          longitude: initialLng,
+          connectionStatus: 'CONNECTED',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, roomPath);
+    handleFirestoreError(error, OperationType.WRITE, roomPath);
   }
 
-  const isLeader = roomData?.leaderUid === uid;
-  const role: UserRole = isLeader ? 'TOUR_LEADER' : 'MEMBER';
-  const memberRef = doc(db, 'rooms', roomId, 'members', uid);
-  const memberPath = `rooms/${roomId}/members/${uid}`;
-
-  try {
-    const existingMember = await getDoc(memberRef);
-    if (!existingMember.exists()) {
-      await setDoc(memberRef, {
-        uid,
-        roomId,
-        fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
-        vehicleType: profile.vehicleType,
-        vehicleDetail: (
-          profile.vehicleDetail.trim() ||
-          (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
-        ).slice(0, 80),
-        licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
-        role,
-        isSweeper: false,
-        avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
-        conditionStatus: 'AMAN',
-        connectionStatus: 'CONNECTED',
-        lastLocationText: 'GPS Aktif',
-        latitude: initialLat,
-        longitude: initialLng,
-        speedKmh: 0,
-        heading: 0,
-        accuracyMeters: 20,
-        routeProgress: 0.05,
-        xFraction: 0.2,
-        yFraction: 0.8,
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(memberRef, {
-        fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
-        vehicleType: profile.vehicleType,
-        vehicleDetail: (
-          profile.vehicleDetail.trim() ||
-          (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
-        ).slice(0, 80),
-        licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
-        avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
-        latitude: initialLat,
-        longitude: initialLng,
-        connectionStatus: 'CONNECTED',
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, memberPath);
+  if (failureReason) {
+    return {
+      ok: false,
+      error: failureReason,
+      role: 'MEMBER',
+    };
   }
 
   await sendRoomMessage(roomId, {
@@ -541,7 +682,7 @@ export async function joinSyncedRoom(params: {
     voiceDurationSec: 0,
   });
 
-  return { ok: true, role };
+  return { ok: true, role: resolvedRole };
 }
 
 export function subscribeToSyncedRoom(
@@ -700,6 +841,22 @@ export function subscribeToSyncedRoom(
                   senderName: String(d.priorityBroadcastSenderName || 'Ketua Rombongan'),
                   atLabel: String(d.priorityBroadcastAtLabel || ''),
                 }
+              : undefined,
+          ownerPlanTier:
+            d.ownerPlanTier === 'MONTHLY' || d.ownerPlanTier === 'ANNUAL' || d.ownerPlanTier === 'FREE'
+              ? d.ownerPlanTier
+              : undefined,
+          maxMembersAllowed:
+            typeof d.maxMembersAllowed === 'number' && d.maxMembersAllowed > 0
+              ? d.maxMembersAllowed
+              : undefined,
+          memberCount:
+            typeof d.memberCount === 'number' && d.memberCount >= 0
+              ? d.memberCount
+              : undefined,
+          expiresAtMs:
+            typeof d.expiresAtMs === 'number' && d.expiresAtMs > 0
+              ? d.expiresAtMs
               : undefined,
           status: d.status === 'FINISHED' ? 'FINISHED' : 'ACTIVE',
         },
@@ -989,8 +1146,24 @@ export async function removeSyncedMember(
   memberUid: string
 ): Promise<void> {
   const path = `rooms/${roomId}/members/${memberUid}`;
+  const roomRef = doc(db, 'rooms', roomId);
+  const memberRef = doc(db, 'rooms', roomId, 'members', memberUid);
   try {
-    await deleteDoc(doc(db, 'rooms', roomId, 'members', memberUid));
+    await runTransaction(db, async (tx) => {
+      const roomSnap = await tx.get(roomRef);
+      const memberSnap = await tx.get(memberRef);
+      if (!memberSnap.exists()) return;
+      tx.delete(memberRef);
+      if (roomSnap.exists()) {
+        const rd = roomSnap.data();
+        if (typeof rd?.memberCount === 'number' && rd.memberCount > 1 && rd?.status === 'ACTIVE') {
+          tx.update(roomRef, {
+            memberCount: rd.memberCount - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1705,6 +1878,14 @@ export function subscribeToAdminMonitoring(callbacks: {
           createdAtLabel: toClockLabel(d.createdAt, '-'),
           updatedAtMs: toMillis(d.updatedAt),
           updatedAtLabel: toClockLabel(d.updatedAt, '-'),
+          ownerPlanTier:
+            d.ownerPlanTier === 'MONTHLY' || d.ownerPlanTier === 'ANNUAL' || d.ownerPlanTier === 'FREE'
+              ? d.ownerPlanTier
+              : undefined,
+          maxMembersAllowed:
+            typeof d.maxMembersAllowed === 'number' ? d.maxMembersAllowed : undefined,
+          memberCount: typeof d.memberCount === 'number' ? d.memberCount : undefined,
+          expiresAtMs: typeof d.expiresAtMs === 'number' ? d.expiresAtMs : undefined,
         };
       });
 
@@ -2826,6 +3007,168 @@ export function subscribeToFamilyMonitor(
     unsubProgress();
   };
 }
+
+// --- 3-Tier Subscriptions & Monthly Room Usage Tracking ---
+
+function mapDocToUserSubscription(
+  uid: string,
+  d: Record<string, unknown>
+): UserSubscription {
+  const rawTier = String(d.planTier || 'FREE');
+  const planTier: PlanTier =
+    rawTier === 'MONTHLY' || rawTier === 'ANNUAL' ? rawTier : 'FREE';
+  const rawStatus = String(d.status || 'ACTIVE');
+  const status: SubscriptionStatus =
+    rawStatus === 'EXPIRED' || rawStatus === 'CANCELED' ? rawStatus : 'ACTIVE';
+  const rawSource = String(d.paymentSource || 'ADMIN_MANUAL');
+  const paymentSource: SubscriptionPaymentSource =
+    rawSource === 'GOOGLE_PLAY' ||
+    rawSource === 'WEB_CHECKOUT' ||
+    rawSource === 'PROMO' ||
+    rawSource === 'DEFAULT_FREE'
+      ? rawSource
+      : 'ADMIN_MANUAL';
+  return {
+    uid: String(d.uid || uid),
+    email: normalizeProfileEmail(String(d.email || '')),
+    planTier,
+    status,
+    startedAtMs: Number(d.startedAtMs || 0),
+    expiresAtMs: Number(d.expiresAtMs || 0),
+    autoRenew: Boolean(d.autoRenew),
+    paymentSource,
+    note: String(d.note || ''),
+    updatedByUid: String(d.updatedByUid || ''),
+    updatedAtLabel: toClockLabel(d.updatedAt, 'Baru saja'),
+  };
+}
+
+export function subscribeToMySubscription(
+  uid: string | null | undefined,
+  onUpdate: (sub: UserSubscription | null) => void
+): () => void {
+  if (!uid) {
+    onUpdate(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'subscriptions', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(mapDocToUserSubscription(uid, snap.data()));
+    },
+    (error) => {
+      console.warn('Gagal memantau status langganan:', error);
+      onUpdate(null);
+    }
+  );
+}
+
+export function subscribeToMonthlyRoomUsage(
+  uid: string | null | undefined,
+  onUpdate: (usage: RoomCreationUsage | null) => void
+): () => void {
+  if (!uid) {
+    onUpdate(null);
+    return () => {};
+  }
+  const monthKey = getCurrentUtcMonthKey();
+  const usageId = `${uid}_${monthKey}`;
+  return onSnapshot(
+    doc(db, 'room_creation_usage', usageId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate({
+          uid,
+          monthKey,
+          roomsCreatedCount: 0,
+          lastRoomId: '',
+        });
+        return;
+      }
+      const d = snap.data();
+      onUpdate({
+        uid: String(d.uid || uid),
+        monthKey: String(d.monthKey || monthKey),
+        roomsCreatedCount: Math.max(0, Number(d.roomsCreatedCount ?? 0)),
+        lastRoomId: String(d.lastRoomId || ''),
+        updatedAtLabel: toClockLabel(d.updatedAt, 'Baru saja'),
+      });
+    },
+    (error) => {
+      console.warn('Gagal memantau kuota room bulanan:', error);
+      onUpdate(null);
+    }
+  );
+}
+
+export function subscribeToAllSubscriptions(
+  onUpdate: (items: UserSubscription[]) => void,
+  onError: (msg: string) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'subscriptions'),
+    (snap) => {
+      const list = snap.docs.map((docSnap) =>
+        mapDocToUserSubscription(docSnap.id, docSnap.data())
+      );
+      onUpdate(list);
+    },
+    (err) => {
+      onError(`Gagal memuat daftar paket pengguna: ${err.message}`);
+    }
+  );
+}
+
+export async function adminSaveUserSubscription(
+  adminUid: string,
+  params: {
+    uid: string;
+    email: string;
+    planTier: PlanTier;
+    status?: SubscriptionStatus;
+    durationDays?: number;
+    expiresAtMsOverride?: number;
+    paymentSource?: SubscriptionPaymentSource;
+    note?: string;
+  }
+): Promise<void> {
+  const cleanUid = params.uid.trim().slice(0, 128);
+  if (!cleanUid) throw new Error('UID pengguna tidak valid.');
+  const path = `subscriptions/${cleanUid}`;
+  const nowMs = Date.now();
+  const defaultDays =
+    params.planTier === 'ANNUAL' ? 365 : params.planTier === 'MONTHLY' ? 30 : 0;
+  const days = params.durationDays ?? defaultDays;
+  const expiresAtMs =
+    typeof params.expiresAtMsOverride === 'number'
+      ? Math.max(0, Math.round(params.expiresAtMsOverride))
+      : params.planTier === 'FREE' || days <= 0
+      ? 0
+      : nowMs + days * 24 * 60 * 60 * 1000;
+
+  try {
+    await setDoc(doc(db, 'subscriptions', cleanUid), {
+      uid: cleanUid,
+      email: normalizeProfileEmail(params.email).slice(0, 160),
+      planTier: params.planTier,
+      status: params.status || 'ACTIVE',
+      startedAtMs: nowMs,
+      expiresAtMs,
+      autoRenew: false,
+      paymentSource: params.paymentSource || 'ADMIN_MANUAL',
+      note: (params.note || '').trim().slice(0, 200),
+      updatedByUid: adminUid.slice(0, 128),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 
 
 

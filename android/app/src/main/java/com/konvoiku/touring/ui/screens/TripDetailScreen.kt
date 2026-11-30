@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
@@ -119,6 +120,8 @@ fun TripDetailScreen(
     currentUserAvatarPreset: AvatarPreset? = null,
     currentUserAvatarPhotoUri: String? = null,
     autoFinishNotice: String? = null,
+    canExportTrips: Boolean = true,
+    onOpenUpgradeModal: (String?) -> Unit = {},
     onDismissAutoFinishNotice: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -399,6 +402,10 @@ fun TripDetailScreen(
                         Button(
                             enabled = !isRenderingCard,
                             onClick = {
+                                if (!canExportTrips) {
+                                    onOpenUpgradeModal("Bagikan Kartu Safar (PNG), GPX & JSON tersedia mulai paket Member Bulanan.")
+                                    return@Button
+                                }
                                 coroutineScope.launch {
                                     isRenderingCard = true
                                     runCatching {
@@ -421,14 +428,22 @@ fun TripDetailScreen(
                             modifier = Modifier.fillMaxWidth().height(50.dp),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary,
+                                containerColor = if (canExportTrips) MaterialTheme.colorScheme.secondary else Color(0xFF64748B),
                                 contentColor = Color.White
                             )
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (canExportTrips) Icons.Rounded.Share else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isRenderingCard) "Merender Kartu PNG..." else "Bagikan Kartu Safar (Share Image)",
+                                text = when {
+                                    !canExportTrips -> "Bagikan Kartu Safar PNG (Member Bulanan+)"
+                                    isRenderingCard -> "Merender Kartu PNG..."
+                                    else -> "Bagikan Kartu Safar (Share Image)"
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -436,14 +451,25 @@ fun TripDetailScreen(
                         OutlinedButton(
                             enabled = !isRenderingCard,
                             onClick = {
-                                pngSaveLauncher.launch("safartracking-card-${trip.roomId.lowercase()}.png")
+                                if (!canExportTrips) {
+                                    onOpenUpgradeModal("Simpan Kartu Safar PNG tersedia mulai paket Member Bulanan.")
+                                } else {
+                                    pngSaveLauncher.launch("safartracking-card-${trip.roomId.lowercase()}.png")
+                                }
                             },
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = if (canExportTrips) Icons.Rounded.Image else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Simpan Kartu ke Galeri (.PNG)", fontSize = 12.sp)
+                            Text(
+                                text = if (canExportTrips) "Simpan Kartu ke Galeri (.PNG)" else "Simpan Kartu (.PNG) · Member Bulanan+",
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
@@ -694,17 +720,28 @@ fun TripDetailScreen(
 
                         Button(
                             onClick = {
-                                gpxExportLauncher.launch("safartracking-${trip.roomId.lowercase()}.gpx")
+                                if (!canExportTrips) {
+                                    onOpenUpgradeModal("Ekspor jejak rute GPX 1.1 tersedia mulai paket Member Bulanan.")
+                                } else {
+                                    gpxExportLauncher.launch("safartracking-${trip.roomId.lowercase()}.gpx")
+                                }
                             },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
+                                containerColor = if (canExportTrips) MaterialTheme.colorScheme.primary else Color(0xFF64748B)
                             )
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (canExportTrips) Icons.Rounded.Download else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Ekspor Rute (.GPX)", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (canExportTrips) "Ekspor Rute (.GPX)" else "Ekspor Rute (.GPX) · Bulanan+",
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
 
                         Row(
@@ -713,14 +750,22 @@ fun TripDetailScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    jsonExportLauncher.launch("safartracking-${trip.roomId.lowercase()}.json")
+                                    if (!canExportTrips) {
+                                        onOpenUpgradeModal("Ekspor log JSON tersedia mulai paket Member Bulanan.")
+                                    } else {
+                                        jsonExportLauncher.launch("safartracking-${trip.roomId.lowercase()}.json")
+                                    }
                                 },
                                 modifier = Modifier.weight(1f).height(46.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    imageVector = if (canExportTrips) Icons.Rounded.Code else Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Ekspor JSON", fontSize = 12.sp)
+                                Text(if (canExportTrips) "Ekspor JSON" else "JSON (Bulanan+)", fontSize = 12.sp)
                             }
 
                             Button(

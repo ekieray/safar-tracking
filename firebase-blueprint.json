@@ -106,6 +106,10 @@
         "priorityBroadcastMessage": { "type": "string", "maxLength": 280 },
         "priorityBroadcastSenderName": { "type": "string", "maxLength": 80 },
         "priorityBroadcastAtLabel": { "type": "string", "maxLength": 16 },
+        "ownerPlanTier": { "type": "string", "enum": ["FREE", "MONTHLY", "ANNUAL"] },
+        "maxMembersAllowed": { "type": "number" },
+        "memberCount": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -540,6 +544,56 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "Server-protected user subscription tier and billing entitlement record managed by Super Admin or verified payment webhook.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "planTier": { "type": "string", "enum": ["FREE", "MONTHLY", "ANNUAL"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "EXPIRED", "CANCELED"] },
+        "startedAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "autoRenew": { "type": "boolean" },
+        "paymentSource": { "type": "string", "enum": ["ADMIN_MANUAL", "GOOGLE_PLAY", "WEB_CHECKOUT", "PROMO", "DEFAULT_FREE"] },
+        "note": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "planTier",
+        "status",
+        "startedAtMs",
+        "expiresAtMs",
+        "autoRenew",
+        "paymentSource",
+        "note",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "RoomCreationUsage": {
+      "title": "RoomCreationUsage",
+      "description": "Monthly counter of convoy rooms created per user to enforce FREE (3/month) and MONTHLY (15/month) room creation quotas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "roomsCreatedCount": { "type": "number" },
+        "lastRoomId": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "monthKey",
+        "roomsCreatedCount",
+        "lastRoomId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -606,6 +660,14 @@
     "/family_grants/{familyUid}": {
       "schema": { "$ref": "#/entities/FamilyGrant" },
       "description": "Active single-pilgrim read-only monitoring grants bound to family accounts."
+    },
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/UserSubscription" },
+      "description": "User subscription plan tier and entitlement record readable by owner/admin and writable strictly by Admin."
+    },
+    "/room_creation_usage/{usageId}": {
+      "schema": { "$ref": "#/entities/RoomCreationUsage" },
+      "description": "Monthly room creation quota counter per user ({uid}_{YYYY-MM})."
     }
   }
 }

@@ -221,6 +221,10 @@ export interface TourRoom {
   leaderTroubleActive?: boolean;
   leaderTroubleReason?: string;
   priorityBroadcast?: PriorityBroadcast;
+  ownerPlanTier?: PlanTier;
+  maxMembersAllowed?: number;
+  memberCount?: number;
+  expiresAtMs?: number;
   members: ConvoyMember[];
 }
 
@@ -349,6 +353,10 @@ export interface AdminRoomOverview {
   createdAtLabel: string;
   updatedAtMs: number;
   updatedAtLabel: string;
+  ownerPlanTier?: PlanTier;
+  maxMembersAllowed?: number;
+  memberCount?: number;
+  expiresAtMs?: number;
   members: ConvoyMember[];
 }
 
@@ -466,5 +474,75 @@ export interface FamilyMonitorSnapshot {
   completedTimes: Record<string, string>;
   lastSyncLabel: string;
 }
+
+export type PlanTier = 'FREE' | 'MONTHLY' | 'ANNUAL';
+
+export type SubscriptionStatus = 'ACTIVE' | 'EXPIRED' | 'CANCELED';
+
+export type SubscriptionPaymentSource =
+  | 'ADMIN_MANUAL'
+  | 'GOOGLE_PLAY'
+  | 'WEB_CHECKOUT'
+  | 'PROMO'
+  | 'DEFAULT_FREE';
+
+export interface UserSubscription {
+  uid: string;
+  email: string;
+  planTier: PlanTier;
+  status: SubscriptionStatus;
+  startedAtMs: number;
+  expiresAtMs: number;
+  autoRenew: boolean;
+  paymentSource: SubscriptionPaymentSource;
+  note: string;
+  updatedByUid: string;
+  updatedAtLabel?: string;
+}
+
+export interface RoomCreationUsage {
+  uid: string;
+  monthKey: string;
+  roomsCreatedCount: number;
+  lastRoomId: string;
+  updatedAtLabel?: string;
+}
+
+export interface PlanEntitlements {
+  tier: PlanTier;
+  name: string;
+  tagline: string;
+  priceLabel: string;
+  billingCycleLabel: string;
+  maxMembersPerRoom: number;
+  maxRoomsPerMonth: number | null;
+  maxConcurrentActiveRooms: number | null;
+  roomDurationLimitHours: number | null;
+  maxDestinationStops: number;
+  canUseRadioTransmitter: boolean;
+  canUseVoiceNotes: boolean;
+  canUsePriorityBroadcast: boolean;
+  canUseCoLeaderFailover: boolean;
+  canUseFamilyMonitor: boolean;
+  aiDailyQuota: number;
+  maxSavedTripsLocal: number;
+  canExportTrips: boolean;
+  sosAlwaysFree: boolean;
+}
+
+export type AlertNotificationType = 'CHAT' | 'BROADCAST' | 'ADMIN_ANNOUNCEMENT';
+
+export interface InAppAlertNotification {
+  id: string;
+  type: AlertNotificationType;
+  title: string;
+  senderLabel: string;
+  body: string;
+  timeLabel: string;
+  roomId?: string;
+  broadcastId?: string;
+}
+
+
 
 

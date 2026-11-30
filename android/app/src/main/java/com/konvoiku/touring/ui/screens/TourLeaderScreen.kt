@@ -105,10 +105,13 @@ import com.konvoiku.touring.data.TomTomPlaceResult
 import com.konvoiku.touring.model.ConvoyMember
 import com.konvoiku.touring.model.ConvoyRouteConfig
 import com.konvoiku.touring.model.DestinationStop
+import com.konvoiku.touring.model.PlanEntitlements
+import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RouteInstruction
 import com.konvoiku.touring.model.RoutePoint
 import com.konvoiku.touring.model.RoutePreference
+import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleType
@@ -138,6 +141,9 @@ fun TourLeaderScreen(
     roomSetupError: String? = null,
     activeWebBaseUrl: String = "https://safar-tracking.ai.studio",
     draftRoomActivities: List<RoomActivityItem> = emptyList(),
+    planEntitlements: PlanEntitlements = SubscriptionPlanCatalog.entitlements(PlanTier.FREE),
+    monthlyRoomsCreated: Int = 0,
+    onOpenUpgradeModal: (String?) -> Unit = {},
     onPickOriginLatLng: (latitude: Double, longitude: Double, placeName: String, addressLabel: String) -> Unit = { _, _, _, _ -> },
     onUseGpsAsOrigin: () -> Boolean = { false },
     onSelectPreset: (ConvoyViewModel.DestinationPreset) -> Unit,
@@ -609,7 +615,13 @@ fun TourLeaderScreen(
                                             Text("2. Tujuan Multi-Point (${routeConfig.destinationStops.size})", style = MaterialTheme.typography.titleLarge)
                                         }
                                         Surface(
-                                            onClick = { isAddPointSearchMode = !isAddPointSearchMode },
+                                            onClick = {
+                                                if (planEntitlements.maxDestinationStops <= 1) {
+                                                    onOpenUpgradeModal("Paket ${planEntitlements.name} mendukung 1 titik tujuan. Upgrade ke Member Bulanan/Tahunan untuk rute multi-tujuan hingga 12 titik.")
+                                                } else {
+                                                    isAddPointSearchMode = !isAddPointSearchMode
+                                                }
+                                            },
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (isAddPointSearchMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primaryContainer,
                                             contentColor = if (isAddPointSearchMode) Color.White else MaterialTheme.colorScheme.primary
@@ -633,6 +645,26 @@ fun TourLeaderScreen(
                                         }
                                     }
 
+                                    if (planEntitlements.maxDestinationStops <= 1) {
+                                        Surface(
+                                            onClick = {
+                                                onOpenUpgradeModal("Paket Layanan Gratis mendukung 1 titik tujuan. Upgrade untuk multi-tujuan hingga 12 titik.")
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color(0xFFFFFBEB),
+                                            border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Paket ${planEntitlements.name}: maks. 1 titik tujuan. Ketuk untuk Upgrade multi-tujuan (12 titik).",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color(0xFF92400E),
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+
                                     if (isAddPointSearchMode) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
@@ -641,7 +673,7 @@ fun TourLeaderScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text(
-                                                text = "Mode Tambah Point aktif: pencarian, preset, atau ketuk peta akan menambah titik destinasi baru (${routeConfig.destinationStops.size}/12).",
+                                                text = "Mode Tambah Point aktif: pencarian, preset, atau ketuk peta akan menambah titik destinasi baru (${routeConfig.destinationStops.size}/${planEntitlements.maxDestinationStops}).",
                                                 fontSize = 11.sp,
                                                 color = Color(0xFF92400E),
                                                 modifier = Modifier.padding(10.dp)
@@ -818,8 +850,13 @@ fun TourLeaderScreen(
                                         }
 
                                         Button(
-                                            onClick = { mapPickerMode = "add_point" },
-                                            enabled = routeConfig.destinationStops.size < 12,
+                                            onClick = {
+                                                if (routeConfig.destinationStops.size >= planEntitlements.maxDestinationStops) {
+                                                    onOpenUpgradeModal("Paket ${planEntitlements.name} maksimal ${planEntitlements.maxDestinationStops} titik tujuan.")
+                                                } else {
+                                                    mapPickerMode = "add_point"
+                                                }
+                                            },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(46.dp),
@@ -861,7 +898,7 @@ fun TourLeaderScreen(
                                             }
                                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                                             Text(
-                                                text = "Urutan Titik Tujuan (${routeConfig.destinationStops.size}/12)",
+                                                text = "Urutan Titik Tujuan (${routeConfig.destinationStops.size}/${planEntitlements.maxDestinationStops})",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.primary
@@ -1037,8 +1074,13 @@ fun TourLeaderScreen(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Button(
-                                            onClick = { mapPickerMode = "add_point" },
-                                            enabled = routeConfig.destinationStops.size < 12,
+                                            onClick = {
+                                                if (routeConfig.destinationStops.size >= planEntitlements.maxDestinationStops) {
+                                                    onOpenUpgradeModal("Paket ${planEntitlements.name} maksimal ${planEntitlements.maxDestinationStops} titik tujuan.")
+                                                } else {
+                                                    mapPickerMode = "add_point"
+                                                }
+                                            },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             shape = RoundedCornerShape(10.dp),
                                             colors = ButtonDefaults.buttonColors(
@@ -1501,6 +1543,60 @@ fun TourLeaderScreen(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
+                            if (currentStep == 3) {
+                                val monthlyLimit = planEntitlements.maxRoomsPerMonth
+                                val isMonthlyQuotaReached = monthlyLimit != null && monthlyRoomsCreated >= monthlyLimit
+                                val durationSummary = planEntitlements.roomDurationLimitHours?.let {
+                                    "Aktif maks. $it jam (pengingat upgrade tiap 15 mnt mulai jam ke-11)"
+                                } ?: "Durasi room tanpa batas waktu"
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isMonthlyQuotaReached) Color(0xFFFEF2F2) else Color(0xFFFFFBEB),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isMonthlyQuotaReached) Color(0xFFFCA5A5) else Color(0xFFFDE68A)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Ketentuan ${planEntitlements.name}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isMonthlyQuotaReached) Color(0xFF991B1B) else Color(0xFF92400E)
+                                            )
+                                            TextButton(
+                                                onClick = { onOpenUpgradeModal(null) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Lihat Paket", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Text(
+                                            text = "Kapasitas maks. ${planEntitlements.maxMembersPerRoom} peserta (${if (planEntitlements.tier == PlanTier.FREE) "1 Ketua + 4 Anggota" else "total"}) · $durationSummary.",
+                                            fontSize = 11.sp,
+                                            color = if (isMonthlyQuotaReached) Color(0xFF991B1B) else Color(0xFF78350F)
+                                        )
+                                        Text(
+                                            text = monthlyLimit?.let {
+                                                "Kuota pembuatan room bulan ini: $monthlyRoomsCreated / $it room"
+                                            } ?: "Kuota pembuatan room bulan ini: $monthlyRoomsCreated / Tanpa batas",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isMonthlyQuotaReached) Color(0xFFB91C1C) else Color(0xFF92400E)
+                                        )
+                                    }
+                                }
+                            }
+
                             if (!roomSetupError.isNullOrBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -1763,7 +1859,7 @@ fun TourLeaderScreen(
 
                 item {
                     Text(
-                        text = "Daftar Sementara Anggota (${activeRoom.members.size})",
+                        text = "Daftar Sementara Anggota (${activeRoom.members.size}/${activeRoom.maxMembersAllowed} · ${activeRoom.ownerPlanTier.displayName})",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }

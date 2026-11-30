@@ -29,3 +29,14 @@
 16. **Family Account Reading Another Member Location**: Family user holding grant for `targetUid: 'member-1'` attempting to `get` `/rooms/KNV-8492/members/member-2`.
 17. **Family Account Editing Target Member Activity Progress**: Family user attempting to `update` `/rooms/KNV-8492/activityProgress/member-1`.
 18. **Hijacking Already Claimed Family Link**: External user updating `/family_links/FAM-ABC123` when `claimedByUid` is already set to another family UID.
+19. **Self-Upgrade Subscription Privilege Escalation**: Non-admin user creating or updating `/subscriptions/{attackerUid}` with `planTier: 'ANNUAL'` or `'MONTHLY'`.
+20. **Free User Bypassing 5-Member Cap or 12-Hour Expiry on Room Create**: Free-tier creator creating `/rooms/KNV-FREE` with `maxMembersAllowed: 50`, `ownerPlanTier: 'ANNUAL'`, or `expiresAtMs: 0`.
+21. **Exceeding Free Room 5-Participant Capacity (1 Ketua + 4 Anggota)**: 6th participant attempting to join `/rooms/KNV-FREE/members/{uid}` or inflating `memberCount` above `maxMembersAllowed`.
+22. **Joining an Expired Free Room (>12 Hours)**: Participant attempting to join `/rooms/KNV-FREE/members/{uid}` when `request.time.toMillis() >= expiresAtMs`.
+23. **Free User Exceeding Monthly Room Quota (3/month) or Tampering Usage Counter**: Free-tier user updating `/room_creation_usage/{uid}_2026-11` to reset `roomsCreatedCount: 0` or increment past `3`.
+
+## 3. Subscription & Quota Invariants
+9. **Admin-Only Subscription Authority**: `/subscriptions/{userId}` can only be created, modified, or deleted by verified Admin (`isAdmin()`). Owners can read only their own subscription doc.
+10. **Free Tier Structural Enforcement**: Unsubscribed or `FREE` registered Tour Leaders can only create rooms with `ownerPlanTier == 'FREE'`, `maxMembersAllowed == 5` (1 Ketua + 4 Anggota), and `expiresAtMs` bounded to ~12 hours after `request.time`.
+11. **Monotonic Monthly Room Usage Counter**: `/room_creation_usage/{uid}_{YYYY-MM}` increments monotonically (`+1` per creation) and caps `FREE` users at `3` creations per month (`MONTHLY` at `15`, `ANNUAL` unlimited).
+

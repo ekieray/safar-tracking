@@ -17,11 +17,13 @@ import {
   ChevronUp,
   Cloud,
   Copy,
+  Crown,
   Flag,
   Footprints,
   Gauge,
   Loader2,
   LocateFixed,
+  Lock,
   Map as MapIcon,
   MapPin,
   Plus,
@@ -38,6 +40,7 @@ import {
   ConvoyRouteConfig,
   DestinationPreset,
   DestinationStop,
+  PlanEntitlements,
   RoomActivityItem,
   RoomActivityMemberProgress,
   RouteInstruction,
@@ -128,6 +131,9 @@ interface TourLeaderViewProps {
   createRoomError?: string | null;
   userGpsLocation?: LatLngPoint | null;
   darkMode?: boolean;
+  planEntitlements?: PlanEntitlements;
+  monthlyRoomsCreated?: number;
+  onOpenUpgradeModal?: (reason?: string) => void;
   onGoogleSignIn?: () => void;
   onPickOriginLatLng: (
     lat: number,
@@ -453,6 +459,9 @@ export function TourLeaderView({
   createRoomError,
   userGpsLocation,
   darkMode,
+  planEntitlements,
+  monthlyRoomsCreated = 0,
+  onOpenUpgradeModal,
   onGoogleSignIn,
   onPickOriginLatLng,
   onUseGpsAsOrigin,
@@ -1026,6 +1035,12 @@ export function TourLeaderView({
     </div>
   );
 
+  const maxStopsAllowed = planEntitlements?.maxDestinationStops ?? 10;
+  const isMonthlyQuotaExhausted =
+    planEntitlements?.maxRoomsPerMonth !== null &&
+    planEntitlements?.maxRoomsPerMonth !== undefined &&
+    monthlyRoomsCreated >= planEntitlements.maxRoomsPerMonth;
+
   const kmValue = Math.max(
     0.5,
     Math.min(5.0, routeConfig.maxStragglerDistanceMeters / 1000)
@@ -1071,6 +1086,34 @@ export function TourLeaderView({
       <div className="flex-1 px-4 py-4 space-y-4">
         {showSetupStepper ? (
           <>
+            {planEntitlements && (
+              <div className="rounded-[16px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#047857] dark:text-[#6EE7B7] truncate flex items-center gap-1">
+                    <Crown className="w-3.5 h-3.5 text-[#B45309] dark:text-[#FCD34D] shrink-0" />
+                    <span>
+                      {planEntitlements.name} · Maks. {planEntitlements.maxMembersPerRoom} peserta
+                      {planEntitlements.tier === 'FREE' ? ' (1 Ketua + 4 Anggota)' : ''}
+                    </span>
+                  </p>
+                  <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate tabular-nums">
+                    {planEntitlements.maxRoomsPerMonth === null
+                      ? 'Kuota room bulan ini: Unlimited · Tanpa batas jam'
+                      : `Kuota bulan ini: ${monthlyRoomsCreated}/${planEntitlements.maxRoomsPerMonth} room${planEntitlements.roomDurationLimitHours ? ` · Aktif ${planEntitlements.roomDurationLimitHours} jam` : ' · Tanpa batas jam'}`}
+                  </p>
+                </div>
+                {onOpenUpgradeModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenUpgradeModal()}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FFFBEB] dark:bg-[#451A03] border border-[#FDE68A] dark:border-[#92400E] text-[#B45309] dark:text-[#FCD34D] text-[10px] font-bold cursor-pointer shrink-0"
+                  >
+                    {planEntitlements.tier === 'FREE' ? 'Upgrade' : 'Paket'}
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Stepper Header (4 Steps) */}
             <div className="rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-1.5 grid grid-cols-4 gap-1">
               {STEP_LABELS.map((step, idx) => {
@@ -1320,7 +1363,7 @@ export function TourLeaderView({
                         Urutan Rute Multi-Point
                       </p>
                       <span className="text-[10px] font-mono text-[#4D6659] dark:text-[#9CC2AE]">
-                        Maks. 10 titik
+                        Maks. {maxStopsAllowed} titik
                       </span>
                     </div>
 
@@ -1416,19 +1459,34 @@ export function TourLeaderView({
 
                     {/* Add Point Menu Trigger */}
                     {!showAddPointMenu ? (
-                      <button
-                        type="button"
-                        disabled={effectiveStops.length >= 10}
-                        onClick={handleOpenAddPointMenu}
-                        className="w-full min-h-[44px] px-3.5 rounded-[12px] bg-[#047857] hover:bg-[#065F46] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        <Plus className="w-4 h-4 shrink-0" />
-                        <span>
-                          {effectiveStops.length >= 10
-                            ? 'Batas Maksimal 10 Point Tercapai'
-                            : 'Add Point'}
-                        </span>
-                      </button>
+                      effectiveStops.length >= maxStopsAllowed && maxStopsAllowed === 1 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenUpgradeModal?.(
+                              'Rute Multi-Point (hingga 12 titik tujuan/singgah) tersedia untuk Member Bulanan & Tahunan.'
+                            )
+                          }
+                          className="w-full min-h-[44px] px-3.5 rounded-[12px] bg-[#FFFBEB] dark:bg-[#451A03]/60 border border-[#F59E0B] text-[#92400E] dark:text-[#FCD34D] text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Lock className="w-4 h-4 shrink-0" />
+                          <span>Multi-Point (Khusus Member) · Upgrade</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={effectiveStops.length >= maxStopsAllowed}
+                          onClick={handleOpenAddPointMenu}
+                          className="w-full min-h-[44px] px-3.5 rounded-[12px] bg-[#047857] hover:bg-[#065F46] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Plus className="w-4 h-4 shrink-0" />
+                          <span>
+                            {effectiveStops.length >= maxStopsAllowed
+                              ? `Batas Maksimal ${maxStopsAllowed} Point Tercapai`
+                              : 'Add Point'}
+                          </span>
+                        </button>
+                      )
                     ) : (
                       renderAddPointMenuBox()
                     )}
@@ -1932,6 +1990,19 @@ export function TourLeaderView({
                     >
                       <span>Berikutnya</span>
                       <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : isMonthlyQuotaExhausted && onOpenUpgradeModal ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenUpgradeModal(
+                          `Kuota pembuatan room bulan ini (${monthlyRoomsCreated}/${planEntitlements?.maxRoomsPerMonth} room) sudah habis. Upgrade paket untuk membuat room tambahan.`
+                        )
+                      }
+                      className="flex-1 min-h-[46px] rounded-[14px] bg-[#B45309] hover:bg-[#92400E] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Crown className="w-4 h-4" />
+                      <span>Kuota Bulan Habis · Upgrade</span>
                     </button>
                   ) : (
                     <button
