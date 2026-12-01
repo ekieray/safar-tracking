@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +15,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,11 +30,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -90,6 +102,17 @@ fun ConvoyNavGraph(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
     var hasPromptedPostNotif by remember { mutableStateOf(false) }
+    var showStartupSplash by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        delay(1250L)
+        var waitedMs = 1250L
+        while (uiState.isAuthLoading && waitedMs < 2500L) {
+            delay(150L)
+            waitedMs += 150L
+        }
+        showStartupSplash = false
+    }
 
     LaunchedEffect(uiState.isLoggedIn) {
         if (uiState.isLoggedIn) {
@@ -691,6 +714,12 @@ fun ConvoyNavGraph(
                         inclusive = false
                     )
                 },
+                isBackgroundServiceActive = uiState.isBackgroundServiceActive,
+                isBatteryOptimizationIgnored = uiState.isBatteryOptimizationIgnored,
+                onRequestIgnoreBatteryOpt = {
+                    viewModel.requestUnrestrictedBackgroundBattery(appContext)
+                },
+                onToggleCoMutawwif = viewModel::toggleMemberCoMutawwif,
                 onRouteComputed = viewModel::updateComputedTomTomRoute
             )
         }
@@ -833,5 +862,42 @@ fun ConvoyNavGraph(
             onPrimaryAction = viewModel::handleAlertPrimaryAction,
             onDismiss = viewModel::dismissPopupNotification
         )
+
+        AnimatedVisibility(
+            visible = showStartupSplash,
+            enter = fadeIn(animationSpec = tween(120)),
+            exit = fadeOut(animationSpec = tween(380))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFDCE8E0))
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.splash_loading_screen),
+                    contentDescription = "Safar Tracking — Memuat Aplikasi",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.BottomCenter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.09f
+                            scaleY = 1.09f
+                            transformOrigin = TransformOrigin(0.5f, 1.0f)
+                        }
+                )
+                LinearProgressIndicator(
+                    color = Color(0xFF047857),
+                    trackColor = Color(0xFF064E3B).copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 44.dp, vertical = 28.dp)
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+            }
+        }
     }
 }

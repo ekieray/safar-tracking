@@ -202,6 +202,7 @@ export interface ConvoyMember {
   lastUpdatedMs?: number;
   isCoLeader?: boolean;
   isActingLeader?: boolean;
+  isCoMutawwif?: boolean;
   distanceToLeaderMeters?: number;
   routeDistanceMeters: number;
   offRouteMeters: number;
@@ -218,6 +219,7 @@ export interface TourRoom {
   leaderUid?: string;
   coLeaderUid?: string;
   actingLeaderUid?: string;
+  coMutawwifUids?: string[];
   leaderTroubleActive?: boolean;
   leaderTroubleReason?: string;
   priorityBroadcast?: PriorityBroadcast;

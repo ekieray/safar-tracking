@@ -62,6 +62,7 @@ import {
   subscribeToAuthState,
   testFirestoreConnection,
 } from './firebase';
+import { useBackgroundKeepAlive } from './hooks/useBackgroundKeepAlive';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
 import {
   getStoredRadioServerUrl,
@@ -120,6 +121,7 @@ import {
   subscribeToSyncedRoom,
   subscribeToTourLeaderEligibility,
   syncCoLeaderAssignment,
+  toggleRoomCoMutawwif,
   triggerCoLeaderFailover,
   triggerSyncedSos,
   updateSyncedMemberCondition,
@@ -469,6 +471,53 @@ function interpolateAlongPolyline(
   };
 }
 
+const ACTIVE_SYNCED_ROOM_STORAGE_KEY = 'safar_active_synced_room_v1';
+
+interface PersistedSyncedRoomRef {
+  roomId: string;
+  uid: string;
+  role: UserRole;
+  savedAtMs: number;
+}
+
+function savePersistedSyncedRoom(ref: PersistedSyncedRoomRef | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!ref) {
+      window.localStorage.removeItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY, JSON.stringify(ref));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadPersistedSyncedRoom(): PersistedSyncedRoomRef | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSyncedRoomRef>;
+    if (
+      typeof parsed.roomId !== 'string' ||
+      !parsed.roomId.trim() ||
+      typeof parsed.uid !== 'string' ||
+      !parsed.uid.trim()
+    ) {
+      return null;
+    }
+    return {
+      roomId: parsed.roomId.trim().toUpperCase(),
+      uid: parsed.uid.trim(),
+      role: parsed.role === 'TOUR_LEADER' ? 'TOUR_LEADER' : 'MEMBER',
+      savedAtMs: Number(parsed.savedAtMs || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function evaluateRoomSafety(
   rawMembers: ConvoyMember[],
   routeConfig: ConvoyRouteConfig,
@@ -476,6 +525,7 @@ function evaluateRoomSafety(
     originalLeaderUid?: string;
     actingLeaderUid?: string;
     leaderTroubleActive?: boolean;
+    coMutawwifUids?: string[];
   }
 ): {
   members: ConvoyMember[];
@@ -567,6 +617,7 @@ function evaluateRoomSafety(
       isActingLeader: Boolean(
         troubleActive && effectiveActingUid && m.id === effectiveActingUid
       ),
+      isCoMutawwif: Boolean(failoverContext?.coMutawwifUids?.includes(m.id)),
       isSweeper: isManualSweeper || isAutoSweeper,
       isAutoSweeper,
     };
@@ -616,6 +667,7 @@ function evaluateRoomSafety(
 
 function isRoomEffectiveLeader(room: TourRoom | null | undefined, uid?: string | null): boolean {
   if (!room || !uid) return false;
+  if (room.coMutawwifUids?.includes(uid)) return true;
   if (room.leaderTroubleActive && room.actingLeaderUid) {
     return room.actingLeaderUid === uid;
   }
@@ -880,6 +932,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfoMessage, setAuthInfoMessage] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isAuthHydrated, setIsAuthHydrated] = useState(false);
+  const [showStartupSplash, setShowStartupSplash] = useState(true);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileSyncMessage, setProfileSyncMessage] = useState<string | null>(null);
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
@@ -1054,19 +1108,24 @@ export default function App() {
   activeRoomRef.current = activeRoom;
   const authUserRef = useRef<User | null>(authUser);
   authUserRef.current = authUser;
+  const vehicleProfileRef = useRef<VehicleProfile>(vehicleProfile);
+  vehicleProfileRef.current = vehicleProfile;
   const handleFinishAndSaveTripRef = useRef<
     (opts?: { autoEndedByLeader?: boolean; autoEndReason?: string }) => void
   >(() => {});
 
   const isEffectiveLeaderForRadio = activeRoom?.isSyncedRoom && authUser
-    ? isRoomCreatorUser(activeRoom, authUser.uid, selectedRole)
+    ? isRoomCreatorUser(activeRoom, authUser.uid, selectedRole) ||
+      Boolean(activeRoom.coMutawwifUids?.includes(authUser.uid))
     : activeRoom?.leaderTroubleActive
       ? Boolean(
           activeRoom.members.find((m) => m.isCurrentUser) &&
-            activeRoom.actingLeaderUid &&
-            activeRoom.members.find((m) => m.isCurrentUser)?.id === activeRoom.actingLeaderUid
+            (Boolean(activeRoom.members.find((m) => m.isCurrentUser)?.isCoMutawwif) ||
+              (activeRoom.actingLeaderUid &&
+                activeRoom.members.find((m) => m.isCurrentUser)?.id === activeRoom.actingLeaderUid))
         )
-      : selectedRole === 'TOUR_LEADER';
+      : selectedRole === 'TOUR_LEADER' ||
+        Boolean(activeRoom?.members.find((m) => m.isCurrentUser)?.isCoMutawwif);
 
   const liveRadio: LiveRadioHookState = useLiveRadio({
     roomId: currentRoute === 'live_map' ? activeRoom?.roomId || null : null,
@@ -1207,11 +1266,12 @@ export default function App() {
   useEffect(() => {
     testFirestoreConnection();
     const unsubAuth = subscribeToAuthState(async (user) => {
-      setAuthUser(user);
-      if (user) {
-        if (isDeviceCloudGuestEmail(user.email)) {
-          return;
-        }
+      try {
+        setAuthUser(user);
+        if (user) {
+          if (isDeviceCloudGuestEmail(user.email)) {
+            return;
+          }
         setAuthError(null);
         const rawProviderId = user.providerData?.[0]?.providerId || '';
         const detectedProvider: AuthProviderId = rawProviderId.includes('facebook')
@@ -1322,6 +1382,40 @@ export default function App() {
           };
           setManasikProgress(mergedManasik);
           saveManasikProgressLocal(user.uid, mergedManasik);
+
+          // Auto-restore previously active synced room after browser tab discard / app reload
+          const persistedRoom = loadPersistedSyncedRoom();
+          if (
+            persistedRoom &&
+            persistedRoom.uid === user.uid &&
+            !activeRoomRef.current &&
+            Date.now() - persistedRoom.savedAtMs <= 48 * 3_600_000
+          ) {
+            const restoreRes = await joinSyncedRoom({
+              roomId: persistedRoom.roomId,
+              uid: user.uid,
+              profile: merged,
+              initialLat: 21.418,
+              initialLng: 39.8275,
+              silentResume: true,
+            });
+            if (restoreRes.ok) {
+              setSelectedRole(restoreRes.role);
+              setSelectedMemberId(user.uid);
+              setLastCompletedTrip(null);
+              setActiveRoom({
+                roomId: persistedRoom.roomId,
+                roomTitle: `Grup ${persistedRoom.roomId}`,
+                inviteLink: `https://safartracking.id/join/${persistedRoom.roomId}`,
+                createdAtLabel: 'Terhubung Kembali',
+                isSyncedRoom: true,
+                members: [],
+              });
+              setCurrentRoute('live_map');
+            } else {
+              savePersistedSyncedRoom(null);
+            }
+          }
         } catch (err) {
           console.warn('Gagal memuat profil cloud:', err);
         }
@@ -1330,9 +1424,31 @@ export default function App() {
         setFamilyMonitorSnapshot(null);
         setMyFamilyLink(null);
       }
+      } finally {
+        setIsAuthHydrated(true);
+      }
     });
     return () => unsubAuth();
   }, []);
+
+  useEffect(() => {
+    if (isMobileGoogleBridge) {
+      setShowStartupSplash(false);
+      return;
+    }
+    const maxTimer = window.setTimeout(() => {
+      setShowStartupSplash(false);
+    }, 2500);
+    return () => window.clearTimeout(maxTimer);
+  }, [isMobileGoogleBridge]);
+
+  useEffect(() => {
+    if (!isAuthHydrated || !showStartupSplash) return;
+    const timer = window.setTimeout(() => {
+      setShowStartupSplash(false);
+    }, 950);
+    return () => window.clearTimeout(timer);
+  }, [isAuthHydrated, showStartupSplash]);
 
   // Recover Firebase Google redirect auth result (browser popup fallback & Android bridge)
   useEffect(() => {
@@ -1536,6 +1652,7 @@ export default function App() {
           originalLeaderUid: base.leaderUid,
           actingLeaderUid: base.actingLeaderUid,
           leaderTroubleActive: base.leaderTroubleActive,
+          coMutawwifUids: base.coMutawwifUids,
         });
         setOffRouteAlert(evaluated.offRouteAlert);
         setStragglerAlert(evaluated.stragglerAlert);
@@ -1797,6 +1914,7 @@ export default function App() {
             createdAtLabel: snapshot.room.createdAtLabel,
             isSyncedRoom: true,
             leaderUid: snapshot.room.leaderUid,
+            coMutawwifUids: snapshot.room.coMutawwifUids ?? [],
             coLeaderUid: snapshot.room.coLeaderUid,
             actingLeaderUid: snapshot.room.actingLeaderUid,
             leaderTroubleActive: snapshot.room.leaderTroubleActive,
@@ -1812,6 +1930,7 @@ export default function App() {
             originalLeaderUid: base.leaderUid,
             actingLeaderUid: base.actingLeaderUid,
             leaderTroubleActive: base.leaderTroubleActive,
+            coMutawwifUids: base.coMutawwifUids,
           });
           setOffRouteAlert(evaluated.offRouteAlert);
           setStragglerAlert(evaluated.stragglerAlert);
@@ -1829,6 +1948,7 @@ export default function App() {
           originalLeaderUid: curRoom?.leaderUid,
           actingLeaderUid: curRoom?.actingLeaderUid,
           leaderTroubleActive: curRoom?.leaderTroubleActive,
+          coMutawwifUids: curRoom?.coMutawwifUids,
         });
         setOffRouteAlert(evaluated.offRouteAlert);
         setStragglerAlert(evaluated.stragglerAlert);
@@ -1866,6 +1986,7 @@ export default function App() {
               originalLeaderUid: curRoom?.leaderUid,
               actingLeaderUid: curRoom?.actingLeaderUid,
               leaderTroubleActive: curRoom?.leaderTroubleActive,
+              coMutawwifUids: curRoom?.coMutawwifUids,
             });
             setOffRouteAlert(evaluated.offRouteAlert);
             setStragglerAlert(evaluated.stragglerAlert);
@@ -2055,6 +2176,7 @@ export default function App() {
           originalLeaderUid: prev.leaderUid,
           actingLeaderUid: prev.actingLeaderUid,
           leaderTroubleActive: prev.leaderTroubleActive,
+          coMutawwifUids: prev.coMutawwifUids,
         });
         setOffRouteAlert(evaluated.offRouteAlert);
         setStragglerAlert(evaluated.stragglerAlert);
@@ -2079,6 +2201,84 @@ export default function App() {
   ]);
 
   const isFamilyAccount = Boolean(familyGrant && familyGrant.active);
+
+  const handleForegroundResume = useCallback(() => {
+    const user = authUserRef.current;
+    const room = activeRoomRef.current;
+    const cfg = routeConfigRef.current;
+    if (user && !isDeviceCloudGuestEmail(user.email)) {
+      const selfMember = room?.members.find((m) => m.isCurrentUser);
+      publishUserPresence(user.uid, {
+        fullName:
+          vehicleProfileRef.current.fullName.trim() ||
+          user.displayName ||
+          'Jamaah Safar Tracking',
+        email:
+          (vehicleProfileRef.current.email ?? '').trim() ||
+          user.email ||
+          '',
+        isTraveling: Boolean(room),
+        activeRoomId: room?.roomId || '',
+        speedKmh: selfMember?.mapPosition.speedKmh ?? 0,
+      }).catch(() => {});
+    }
+    if (
+      room?.isSyncedRoom &&
+      user &&
+      typeof navigator !== 'undefined' &&
+      'geolocation' in navigator
+    ) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const evalPos = evaluatePositionAlongRoute(
+            { lat: pos.coords.latitude, lng: pos.coords.longitude },
+            cfg.waypoints,
+            cfg.totalRouteMeters
+          );
+          const acc = Math.round(
+            typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 25
+          );
+          const spd =
+            typeof pos.coords.speed === 'number' &&
+            !Number.isNaN(pos.coords.speed) &&
+            pos.coords.speed >= 0
+              ? Math.round(pos.coords.speed * 3.6)
+              : 0;
+          const hdg =
+            typeof pos.coords.heading === 'number' &&
+            !Number.isNaN(pos.coords.heading) &&
+            pos.coords.heading >= 0
+              ? Math.round(pos.coords.heading % 360)
+              : 0;
+          publishMemberTelemetry(room.roomId, user.uid, {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            speedKmh: spd,
+            heading: hdg,
+            accuracyMeters: acc,
+            routeProgress: evalPos.routeProgress,
+            xFraction: Math.max(0.08, Math.min(0.92, evalPos.routeProgress)),
+            yFraction: Math.max(0.08, Math.min(0.92, 1 - evalPos.routeProgress)),
+            lastLocationText: `GPS Live (±${acc}m)`,
+          }).catch(() => {});
+        },
+        () => {},
+        {
+          enableHighAccuracy: !batterySaverModeRef.current,
+          maximumAge: 0,
+          timeout: 8000,
+        }
+      );
+      flushOfflineSyncQueue()
+        .then(({ remaining }) => setOfflineQueueCount(remaining))
+        .catch(() => {});
+    }
+  }, []);
+
+  const keepAlive = useBackgroundKeepAlive({
+    enabled: Boolean(activeRoom && !isFamilyAccount),
+    onForegroundResume: handleForegroundResume,
+  });
   const isSessionAuthenticated = Boolean(authUser || localUserName);
   const hasAuthenticatedCloudEmailSession = Boolean(
     authUser && !isDeviceCloudGuestEmail(authUser.email)
@@ -2797,6 +2997,7 @@ export default function App() {
       setLocalUserEmail('');
       setAuthProvider('local');
       saveLocalSession(null);
+      savePersistedSyncedRoom(null);
       setAuthError(null);
       setAuthInfoMessage(null);
       setProfileSyncMessage(null);
@@ -3404,6 +3605,7 @@ export default function App() {
         createdAtLabel: 'Sinkronisasi Cloud Aktif',
         isSyncedRoom: true,
         leaderUid: cloudUser.uid,
+        coMutawwifUids: [],
         actingLeaderUid: cloudUser.uid,
         leaderTroubleActive: false,
         ownerPlanTier: effectivePlanTier,
@@ -3414,6 +3616,12 @@ export default function App() {
           : 0,
         members: [],
       };
+      savePersistedSyncedRoom({
+        roomId,
+        uid: cloudUser.uid,
+        role: 'TOUR_LEADER',
+        savedAtMs: Date.now(),
+      });
       setSelectedMemberId(cloudUser.uid);
       setActiveRoom(syncedRoom);
       navigateTo('live_map', 1);
@@ -3654,6 +3862,12 @@ export default function App() {
       setLastCompletedTrip(null);
       setRoomActivities([]);
       setRoomActivityProgress({});
+      savePersistedSyncedRoom({
+        roomId: code,
+        uid: cloudUser.uid,
+        role: res.role,
+        savedAtMs: Date.now(),
+      });
       setActiveRoom({
         roomId: code,
         roomTitle: `Grup ${code}`,
@@ -4459,6 +4673,87 @@ export default function App() {
     commitRoomMembers(updated);
   };
 
+  const handleToggleCoMutawwif = async (memberId: string) => {
+    const room = activeRoomRef.current ?? activeRoom;
+    if (!room) return;
+    if (!isRoomCreatorUser(room, authUser?.uid, selectedRole)) return;
+    const target = room.members.find((m) => m.id === memberId);
+    if (!target || target.id === room.leaderUid || target.role === 'TOUR_LEADER') {
+      return;
+    }
+
+    const existingUids = room.coMutawwifUids ?? [];
+    const currentlyCoMutawwif =
+      existingUids.includes(memberId) || Boolean(target.isCoMutawwif);
+    const grant = !currentlyCoMutawwif;
+
+    if (grant && existingUids.length >= 5) {
+      setAuthInfoMessage('Maksimal 5 Co-Mutawwif dalam satu rombongan.');
+      return;
+    }
+
+    if (room.isSyncedRoom && authUser) {
+      try {
+        const nextList = await toggleRoomCoMutawwif(room.roomId, memberId, grant);
+        setActiveRoom((prev) => {
+          if (!prev || prev.roomId !== room.roomId) return prev;
+          const evaluated = evaluateRoomSafety(prev.members, routeConfigRef.current, {
+            originalLeaderUid: prev.leaderUid,
+            actingLeaderUid: prev.actingLeaderUid,
+            leaderTroubleActive: prev.leaderTroubleActive,
+            coMutawwifUids: nextList,
+          });
+          return {
+            ...prev,
+            coMutawwifUids: nextList,
+            members: evaluated.members,
+          };
+        });
+        await sendRoomMessage(room.roomId, {
+          id: `comtw-${Date.now()}`,
+          senderUid: authUser.uid,
+          senderName: 'Mutawwif',
+          senderVehicle: '',
+          senderAvatarPreset: 'PILOT_CLASSIC',
+          type: 'SYSTEM',
+          textContent: grant
+            ? `${target.fullName} ditunjuk sebagai Co-Mutawwif rombongan (dapat mengatur rute, aktivitas, broadcast & Live Radio).`
+            : `Peran Co-Mutawwif untuk ${target.fullName} telah dicabut.`,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memperbarui peran Co-Mutawwif.';
+        setAuthInfoMessage(msg);
+      }
+      return;
+    }
+
+    const nextList = grant
+      ? Array.from(new Set([...existingUids, memberId])).slice(0, 5)
+      : existingUids.filter((id) => id !== memberId);
+    const nextRoom: TourRoom = {
+      ...room,
+      coMutawwifUids: nextList,
+    };
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `comtw-${Date.now()}`,
+        senderId: 'system',
+        senderName: 'Mutawwif',
+        senderVehicle: '',
+        type: 'SYSTEM',
+        textContent: grant
+          ? `${target.fullName} ditunjuk sebagai Co-Mutawwif rombongan.`
+          : `Peran Co-Mutawwif untuk ${target.fullName} telah dicabut.`,
+        timestampLabel: currentClock(),
+      },
+    ]);
+    commitRoomMembers(room.members, routeConfigRef.current, nextRoom);
+  };
+
   // --- Route & Checkpoint Handlers ---
   const syncMembersToRoute = (nextConfig: ConvoyRouteConfig) => {
     if (!activeRoom) return;
@@ -4729,6 +5024,7 @@ export default function App() {
           originalLeaderUid: room.leaderUid,
           actingLeaderUid: room.actingLeaderUid,
           leaderTroubleActive: room.leaderTroubleActive,
+          coMutawwifUids: room.coMutawwifUids,
         });
         setOffRouteAlert(evaluated.offRouteAlert);
         setStragglerAlert(evaluated.stragglerAlert);
@@ -5277,6 +5573,7 @@ export default function App() {
       );
     }
 
+    savePersistedSyncedRoom(null);
     recordedTrackRef.current = [];
     activeRoomRef.current = null;
     setTripHistory((prev) => {
@@ -5776,6 +6073,29 @@ export default function App() {
                 </div>
 
                 <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+                  <AnimatePresence>
+                    {showStartupSplash && (
+                      <motion.div
+                        key="startup-loading-splash"
+                        initial={{ opacity: 1 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.35, ease: 'easeOut' }}
+                        className="absolute inset-0 z-50 overflow-hidden bg-[#DCE8E0] dark:bg-[#06130E] flex flex-col justify-end"
+                      >
+                        <img
+                          src="/assets/aistudio/Gemini_Generated_Image_fd4uv3fd4uv3fd4u_3652a526.jpe"
+                          alt="Safar Tracking — Memuat Aplikasi"
+                          className="absolute inset-x-0 bottom-0 w-full h-[108.5%] object-cover object-bottom select-none pointer-events-none"
+                        />
+                        <div className="relative z-10 w-full px-8 pb-7">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#064E3B]/15 backdrop-blur-xs">
+                            <div className="h-full w-1/2 animate-pulse rounded-full bg-gradient-to-r from-[#047857] via-[#10B981] to-[#34D399]" />
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.div
                       key={currentRoute}
@@ -6037,10 +6357,12 @@ export default function App() {
                         : activeRoom?.leaderTroubleActive
                           ? Boolean(
                               selfMember &&
-                                activeRoom.actingLeaderUid &&
-                                selfMember.id === activeRoom.actingLeaderUid
+                                (Boolean(selfMember.isCoMutawwif) ||
+                                  (activeRoom.actingLeaderUid &&
+                                    selfMember.id === activeRoom.actingLeaderUid))
                             )
-                          : selectedRole === 'TOUR_LEADER';
+                          : selectedRole === 'TOUR_LEADER' ||
+                            Boolean(selfMember?.isCoMutawwif);
                       const isRoomCreatorNow = isRoomCreatorUser(
                         activeRoom,
                         authUser?.uid,
@@ -6122,6 +6444,7 @@ export default function App() {
                         onToggleVoicePlay={handleToggleVoicePlay}
                         onUpdateOwnCondition={handleUpdateOwnCondition}
                         onAssignSweeper={handleAssignSweeper}
+                        onToggleCoMutawwif={handleToggleCoMutawwif}
                         onSwitchPreviewRole={setSelectedRole}
                         onFinishAndSaveTrip={handleFinishAndSaveTrip}
                         onExitRoom={() => navigateTo('role_selection', -1)}
@@ -6183,6 +6506,9 @@ export default function App() {
                         onGenerateFamilyLink={handleGenerateFamilyLink}
                         onRegenerateFamilyLink={handleRegenerateFamilyLink}
                         onRevokeFamilyLink={handleRevokeFamilyLink}
+                        wakeLockSupported={keepAlive.wakeLockSupported}
+                        wakeLockActive={keepAlive.wakeLockActive}
+                        onRequestWakeLock={keepAlive.requestWakeLock}
                       />
                       );
                     })()}
@@ -6251,10 +6577,12 @@ export default function App() {
                         : activeRoom?.leaderTroubleActive
                           ? Boolean(
                               roomSelf &&
-                                activeRoom.actingLeaderUid &&
-                                roomSelf.id === activeRoom.actingLeaderUid
+                                (Boolean(roomSelf.isCoMutawwif) ||
+                                  (activeRoom.actingLeaderUid &&
+                                    roomSelf.id === activeRoom.actingLeaderUid))
                             )
-                          : selectedRole === 'TOUR_LEADER';
+                          : selectedRole === 'TOUR_LEADER' ||
+                            Boolean(roomSelf?.isCoMutawwif);
                       return (
                         <ManasikGuideView
                           progress={manasikProgress}

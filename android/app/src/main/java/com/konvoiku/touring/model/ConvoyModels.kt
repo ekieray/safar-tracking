@@ -476,6 +476,7 @@ data class ConvoyMember(
     val isAutoSweeper: Boolean = false,
     val isCoLeader: Boolean = false,
     val isActingLeader: Boolean = false,
+    val isCoMutawwif: Boolean = false,
     val distanceToLeaderMeters: Int? = null,
     val lastUpdatedEpochMs: Long = 0L,
     val avatarPreset: AvatarPreset = AvatarPreset.HELMET_TOURING,
@@ -933,6 +934,7 @@ data class TourRoom(
     val leaderUid: String = "",
     val coLeaderUid: String = "",
     val actingLeaderUid: String = "",
+    val coMutawwifUids: List<String> = emptyList(),
     val leaderTroubleActive: Boolean = false,
     val leaderTroubleReason: String = "",
     val ownerPlanTier: PlanTier = PlanTier.FREE,
@@ -1100,7 +1102,9 @@ data class ConvoyUiState(
     val activePopupNotification: InAppAlertNotification? = null,
     val isChatSheetOpen: Boolean = false,
     val pendingOpenChatFromAlert: Boolean = false,
-    val pendingOpenLiveMapFromAlert: Boolean = false
+    val pendingOpenLiveMapFromAlert: Boolean = false,
+    val isBackgroundServiceActive: Boolean = false,
+    val isBatteryOptimizationIgnored: Boolean = false
 ) {
     val isFamilyAccount: Boolean
         get() = familyGrant?.active == true

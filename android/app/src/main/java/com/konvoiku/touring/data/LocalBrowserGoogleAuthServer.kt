@@ -15,6 +15,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.UUID
 
 /**
  * Lightweight local loopback HTTP server (http://localhost:<port>/auth) so Android users can
@@ -30,12 +31,16 @@ class LocalBrowserGoogleAuthServer {
     @Volatile
     private var delivered = false
 
+    @Volatile
+    private var sessionNonce: String = ""
+
     fun start(
         onIdTokenReceived: (String) -> Unit,
         onErrorReceived: (String) -> Unit = {}
     ): Int {
         stop()
         delivered = false
+        sessionNonce = UUID.randomUUID().toString().replace("-", "")
 
         val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         serverSocket = socket
@@ -95,9 +100,17 @@ class LocalBrowserGoogleAuthServer {
             val out = client.getOutputStream()
             when {
                 path.startsWith("/callback") -> {
+                    val stateParam = uri.getQueryParameter("state")?.trim().orEmpty()
                     val idToken = uri.getQueryParameter("id_token")?.trim().orEmpty()
                     val errorMsg = uri.getQueryParameter("error")?.trim().orEmpty()
-                    if (idToken.isNotBlank()) {
+                    if (sessionNonce.isBlank() || stateParam != sessionNonce) {
+                        writeHttpResponse(
+                            out = out,
+                            status = "403 Forbidden",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"ok":false,"error":"invalid_state"}"""
+                        )
+                    } else if (idToken.isNotBlank()) {
                         writeHttpResponse(
                             out = out,
                             status = "200 OK",
@@ -157,7 +170,7 @@ class LocalBrowserGoogleAuthServer {
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bytes.size}\r\n")
             append("Cache-Control: no-store, max-age=0\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(headers.toByteArray(Charsets.US_ASCII))
@@ -328,7 +341,7 @@ class LocalBrowserGoogleAuthServer {
                   setStatus('ok', 'Berhasil masuk sebagai ' + (email || 'pengguna Google') + '! Menyinkronkan ke aplikasi Safar Tracking...');
 
                   try {
-                    await fetch('http://localhost:$port/callback?id_token=' + encodeURIComponent(idToken) + '&email=' + encodeURIComponent(email));
+                    await fetch('/callback?state=' + encodeURIComponent('$sessionNonce') + '&id_token=' + encodeURIComponent(idToken) + '&email=' + encodeURIComponent(email));
                   } catch (e) {}
 
                   setTimeout(() => {

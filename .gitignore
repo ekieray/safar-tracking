@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+keystore.properties
+android/keystore.properties
+*.jks
+*.p12
+*.pfx
+*.keystore
+!android/app/debug.keystore
+

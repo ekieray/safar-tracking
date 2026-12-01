@@ -167,6 +167,7 @@ interface LiveTrackingMapViewProps {
   onToggleVoicePlay: (msg: RoomMessage) => void;
   onUpdateOwnCondition: (status: MemberConditionStatus) => void;
   onAssignSweeper: (memberId: string) => void;
+  onToggleCoMutawwif?: (memberId: string) => void;
   onSwitchPreviewRole: (role: UserRole) => void;
   onFinishAndSaveTrip: () => void;
   onExitRoom: () => void;
@@ -218,6 +219,9 @@ interface LiveTrackingMapViewProps {
   onOpenUpgradeModal?: (reason?: string) => void;
   openChatSignal?: number;
   onChatSheetVisibilityChange?: (isOpen: boolean) => void;
+  wakeLockSupported?: boolean;
+  wakeLockActive?: boolean;
+  onRequestWakeLock?: () => Promise<boolean> | void;
 }
 
 function getMarkerTitle(member: ConvoyMember): string {
@@ -441,6 +445,7 @@ export function LiveTrackingMapView({
   onToggleVoicePlay,
   onUpdateOwnCondition,
   onAssignSweeper,
+  onToggleCoMutawwif,
   onSwitchPreviewRole,
   onFinishAndSaveTrip,
   onExitRoom,
@@ -485,6 +490,9 @@ export function LiveTrackingMapView({
   onOpenUpgradeModal,
   openChatSignal = 0,
   onChatSheetVisibilityChange,
+  wakeLockSupported = false,
+  wakeLockActive = false,
+  onRequestWakeLock,
 }: LiveTrackingMapViewProps) {
   const [isNavigationMode, setIsNavigationMode] = useState(true);
   const [isNavInfoHidden, setIsNavInfoHidden] = useState(true);
@@ -1070,7 +1078,12 @@ export function LiveTrackingMapView({
                           Plt
                         </span>
                       )}
-                      {!member.isActingLeader && member.isCoLeader && (
+                      {member.isCoMutawwif && (
+                        <span className="px-1 py-0.2 rounded bg-[#0F766E] text-white text-[8px] font-bold">
+                          Co-Mtw
+                        </span>
+                      )}
+                      {!member.isActingLeader && !member.isCoMutawwif && member.isCoLeader && (
                         <span className="px-1 py-0.2 rounded bg-[#065F46] text-white text-[8px] font-bold">
                           Wakil
                         </span>
@@ -1185,43 +1198,74 @@ export function LiveTrackingMapView({
                         {isMissing ? ' · Tidak Terdeteksi' : ''}
                       </p>
                       <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
-                        {member.isActingLeader
-                          ? 'Plt. Pembimbing (Failover)'
-                          : member.isCoLeader && member.isSweeper
-                            ? `Wakil & ${member.isAutoSweeper ? 'Pendamping (Auto)' : 'Pendamping'}`
-                            : member.isCoLeader
-                              ? `Wakil (${formatDistanceLabel(member.distanceToLeaderMeters ?? 0)} dari Mutawwif)`
-                              : member.isSweeper
-                                ? member.isAutoSweeper
-                                  ? 'Pendamping (Auto · Paling Belakang)'
-                                  : 'Pendamping'
-                                : member.role === 'TOUR_LEADER'
-                                  ? activeRoom?.leaderTroubleActive
-                                    ? 'Mutawwif (Kendala HP)'
-                                    : 'Mutawwif'
-                                  : 'Jamaah'}{' '}
+                        {member.isCoMutawwif
+                          ? member.isSweeper
+                            ? 'Co-Mutawwif & Pendamping'
+                            : 'Co-Mutawwif'
+                          : member.isActingLeader
+                            ? 'Plt. Pembimbing (Failover)'
+                            : member.isCoLeader && member.isSweeper
+                              ? `Wakil & ${member.isAutoSweeper ? 'Pendamping (Auto)' : 'Pendamping'}`
+                              : member.isCoLeader
+                                ? `Wakil (${formatDistanceLabel(member.distanceToLeaderMeters ?? 0)} dari Mutawwif)`
+                                : member.isSweeper
+                                  ? member.isAutoSweeper
+                                    ? 'Pendamping (Auto · Paling Belakang)'
+                                    : 'Pendamping'
+                                  : member.role === 'TOUR_LEADER'
+                                    ? activeRoom?.leaderTroubleActive
+                                      ? 'Mutawwif (Kendala HP)'
+                                      : 'Mutawwif'
+                                    : 'Jamaah'}{' '}
                         · {member.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki'} ·{' '}
                         {member.lastLocationText}
                       </p>
-                      {isEffectiveLeader && member.role !== 'TOUR_LEADER' && !member.isActingLeader && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAssignSweeper(member.id);
-                          }}
-                          className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
-                        >
-                          <Shield className="w-3 h-3" />
-                          <span>
-                            {member.isSweeper && !member.isAutoSweeper
-                              ? 'Pendamping Aktif'
-                              : member.isAutoSweeper
-                                ? 'Tetapkan Pendamping'
-                                : 'Jadikan Pendamping'}
-                          </span>
-                        </button>
-                      )}
+                      {(isEffectiveLeader || isRoomCreator) &&
+                        member.role !== 'TOUR_LEADER' &&
+                        member.id !== activeRoom?.leaderUid && (
+                          <div className="mt-1 flex flex-wrap items-center gap-3">
+                            {isEffectiveLeader && !member.isActingLeader && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAssignSweeper(member.id);
+                                }}
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
+                              >
+                                <Shield className="w-3 h-3" />
+                                <span>
+                                  {member.isSweeper && !member.isAutoSweeper
+                                    ? 'Pendamping Aktif'
+                                    : member.isAutoSweeper
+                                      ? 'Tetapkan Pendamping'
+                                      : 'Jadikan Pendamping'}
+                                </span>
+                              </button>
+                            )}
+                            {isRoomCreator && onToggleCoMutawwif && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleCoMutawwif(member.id);
+                                }}
+                                className={`inline-flex items-center gap-1 text-[10px] font-semibold hover:underline cursor-pointer ${
+                                  member.isCoMutawwif
+                                    ? 'text-[#0F766E] dark:text-[#5EEAD4]'
+                                    : 'text-[#B45309] dark:text-[#FBBF24]'
+                                }`}
+                              >
+                                <Crown className="w-3 h-3" />
+                                <span>
+                                  {member.isCoMutawwif
+                                    ? 'Co-Mutawwif Aktif (Cabut)'
+                                    : 'Jadikan Co-Mutawwif'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                     </div>
 
                     <div className="text-right shrink-0">
@@ -1623,6 +1667,36 @@ export function LiveTrackingMapView({
               <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-2.5 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0" />
+                    <p className="text-[11px] font-semibold truncate">
+                      Latar Belakang & Layar Aktif
+                    </p>
+                  </div>
+                  <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE]">
+                    {wakeLockActive
+                      ? 'Wake Lock aktif · GPS & room terjaga'
+                      : wakeLockSupported
+                        ? 'Room otomatis dipulihkan saat kembali'
+                        : 'Sinkronisasi otomatis pulih saat kembali'}
+                  </p>
+                </div>
+                {wakeLockSupported && !wakeLockActive && onRequestWakeLock && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      touchSideDrawer();
+                      void onRequestWakeLock();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#047857] text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                  >
+                    Jaga Layar
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-2.5 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
                     {isOnline ? (
                       <Wifi className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0" />
                     ) : (
@@ -1943,21 +2017,25 @@ export function LiveTrackingMapView({
                 {members.map((member) => {
                   const selected = member.id === focusedMember?.id;
                   const isMissing = missingMemberIds.has(member.id);
-                  const roleLabel = member.isActingLeader
-                    ? 'Plt. Pembimbing'
-                    : member.isCoLeader && member.isSweeper
-                      ? member.isAutoSweeper
-                        ? 'Wakil & Pendamping (Auto)'
-                        : 'Wakil & Pendamping'
-                      : member.isCoLeader
-                        ? 'Wakil'
-                        : member.isSweeper
-                          ? member.isAutoSweeper
-                            ? 'Pendamping (Auto · Belakang)'
-                            : 'Pendamping'
-                          : member.role === 'TOUR_LEADER'
-                            ? 'Mutawwif'
-                            : 'Jamaah';
+                  const roleLabel = member.isCoMutawwif
+                    ? member.isSweeper
+                      ? 'Co-Mutawwif & Pendamping'
+                      : 'Co-Mutawwif'
+                    : member.isActingLeader
+                      ? 'Plt. Pembimbing'
+                      : member.isCoLeader && member.isSweeper
+                        ? member.isAutoSweeper
+                          ? 'Wakil & Pendamping (Auto)'
+                          : 'Wakil & Pendamping'
+                        : member.isCoLeader
+                          ? 'Wakil'
+                          : member.isSweeper
+                            ? member.isAutoSweeper
+                              ? 'Pendamping (Auto · Belakang)'
+                              : 'Pendamping'
+                            : member.role === 'TOUR_LEADER'
+                              ? 'Mutawwif'
+                              : 'Jamaah';
                   return (
                     <div
                       key={member.id}
@@ -1999,24 +2077,47 @@ export function LiveTrackingMapView({
                             : ''}
                           {` · ${conditionLabel(member.conditionStatus)}`}
                         </p>
-                        {isEffectiveLeader &&
+                        {(isEffectiveLeader || isRoomCreator) &&
                           member.role !== 'TOUR_LEADER' &&
-                          !member.isActingLeader && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                touchSideDrawer();
-                                onAssignSweeper(member.id);
-                              }}
-                              className="text-[9px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
-                            >
-                              {member.isSweeper && !member.isAutoSweeper
-                                ? 'Pendamping Aktif'
-                                : member.isAutoSweeper
-                                  ? 'Tetapkan Pendamping'
-                                  : 'Jadikan Pendamping'}
-                            </button>
+                          member.id !== activeRoom?.leaderUid && (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+                              {isEffectiveLeader && !member.isActingLeader && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    touchSideDrawer();
+                                    onAssignSweeper(member.id);
+                                  }}
+                                  className="text-[9px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
+                                >
+                                  {member.isSweeper && !member.isAutoSweeper
+                                    ? 'Pendamping Aktif'
+                                    : member.isAutoSweeper
+                                      ? 'Tetapkan Pendamping'
+                                      : 'Jadikan Pendamping'}
+                                </button>
+                              )}
+                              {isRoomCreator && onToggleCoMutawwif && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    touchSideDrawer();
+                                    onToggleCoMutawwif(member.id);
+                                  }}
+                                  className={`text-[9px] font-semibold hover:underline cursor-pointer ${
+                                    member.isCoMutawwif
+                                      ? 'text-[#0F766E] dark:text-[#5EEAD4]'
+                                      : 'text-[#B45309] dark:text-[#FBBF24]'
+                                  }`}
+                                >
+                                  {member.isCoMutawwif
+                                    ? 'Co-Mutawwif (Cabut)'
+                                    : '+ Co-Mutawwif'}
+                                </button>
+                              )}
+                            </div>
                           )}
                       </div>
                       <span className="text-[10px] font-mono tabular-nums text-[#4D6659] dark:text-[#9CC2AE] shrink-0">

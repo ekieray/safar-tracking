@@ -39,5 +39,12 @@ class MainActivity : ComponentActivity() {
             convoyViewModel.handleIncomingIntent(intent)
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (::convoyViewModel.isInitialized) {
+            convoyViewModel.onAppForegrounded()
+        }
+    }
 }
 

@@ -35,7 +35,10 @@ import com.konvoiku.touring.data.FirestoreConvoyRepository
 import com.konvoiku.touring.data.LiveRadioClient
 import com.konvoiku.touring.data.LocalBrowserGoogleAuthServer
 import com.konvoiku.touring.data.ManasikGuideData
+import com.konvoiku.touring.location.BackgroundKeepAliveBridge
+import com.konvoiku.touring.location.BatteryOptimizationHelper
 import com.konvoiku.touring.location.GpsLocationTracker
+import com.konvoiku.touring.location.SafarBackgroundService
 import com.konvoiku.touring.model.AlertNotificationType
 import com.konvoiku.touring.model.AssistantChatMessage
 import com.konvoiku.touring.model.AssistantRoleId
@@ -174,6 +177,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         private const val KEY_GEMINI_CHAT_HISTORY = "safar_gemini_chat_history_v1"
         private const val KEY_AI_QUOTA_PREFIX = "safar_ai_quota_v1"
         private const val KEY_UPGRADE_SLOT_PREFIX = "safar_upgrade_slot_v1"
+        private const val KEY_ACTIVE_SYNCED_ROOM_ID = "safar_active_synced_room_id_v1"
+        private const val KEY_ACTIVE_SYNCED_ROOM_UID = "safar_active_synced_room_uid_v1"
         private const val CHAT_CHANNEL_ID = "safar_chat_heads_up_v1"
         private const val BROADCAST_CHANNEL_ID = "safar_priority_broadcast_v2"
         private const val ADMIN_ANNOUNCEMENT_CHANNEL_ID = "safar_admin_announcement_v1"
@@ -343,6 +348,49 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
         }
+
+        val appCtx = application.applicationContext
+        _uiState.update {
+            it.copy(
+                isBackgroundServiceActive = BackgroundKeepAliveBridge.isRunning,
+                isBatteryOptimizationIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(appCtx)
+            )
+        }
+        BackgroundKeepAliveBridge.onServiceStateChanged = { running ->
+            _uiState.update { it.copy(isBackgroundServiceActive = running) }
+        }
+        BackgroundKeepAliveBridge.onServiceKeepAliveTick = {
+            pushPresenceSnapshotNow()
+        }
+        viewModelScope.launch {
+            _uiState
+                .map { state ->
+                    Triple(
+                        state.activeRoom?.roomId.orEmpty(),
+                        state.activeRoom?.roomTitle.orEmpty(),
+                        state.isFamilyAccount
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (roomId, roomTitle, isFamily) ->
+                    val state = _uiState.value
+                    if (roomId.isNotBlank() && !isFamily) {
+                        BackgroundKeepAliveBridge.uid = currentUserUid()
+                        BackgroundKeepAliveBridge.fullName = state.vehicleProfile.fullName
+                            .ifBlank { state.authUserName }
+                            .ifBlank { "Jamaah Safar Tracking" }
+                        BackgroundKeepAliveBridge.email = state.vehicleProfile.email
+                            .ifBlank { state.authUserEmail }
+                        BackgroundKeepAliveBridge.isSyncedRoom = state.activeRoom?.isSyncedRoom == true
+                        BackgroundKeepAliveBridge.roomId = roomId
+                        BackgroundKeepAliveBridge.roomTitle = roomTitle
+                        BackgroundKeepAliveBridge.isTrackingActive = true
+                        SafarBackgroundService.start(appCtx, roomId, roomTitle)
+                    } else {
+                        SafarBackgroundService.stop(appCtx)
+                    }
+                }
+        }
     }
 
     fun toggleLiveRadio() {
@@ -417,6 +465,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        BackgroundKeepAliveBridge.onServiceKeepAliveTick = null
+        BackgroundKeepAliveBridge.onServiceStateChanged = null
         liveRadioClient.release()
         unregisterNetworkObserver()
         localBrowserAuthServer.stop()
@@ -440,8 +490,107 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     fun onLocationPermissionResult(granted: Boolean) {
         if (granted) {
             startGpsTracking()
+            val state = _uiState.value
+            val room = state.activeRoom
+            if (room != null && !state.isFamilyAccount) {
+                SafarBackgroundService.start(
+                    getApplication<Application>().applicationContext,
+                    room.roomId,
+                    room.roomTitle
+                )
+            }
         } else {
             _uiState.update { it.copy(gpsStatus = GpsTrackingStatus.DENIED) }
+        }
+    }
+
+    fun onAppForegrounded() {
+        val ctx = getApplication<Application>().applicationContext
+        val ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
+        _uiState.update {
+            it.copy(
+                isBatteryOptimizationIgnored = ignoringBatteryOpt,
+                isBackgroundServiceActive = BackgroundKeepAliveBridge.isRunning
+            )
+        }
+        if (gpsTracker.hasLocationPermission()) {
+            startGpsTracking()
+            val state = _uiState.value
+            val room = state.activeRoom
+            if (room != null && !state.isFamilyAccount) {
+                SafarBackgroundService.start(ctx, room.roomId, room.roomTitle)
+            }
+        }
+        pushPresenceSnapshotNow()
+        if (_uiState.value.offlineQueueCount > 0 && _uiState.value.isNetworkOnline) {
+            flushOfflineQueueNow()
+        }
+        val uid = syncRepo.currentUid()
+        if (_uiState.value.activeRoom == null && !_uiState.value.isFamilyAccount && uid != null) {
+            viewModelScope.launch {
+                tryRestorePersistedSyncedRoom(uid)
+            }
+        }
+    }
+
+    fun requestUnrestrictedBackgroundBattery(context: Context) {
+        BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+    }
+
+    private fun savePersistedActiveRoom(roomId: String, uid: String) {
+        if (roomId.isBlank() || uid.isBlank()) return
+        profilePrefs.edit()
+            .putString(KEY_ACTIVE_SYNCED_ROOM_ID, roomId)
+            .putString(KEY_ACTIVE_SYNCED_ROOM_UID, uid)
+            .apply()
+    }
+
+    private fun clearPersistedActiveRoom() {
+        profilePrefs.edit()
+            .remove(KEY_ACTIVE_SYNCED_ROOM_ID)
+            .remove(KEY_ACTIVE_SYNCED_ROOM_UID)
+            .apply()
+    }
+
+    private suspend fun tryRestorePersistedSyncedRoom(uid: String) {
+        if (_uiState.value.activeRoom != null || _uiState.value.isFamilyAccount) return
+        val savedRoomId = profilePrefs.getString(KEY_ACTIVE_SYNCED_ROOM_ID, null)?.trim().orEmpty()
+        val savedUid = profilePrefs.getString(KEY_ACTIVE_SYNCED_ROOM_UID, null)?.trim().orEmpty()
+        if (savedRoomId.length < 4 || savedUid != uid) return
+        if (!syncRepo.isAvailable()) return
+
+        val state = _uiState.value
+        val startLat = state.userGpsLat ?: 21.4180
+        val startLng = state.userGpsLng ?: 39.8275
+        val res = syncRepo.joinSyncedRoom(
+            roomId = savedRoomId,
+            uid = uid,
+            profile = state.vehicleProfile,
+            initialLat = startLat,
+            initialLng = startLng
+        )
+        if (res.isSuccess) {
+            val role = res.getOrDefault(UserRole.MEMBER)
+            _uiState.update { cur ->
+                cur.copy(
+                    selectedRole = role,
+                    selectedMemberId = uid,
+                    lastCompletedTrip = null,
+                    pendingOpenLiveMapFromAlert = true,
+                    activeRoom = TourRoom(
+                        roomId = savedRoomId,
+                        roomTitle = "Room $savedRoomId",
+                        inviteLink = "https://safartracking.id/join/$savedRoomId",
+                        createdAtLabel = "Terhubung Kembali",
+                        members = emptyList(),
+                        isSyncedRoom = true
+                    )
+                )
+            }
+            attachRoomSubscription(savedRoomId, uid)
+            pushPresenceSnapshotNow()
+        } else {
+            clearPersistedActiveRoom()
         }
     }
 
@@ -554,6 +703,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                     routeProgress = eval.routeProgress
                                 )
                                 if (res.isSuccess) {
+                                    BackgroundKeepAliveBridge.lastTelemetryPushMs = System.currentTimeMillis()
                                     if (_uiState.value.offlineQueueCount > 0) {
                                         flushOfflineQueue()
                                     }
@@ -1070,6 +1220,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         attachSubscriptionObservers(uid, isVerifiedAdmin)
         val cloudTrips = syncRepo.loadUserTrips(uid)
         mergeCloudTrips(cloudTrips)
+        tryRestorePersistedSyncedRoom(uid)
     }
 
     private fun restoreSessionAndProfile() {
@@ -2249,6 +2400,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             syncRepo.signOutAuth()
         }
+        clearPersistedActiveRoom()
+        SafarBackgroundService.stop(getApplication<Application>().applicationContext)
         clearActiveSession()
         _uiState.update { state ->
             state.copy(
@@ -2503,6 +2656,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             roomActivityProgress = emptyMap()
                         )
                     }
+                    savePersistedActiveRoom(roomCode, uid)
                     attachRoomSubscription(roomCode, uid)
                     pushPresenceSnapshotNow()
                     withContext(Dispatchers.Main) {
@@ -2708,6 +2862,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             leaderUid = header.leaderUid,
                             coLeaderUid = header.coLeaderUid,
                             actingLeaderUid = header.actingLeaderUid,
+                            coMutawwifUids = header.coMutawwifUids,
                             leaderTroubleActive = header.leaderTroubleActive,
                             leaderTroubleReason = header.leaderTroubleReason,
                             ownerPlanTier = header.ownerPlanTier,
@@ -2726,6 +2881,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             leaderUid = header.leaderUid,
                             coLeaderUid = header.coLeaderUid,
                             actingLeaderUid = header.actingLeaderUid,
+                            coMutawwifUids = header.coMutawwifUids,
                             leaderTroubleActive = header.leaderTroubleActive,
                             leaderTroubleReason = header.leaderTroubleReason,
                             ownerPlanTier = header.ownerPlanTier,
@@ -2946,6 +3102,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         )
                     }
+                    savePersistedActiveRoom(extractedId, uid)
                     attachRoomSubscription(extractedId, uid)
                     pushPresenceSnapshotNow()
                     withContext(Dispatchers.Main) {
@@ -3128,10 +3285,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private fun isEffectiveLeaderForState(state: ConvoyUiState): Boolean {
         val room = state.activeRoom ?: return state.selectedRole == UserRole.TOUR_LEADER
         val self = room.members.find { it.isCurrentUser }
-        if (self?.isActingLeader == true) return true
+        if (self?.isCoMutawwif == true || self?.isActingLeader == true) return true
+        val uid = if (room.isSyncedRoom) syncRepo.currentUid() else self?.id
+        if (uid != null && uid in room.coMutawwifUids) return true
         val effectiveUid = room.actingLeaderUid.ifBlank { room.leaderUid }
         if (room.isSyncedRoom) {
-            val uid = syncRepo.currentUid()
             if (uid != null && effectiveUid.isNotBlank()) return uid == effectiveUid
             return self?.role == UserRole.TOUR_LEADER && !room.leaderTroubleActive
         }
@@ -3149,8 +3307,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val self = room.members.find { it.isCurrentUser }
         if (room.isSyncedRoom) {
             val uid = syncRepo.currentUid()
-            if (uid != null && room.leaderUid.isNotBlank()) return uid == room.leaderUid
-            return self?.role == UserRole.TOUR_LEADER
+            if (uid != null && (uid == room.leaderUid || uid in room.coMutawwifUids)) return true
+            return self?.role == UserRole.TOUR_LEADER || self?.isCoMutawwif == true
         }
         return isEffectiveLeaderForState(state)
     }
@@ -4013,6 +4171,70 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         recomputeAndCommitRoom(updatedMembers)
     }
 
+    fun toggleMemberCoMutawwif(memberId: String) {
+        val room = _uiState.value.activeRoom ?: return
+        if (!isCurrentUserRoomCreator()) return
+        val target = room.members.find { it.id == memberId } ?: return
+        if (target.id == room.leaderUid || target.role == UserRole.TOUR_LEADER) return
+
+        val existingUids = room.coMutawwifUids
+        val currentlyCoMutawwif = memberId in existingUids || target.isCoMutawwif
+        val grant = !currentlyCoMutawwif
+        if (grant && existingUids.size >= 5) {
+            _uiState.update { it.copy(authError = "Maksimal 5 Co-Mutawwif dalam satu rombongan.") }
+            return
+        }
+
+        val sysMsg = RoomMessage(
+            id = "comtw-${UUID.randomUUID()}",
+            senderId = "system",
+            senderName = "Mutawwif",
+            senderVehicle = "",
+            type = ChatMessageType.SYSTEM,
+            textContent = if (grant) {
+                "${target.fullName} ditunjuk sebagai Co-Mutawwif rombongan (dapat mengatur rute, aktivitas, broadcast & Live Radio)."
+            } else {
+                "Peran Co-Mutawwif untuk ${target.fullName} telah dicabut."
+            },
+            timestampLabel = currentClockLabel()
+        )
+
+        if (room.isSyncedRoom) {
+            val uid = syncRepo.currentUid() ?: return
+            viewModelScope.launch {
+                val res = syncRepo.toggleRoomCoMutawwif(room.roomId, memberId, grant)
+                if (res.isSuccess) {
+                    val updatedList = res.getOrDefault(existingUids)
+                    _uiState.update { st ->
+                        val cur = st.activeRoom ?: return@update st
+                        if (cur.roomId != room.roomId) return@update st
+                        st.copy(activeRoom = cur.copy(coMutawwifUids = updatedList))
+                    }
+                    _uiState.value.activeRoom?.members?.let { recomputeAndCommitRoom(it) }
+                    syncRepo.sendMessage(room.roomId, uid, sysMsg)
+                } else {
+                    val msg = res.exceptionOrNull()?.message ?: "Gagal memperbarui peran Co-Mutawwif."
+                    _uiState.update { it.copy(authError = msg) }
+                }
+            }
+            return
+        }
+
+        val nextList = if (grant) {
+            (existingUids + memberId).distinct().take(5)
+        } else {
+            existingUids.filterNot { it == memberId }
+        }
+        _uiState.update { st ->
+            val cur = st.activeRoom ?: return@update st
+            st.copy(
+                activeRoom = cur.copy(coMutawwifUids = nextList),
+                messages = st.messages + sysMsg
+            )
+        }
+        _uiState.value.activeRoom?.members?.let { recomputeAndCommitRoom(it) }
+    }
+
     // --- Stage 3: Leader Route, Destination, Off-Route & Straggler Config ---
 
     fun setCustomOriginLatLng(
@@ -4663,6 +4885,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 convoyOrderRank = rankMap[it.id] ?: 1,
                 isCoLeader = effectiveCoLeaderUid.isNotBlank() && it.id == effectiveCoLeaderUid,
                 isActingLeader = effectiveActingUid.isNotBlank() && it.id == effectiveActingUid,
+                isCoMutawwif = it.id in room.coMutawwifUids,
                 isSweeper = isManualSweeper || isAutoSweeper,
                 isAutoSweeper = isAutoSweeper,
                 distanceToLeaderMeters = coLeaderResult.distanceByMemberId[it.id]
@@ -4939,6 +5162,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         familyLinkUnsubscribe = null
         lastNotifiedMissingSig = ""
         expiredHandledRoomId = ""
+        clearPersistedActiveRoom()
+        SafarBackgroundService.stop(getApplication<Application>().applicationContext)
 
         _uiState.update { cur ->
             val maxLocalTrips = cur.planEntitlements.maxSavedTripsLocal

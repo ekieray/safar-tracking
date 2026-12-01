@@ -293,6 +293,10 @@ fun LiveTrackingMapScreen(
     onAssignSweeper: (String) -> Unit,
     onFinishAndSaveTrip: () -> Unit,
     onExitRoom: () -> Unit,
+    isBackgroundServiceActive: Boolean = false,
+    isBatteryOptimizationIgnored: Boolean = false,
+    onRequestIgnoreBatteryOpt: () -> Unit = {},
+    onToggleCoMutawwif: (String) -> Unit = {},
     onRouteComputed: (Int, List<RoutePoint>, List<RouteInstruction>) -> Unit = { _, _, _ -> }
 ) {
     var mapStyle by remember { mutableStateOf(TomTomMapStyle.ROAD) }
@@ -941,9 +945,12 @@ fun LiveTrackingMapScreen(
                                             member = member,
                                             etaInfo = memberEta,
                                             viewerIsLeader = isEffectiveLeader,
+                                            isRoomCreator = isRoomCreator,
+                                            roomLeaderUid = activeRoom?.leaderUid.orEmpty(),
                                             isSelected = member.id == focusedMember?.id,
                                             isMissing = member.id in missingMemberIds || member.connectionStatus == ConnectionStatus.OFFLINE,
                                             onAssignSweeper = { onAssignSweeper(member.id) },
+                                            onToggleCoMutawwif = { onToggleCoMutawwif(member.id) },
                                             onClick = {
                                                 onSelectMember(member.id)
                                                 isAutoFollowing = true
@@ -2487,6 +2494,71 @@ fun LiveTrackingMapScreen(
                                     }
                                 }
 
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isBackgroundServiceActive) Color(0xFFECFDF5) else MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isBackgroundServiceActive) Color(0xFF10B981) else MaterialTheme.colorScheme.outline
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.BatteryChargingFull,
+                                                contentDescription = null,
+                                                tint = if (isBackgroundServiceActive) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = if (isBackgroundServiceActive) "Latar Belakang & GPS Aktif" else "Latar Belakang Siaga",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isBackgroundServiceActive) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (isBatteryOptimizationIgnored) {
+                                                        "Baterai tidak dibatasi · Room tetap terhubung"
+                                                    } else {
+                                                        "Bebaskan baterai agar room tidak non-aktif"
+                                                    },
+                                                    fontSize = 10.sp,
+                                                    color = if (isBackgroundServiceActive) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        if (!isBatteryOptimizationIgnored) {
+                                            TextButton(
+                                                onClick = {
+                                                    touchSideDrawer()
+                                                    onRequestIgnoreBatteryOpt()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Bebaskan Baterai",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF047857)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if (isEffectiveLeader) {
                                     Button(
                                         onClick = {
@@ -2818,6 +2890,8 @@ fun LiveTrackingMapScreen(
                                         val isMissing = member.id in missingMemberIds || member.connectionStatus == ConnectionStatus.OFFLINE
                                         val roleLabel = when {
                                             member.isActingLeader && member.role != UserRole.TOUR_LEADER -> "Plt. Leader"
+                                            member.isCoMutawwif && member.isSweeper -> if (member.isAutoSweeper) "Co-Mutawwif & Sweeper (Auto)" else "Co-Mutawwif & Sweeper"
+                                            member.isCoMutawwif -> "Co-Mutawwif"
                                             member.isCoLeader && member.isSweeper -> if (member.isAutoSweeper) "Co-Leader & Sweeper (Auto)" else "Co-Leader & Sweeper"
                                             member.isCoLeader -> "Co-Leader"
                                             member.isSweeper -> if (member.isAutoSweeper) "Sweeper (Auto · Belakang)" else "Sweeper"
@@ -2901,29 +2975,52 @@ fun LiveTrackingMapScreen(
                                                         fontSize = 10.sp,
                                                         color = when {
                                                             isMissing -> Color(0xFFB91C1C)
+                                                            member.isCoMutawwif -> Color(0xFF0F766E)
                                                             member.isSweeper -> Color(0xFFB45309)
                                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                                                         },
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    if (isEffectiveLeader && member.role != UserRole.TOUR_LEADER && !member.isActingLeader) {
-                                                        Text(
-                                                            text = when {
-                                                                member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
-                                                                member.isAutoSweeper -> "Tetapkan Sweeper"
-                                                                else -> "Jadikan Sweeper"
-                                                            },
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier
-                                                                .padding(top = 2.dp)
-                                                                .clickable {
-                                                                    touchSideDrawer()
-                                                                    onAssignSweeper(member.id)
-                                                                }
-                                                        )
+                                                    if ((isEffectiveLeader || isRoomCreator) && member.role != UserRole.TOUR_LEADER && member.id != activeRoom?.leaderUid) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier.padding(top = 4.dp)
+                                                        ) {
+                                                            if (isEffectiveLeader && !member.isActingLeader) {
+                                                                Text(
+                                                                    text = when {
+                                                                        member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
+                                                                        member.isAutoSweeper -> "Tetapkan Sweeper"
+                                                                        else -> "Jadikan Sweeper"
+                                                                    },
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier
+                                                                        .padding(vertical = 2.dp)
+                                                                        .clickable {
+                                                                            touchSideDrawer()
+                                                                            onAssignSweeper(member.id)
+                                                                        }
+                                                                )
+                                                            }
+                                                            if (isRoomCreator) {
+                                                                Text(
+                                                                    text = if (member.isCoMutawwif) "Co-Mutawwif Aktif (Cabut)" else "+ Co-Mutawwif",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857),
+                                                                    modifier = Modifier
+                                                                        .padding(vertical = 2.dp)
+                                                                        .clickable {
+                                                                            touchSideDrawer()
+                                                                            onToggleCoMutawwif(member.id)
+                                                                        }
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                                 Text(
@@ -4215,6 +4312,8 @@ private fun TopParticipantChip(
                 val roleBadge = when {
                     isMissing -> "HILANG"
                     member.isActingLeader && member.role != UserRole.TOUR_LEADER -> "Plt.Ldr"
+                    member.isCoMutawwif && member.isSweeper -> if (member.isAutoSweeper) "CoMtw/Swp*" else "CoMtw/Swp"
+                    member.isCoMutawwif -> "Co-Mtw"
                     member.isCoLeader && member.isSweeper -> if (member.isAutoSweeper) "Co/Swp*" else "Co/Swp"
                     member.isCoLeader -> "Co-Ldr"
                     member.isSweeper -> if (member.isAutoSweeper) "Swp·Auto" else "Swp"
@@ -4238,6 +4337,7 @@ private fun TopParticipantChip(
                             color = when {
                                 isMissing -> Color(0xFFDC2626)
                                 member.isActingLeader && member.role != UserRole.TOUR_LEADER -> Color(0xFFEDE9FE)
+                                member.isCoMutawwif -> Color(0xFFCCFBF1)
                                 member.isSweeper -> Color(0xFFFEF3C7)
                                 member.isCoLeader -> Color(0xFFCCFBF1)
                                 else -> Color(0xFFDBEAFE)
@@ -4250,6 +4350,7 @@ private fun TopParticipantChip(
                                 color = when {
                                     isMissing -> Color.White
                                     member.isActingLeader && member.role != UserRole.TOUR_LEADER -> Color(0xFF6D28D9)
+                                    member.isCoMutawwif -> Color(0xFF0F766E)
                                     member.isSweeper -> Color(0xFFB45309)
                                     member.isCoLeader -> Color(0xFF0F766E)
                                     else -> Color(0xFF047857)
@@ -4483,9 +4584,12 @@ private fun ParticipantExpandedRow(
     member: ConvoyMember,
     etaInfo: DestinationEtaInfo,
     viewerIsLeader: Boolean,
+    isRoomCreator: Boolean = false,
+    roomLeaderUid: String = "",
     isSelected: Boolean,
     isMissing: Boolean = false,
     onAssignSweeper: () -> Unit,
+    onToggleCoMutawwif: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val conditionColor = when (member.conditionStatus) {
@@ -4560,6 +4664,8 @@ private fun ParticipantExpandedRow(
                 }
                 val roleLabel = when {
                     member.isActingLeader && member.role != UserRole.TOUR_LEADER -> "Plt. Leader (Co-Leader)"
+                    member.isCoMutawwif && member.isSweeper -> if (member.isAutoSweeper) "Co-Mutawwif & Sweeper (Auto)" else "Co-Mutawwif & Sweeper"
+                    member.isCoMutawwif -> "Co-Mutawwif"
                     member.isCoLeader && member.isSweeper -> if (member.isAutoSweeper) "Co-Leader & Sweeper (Auto)" else "Co-Leader & Sweeper"
                     member.isCoLeader -> "Co-Leader Terdekat"
                     member.isSweeper -> if (member.isAutoSweeper) "Sweeper (Auto · Paling Belakang)" else "Sweeper"
@@ -4571,28 +4677,56 @@ private fun ParticipantExpandedRow(
                     fontSize = 11.sp,
                     color = when {
                         isMissing -> Color(0xFFB91C1C)
+                        member.isCoMutawwif -> Color(0xFF0F766E)
                         member.isSweeper -> Color(0xFFB45309)
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (viewerIsLeader && member.role != UserRole.TOUR_LEADER && !member.isActingLeader) {
-                    TextButton(
-                        onClick = onAssignSweeper,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.height(24.dp)
+                if ((viewerIsLeader || isRoomCreator) && member.role != UserRole.TOUR_LEADER && member.id != roomLeaderUid) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(12.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = when {
-                                member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
-                                member.isAutoSweeper -> "Tetapkan Sweeper"
-                                else -> "Jadikan Sweeper"
-                            },
-                            fontSize = 11.sp
-                        )
+                        if (viewerIsLeader && !member.isActingLeader) {
+                            TextButton(
+                                onClick = onAssignSweeper,
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = when {
+                                        member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
+                                        member.isAutoSweeper -> "Tetapkan Sweeper"
+                                        else -> "Jadikan Sweeper"
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        if (isRoomCreator) {
+                            TextButton(
+                                onClick = onToggleCoMutawwif,
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Verified,
+                                    contentDescription = null,
+                                    tint = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (member.isCoMutawwif) "Co-Mutawwif (Cabut)" else "+ Co-Mutawwif",
+                                    fontSize = 11.sp,
+                                    color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857)
+                                )
+                            }
+                        }
                     }
                 }
             }

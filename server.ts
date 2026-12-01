@@ -41,7 +41,32 @@ function escapeHtmlLiteral(value: string): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
-  app.use(express.json());
+  app.use(express.json({ limit: '256kb' }));
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const isRateLimited = (bucketKey: string, maxRequests: number, windowMs: number): boolean => {
+    const now = Date.now();
+    const current = rateBuckets.get(bucketKey);
+    if (!current || current.resetAt <= now) {
+      if (rateBuckets.size > 5000) {
+        for (const [k, v] of rateBuckets.entries()) {
+          if (v.resetAt <= now) rateBuckets.delete(k);
+        }
+      }
+      rateBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+      return false;
+    }
+    if (current.count >= maxRequests) {
+      return true;
+    }
+    current.count += 1;
+    return false;
+  };
 
   const getGoogleMapsApiKey = (): string =>
     process.env.GOOGLE_MAPS_API_KEY?.trim() ||
@@ -51,6 +76,40 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, service: 'safar-tracking' });
+  });
+
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    const sha256Pattern = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+    const envFingerprints = (process.env.ANDROID_APP_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((item) => item.trim().toUpperCase())
+      .filter((item) => sha256Pattern.test(item));
+
+    if (envFingerprints.length > 0) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.json([
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: 'com.kangekie.safartracking',
+            sha256_cert_fingerprints: envFingerprints,
+          },
+        },
+      ]);
+      return;
+    }
+
+    const staticAssetLinks = path.join(__dirname, 'public', '.well-known', 'assetlinks.json');
+    if (fs.existsSync(staticAssetLinks)) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(staticAssetLinks);
+      return;
+    }
+
+    res.status(404).json({ ok: false, error: 'assetlinks.json belum dikonfigurasi.' });
   });
 
   type AssistantRoleId = 'mutawwif' | 'doa_fast' | 'koordinator';
@@ -84,6 +143,14 @@ async function startServer() {
   });
 
   app.post(['/api/gemini/chat', '/api/gemini/chat/'], async (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (isRateLimited(`gemini:${clientIp}`, 25, 60_000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Terlalu banyak permintaan ke Asisten AI dalam 1 menit. Silakan tunggu sebentar.',
+      });
+      return;
+    }
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       res.status(503).json({
@@ -332,6 +399,11 @@ async function startServer() {
 
   // Server-side Google Geocoding API proxy for reverse geocoding map clicks
   app.get('/api/maps/reverse', async (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (isRateLimited(`maps_reverse:${clientIp}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Terlalu banyak permintaan lokasi. Silakan coba sebentar lagi.' });
+      return;
+    }
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
@@ -467,7 +539,9 @@ async function startServer() {
 
     const clientId = process.env.INSTAGRAM_CLIENT_ID?.trim();
     const clientSecret = process.env.INSTAGRAM_CLIENT_SECRET?.trim();
-    const redirectUri = `${resolveBaseUrl(req)}/auth/callback`;
+    const baseUrl = resolveBaseUrl(req);
+    const redirectUri = `${baseUrl}/auth/callback`;
+    const safeTargetOrigin = JSON.stringify(baseUrl);
 
     if (oauthError || !code) {
       const errMsg = oauthError || 'Kode otorisasi Instagram tidak ditemukan.';
@@ -484,7 +558,7 @@ async function startServer() {
             <p>${escapeHtmlLiteral(errMsg)}</p>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${safeJson}, '*');
+                window.opener.postMessage(${safeJson}, ${safeTargetOrigin});
                 setTimeout(() => window.close(), 1200);
               }
             </script>
@@ -507,7 +581,7 @@ async function startServer() {
             <h3>Konfigurasi Server Belum Lengkap</h3>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${safeJson}, '*');
+                window.opener.postMessage(${safeJson}, ${safeTargetOrigin});
                 setTimeout(() => window.close(), 1200);
               }
             </script>
@@ -575,7 +649,7 @@ async function startServer() {
             <p>Menyinkronkan akun @${escapeHtmlLiteral(username)} ke Safar Tracking...</p>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${JSON.stringify(payload)}, '*');
+                window.opener.postMessage(${JSON.stringify(payload)}, ${safeTargetOrigin});
                 window.close();
               } else {
                 window.location.href = '/';
@@ -601,7 +675,7 @@ async function startServer() {
                   type: 'OAUTH_AUTH_ERROR',
                   provider: 'instagram',
                   error: message,
-                })}, '*');
+                })}, ${safeTargetOrigin});
                 setTimeout(() => window.close(), 1500);
               }
             </script>

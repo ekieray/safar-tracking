@@ -433,6 +433,7 @@ export async function createSyncedRoom(params: {
       roomId,
       roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
       leaderUid,
+      coMutawwifUids: [],
       coLeaderUid: '',
       actingLeaderUid: leaderUid,
       leaderTroubleActive: false,
@@ -564,6 +565,7 @@ export async function joinSyncedRoom(params: {
   profile: VehicleProfile;
   initialLat: number;
   initialLng: number;
+  silentResume?: boolean;
 }): Promise<{ ok: boolean; error?: string; role: UserRole }> {
   const roomId = params.roomId.trim().toUpperCase();
   const { uid, profile, initialLat, initialLng } = params;
@@ -671,16 +673,18 @@ export async function joinSyncedRoom(params: {
     };
   }
 
-  await sendRoomMessage(roomId, {
-    id: `sys-join-${uid.slice(0, 6)}-${Date.now()}`,
-    senderUid: uid,
-    senderName: profile.fullName.trim() || 'Jamaah',
-    senderVehicle: profile.vehicleDetail.trim() || '',
-    senderAvatarPreset: profile.avatarPreset || 'HELMET_TOURING',
-    type: 'SYSTEM',
-    textContent: `${profile.fullName.trim() || 'Jamaah baru'} bergabung ke rombongan dengan GPS real-time.`,
-    voiceDurationSec: 0,
-  });
+  if (!params.silentResume) {
+    await sendRoomMessage(roomId, {
+      id: `sys-join-${uid.slice(0, 6)}-${Date.now()}`,
+      senderUid: uid,
+      senderName: profile.fullName.trim() || 'Jamaah',
+      senderVehicle: profile.vehicleDetail.trim() || '',
+      senderAvatarPreset: profile.avatarPreset || 'HELMET_TOURING',
+      type: 'SYSTEM',
+      textContent: `${profile.fullName.trim() || 'Jamaah baru'} bergabung ke rombongan dengan GPS real-time.`,
+      voiceDurationSec: 0,
+    });
+  }
 
   return { ok: true, role: resolvedRole };
 }
@@ -811,6 +815,16 @@ export function subscribeToSyncedRoom(
       cachedExistingConfig = nextConfig;
 
       const leaderUid = String(d.leaderUid || '');
+      const coMutawwifUids = Array.isArray(d.coMutawwifUids)
+        ? Array.from(
+            new Set(
+              d.coMutawwifUids
+                .filter((u): u is string => typeof u === 'string')
+                .map((u) => u.trim())
+                .filter((u) => u.length > 0 && u.length <= 128 && u !== leaderUid)
+            )
+          ).slice(0, 5)
+        : [];
       const coLeaderUid = typeof d.coLeaderUid === 'string' ? d.coLeaderUid : '';
       const rawActingLeaderUid = typeof d.actingLeaderUid === 'string' ? d.actingLeaderUid : '';
       const leaderTroubleActive = Boolean(d.leaderTroubleActive);
@@ -826,6 +840,7 @@ export function subscribeToSyncedRoom(
           inviteLink: `https://safartracking.id/join/${roomId}`,
           createdAtLabel: toClockLabel(d.createdAt, 'Aktif sekarang'),
           leaderUid,
+          coMutawwifUids,
           coLeaderUid,
           actingLeaderUid,
           leaderTroubleActive,
@@ -1222,6 +1237,70 @@ export async function syncCoLeaderAssignment(
     });
   } catch (error) {
     console.warn('Gagal menyinkronkan Co-Leader:', error);
+  }
+}
+
+export async function toggleRoomCoMutawwif(
+  roomId: string,
+  targetUid: string,
+  grant: boolean
+): Promise<string[]> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const cleanTarget = targetUid.trim().slice(0, 128);
+  if (!cleanRoomId || !cleanTarget) {
+    throw new Error('ID Room atau UID anggota tidak valid.');
+  }
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  const path = `rooms/${cleanRoomId}`;
+  let updatedList: string[] = [];
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) {
+        throw new Error(`Room ${cleanRoomId} tidak ditemukan.`);
+      }
+      const rd = snap.data() || {};
+      const leaderUid = String(rd.leaderUid || '');
+      const existingRaw = Array.isArray(rd.coMutawwifUids) ? rd.coMutawwifUids : [];
+      const existing = Array.from(
+        new Set(
+          existingRaw
+            .filter((u): u is string => typeof u === 'string')
+            .map((u) => u.trim())
+            .filter((u) => u.length > 0 && u.length <= 128 && u !== leaderUid)
+        )
+      ).slice(0, 5);
+
+      if (cleanTarget === leaderUid) {
+        updatedList = existing;
+        return;
+      }
+
+      if (grant) {
+        if (existing.includes(cleanTarget)) {
+          updatedList = existing;
+          return;
+        }
+        if (existing.length >= 5) {
+          throw new Error('Maksimal 5 Co-Mutawwif dalam satu rombongan.');
+        }
+        updatedList = [...existing, cleanTarget];
+      } else {
+        updatedList = existing.filter((u) => u !== cleanTarget);
+      }
+
+      tx.update(roomRef, {
+        coMutawwifUids: updatedList,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return updatedList;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Maksimal 5 Co-Mutawwif')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    return updatedList;
   }
 }
 

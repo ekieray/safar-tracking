@@ -136,7 +136,19 @@ export function useDeviceGps({ enabled, batterySaver = false, onFix }: UseDevice
       timeout: batterySaver ? 20000 : 12000,
     });
 
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        navigator.geolocation.getCurrentPosition(handleSuccess, () => {}, {
+          enableHighAccuracy: !batterySaver,
+          maximumAge: 0,
+          timeout: 8000,
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
       navigator.geolocation.clearWatch(watchId);
     };
   }, [enabled, batterySaver, retryCounter]);

@@ -39,6 +39,30 @@ val tomtomApiKey: String = listOf("TOMTOM_API_KEY", "MAPS_API_KEY", "MPS_API_KEY
     }
     ?: "fxxBdOwiITup2btha0dFUl6IOxczJm4f"
 
+val keystoreProps = Properties().apply {
+    val ksFile = rootProject.file("keystore.properties")
+    if (ksFile.exists()) {
+        ksFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningProp(propKey: String, envKey: String): String? =
+    keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystorePath = resolveSigningProp("storeFile", "ANDROID_KEYSTORE_PATH")
+val releaseKeystoreFile = releaseKeystorePath?.let { path ->
+    val direct = file(path)
+    if (direct.exists()) direct else rootProject.file(path)
+}?.takeIf { it.exists() }
+val releaseStorePassword = resolveSigningProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningProp("keyAlias", "ANDROID_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningProp("keyPassword", "ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
 android {
     namespace = "com.konvoiku.touring"
     compileSdk = 35
@@ -68,20 +92,41 @@ android {
                 keyPassword = "android"
             }
         }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = true
+            isJniDebuggable = false
             isMinifyEnabled = false
+            versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("String", "BUILD_ENV", "\"debug\"")
         }
         release {
+            // Memaksa android:debuggable=false & BuildConfig.DEBUG=false otomatis lewat AGP
+            isDebuggable = false
+            isJniDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            buildConfigField("String", "BUILD_ENV", "\"production\"")
         }
     }
 
@@ -103,6 +148,22 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isBuildingRelease = allTasks.any { task ->
+        val name = task.name
+        (name.startsWith("assemble", ignoreCase = true) ||
+            name.startsWith("bundle", ignoreCase = true) ||
+            name.startsWith("package", ignoreCase = true)) &&
+            name.contains("Release", ignoreCase = true)
+    }
+    if (isBuildingRelease && !hasReleaseSigning) {
+        throw GradleException(
+            "Release signing belum dikonfigurasi. Isi android/keystore.properties atau set env " +
+                "ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, dan ANDROID_KEY_PASSWORD."
+        )
     }
 }
 

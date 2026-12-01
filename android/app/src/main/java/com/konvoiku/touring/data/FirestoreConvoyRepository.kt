@@ -78,6 +78,7 @@ data class SyncedRoomHeader(
     val leaderUid: String,
     val coLeaderUid: String = "",
     val actingLeaderUid: String = "",
+    val coMutawwifUids: List<String> = emptyList(),
     val leaderTroubleActive: Boolean = false,
     val leaderTroubleReason: String = "",
     val status: String = "ACTIVE",
@@ -745,6 +746,7 @@ class FirestoreConvoyRepository {
                 "roomId" to cleanRoomId,
                 "roomTitle" to roomTitle.trim().ifBlank { "Rombongan Safar" }.take(100),
                 "leaderUid" to leaderUid,
+                "coMutawwifUids" to emptyList<String>(),
                 "coLeaderUid" to "",
                 "actingLeaderUid" to leaderUid,
                 "leaderTroubleActive" to false,
@@ -1086,6 +1088,13 @@ class FirestoreConvoyRepository {
                     ?: SubscriptionPlanCatalog.entitlements(ownerTier).maxMembersPerRoom.toLong()).toInt()
                 val memberCount = (snap.getLong("memberCount") ?: 1L).toInt().coerceAtLeast(1)
                 val expiresAtMs = (snap.getLong("expiresAtMs") ?: 0L).coerceAtLeast(0L)
+                val coMutawwifUids = (snap.get("coMutawwifUids") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() && it.length <= 128 && it != leaderUid }
+                    ?.distinct()
+                    ?.take(5)
+                    .orEmpty()
                 onRoomHeader(
                     SyncedRoomHeader(
                         roomId = snap.getString("roomId") ?: cleanRoomId,
@@ -1093,6 +1102,7 @@ class FirestoreConvoyRepository {
                         leaderUid = leaderUid,
                         coLeaderUid = snap.getString("coLeaderUid") ?: "",
                         actingLeaderUid = snap.getString("actingLeaderUid")?.ifBlank { leaderUid } ?: leaderUid,
+                        coMutawwifUids = coMutawwifUids,
                         leaderTroubleActive = snap.getBoolean("leaderTroubleActive") ?: false,
                         leaderTroubleReason = snap.getString("leaderTroubleReason") ?: "",
                         status = if (snap.getString("status") == "FINISHED") "FINISHED" else "ACTIVE",
@@ -1487,6 +1497,62 @@ class FirestoreConvoyRepository {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         )
+    }
+
+    suspend fun toggleRoomCoMutawwif(
+        roomId: String,
+        targetUid: String,
+        grant: Boolean
+    ): Result<List<String>> {
+        val db = getFirestore() ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val cleanRoomId = normalizeRoomId(roomId)
+        val cleanTarget = targetUid.trim().take(128)
+        if (cleanRoomId.isBlank() || cleanTarget.isBlank()) {
+            return Result.failure(IllegalArgumentException("ID Room atau UID anggota tidak valid."))
+        }
+        return runCatching {
+            val roomRef = db.collection("rooms").document(cleanRoomId)
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) {
+                    throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan.")
+                }
+                val leaderUid = snap.getString("leaderUid").orEmpty()
+                val existing = (snap.get("coMutawwifUids") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() && it.length <= 128 && it != leaderUid }
+                    ?.distinct()
+                    ?.take(5)
+                    .orEmpty()
+
+                if (cleanTarget == leaderUid) {
+                    return@runTransaction existing
+                }
+
+                val updated = if (grant) {
+                    if (existing.contains(cleanTarget)) {
+                        existing
+                    } else {
+                        if (existing.size >= 5) {
+                            throw IllegalStateException("Maksimal 5 Co-Mutawwif dalam satu rombongan.")
+                        }
+                        existing + cleanTarget
+                    }
+                } else {
+                    existing.filter { it != cleanTarget }
+                }
+
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "coMutawwifUids" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                updated
+            }.await()
+        }
     }
 
     suspend fun triggerLeaderFailover(

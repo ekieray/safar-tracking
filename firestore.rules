@@ -97,15 +97,25 @@ service cloud.firestore {
       return isSignedIn() && roomExists(roomId) && roomDoc(roomId).leaderUid == request.auth.uid;
     }
 
-    function isEffectiveRoomLeader(roomId) {
-      return isRoomLeader(roomId) || (
-        isSignedIn() &&
+    function isCoMutawwif(roomId) {
+      return isSignedIn() &&
         roomExists(roomId) &&
-        ('actingLeaderUid' in roomDoc(roomId)) &&
-        roomDoc(roomId).actingLeaderUid is string &&
-        roomDoc(roomId).actingLeaderUid.size() >= 1 &&
-        roomDoc(roomId).actingLeaderUid == request.auth.uid
-      );
+        ('coMutawwifUids' in roomDoc(roomId)) &&
+        roomDoc(roomId).coMutawwifUids is list &&
+        request.auth.uid in roomDoc(roomId).coMutawwifUids;
+    }
+
+    function isEffectiveRoomLeader(roomId) {
+      return isRoomLeader(roomId) ||
+        isCoMutawwif(roomId) ||
+        (
+          isSignedIn() &&
+          roomExists(roomId) &&
+          ('actingLeaderUid' in roomDoc(roomId)) &&
+          roomDoc(roomId).actingLeaderUid is string &&
+          roomDoc(roomId).actingLeaderUid.size() >= 1 &&
+          roomDoc(roomId).actingLeaderUid == request.auth.uid
+        );
     }
 
     function isRoomMember(roomId) {
@@ -266,6 +276,7 @@ service cloud.firestore {
         'roomId',
         'roomTitle',
         'leaderUid',
+        'coMutawwifUids',
         'coLeaderUid',
         'actingLeaderUid',
         'leaderTroubleActive',
@@ -312,6 +323,15 @@ service cloud.firestore {
       isValidRoomId(data.roomId) && data.roomId == roomId &&
       data.roomTitle is string && data.roomTitle.size() >= 1 && data.roomTitle.size() <= 100 &&
       data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128 &&
+      (!('coMutawwifUids' in data) || (
+        data.coMutawwifUids is list &&
+        data.coMutawwifUids.size() <= 5 &&
+        (data.coMutawwifUids.size() == 0 || (
+          data.coMutawwifUids[0] is string &&
+          data.coMutawwifUids[0].size() >= 1 &&
+          data.coMutawwifUids[0].size() <= 128
+        ))
+      )) &&
       (!('coLeaderUid' in data) || (data.coLeaderUid is string && data.coLeaderUid.size() <= 128)) &&
       (!('actingLeaderUid' in data) || (data.actingLeaderUid is string && data.actingLeaderUid.size() <= 128)) &&
       (!('leaderTroubleActive' in data) || data.leaderTroubleActive is bool) &&
@@ -1190,8 +1210,56 @@ service cloud.firestore {
             existing().status == 'ACTIVE' &&
             (
               (
+                existing().leaderUid == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'coMutawwifUids',
+                  'coLeaderUid',
+                  'actingLeaderUid',
+                  'leaderTroubleActive',
+                  'leaderTroubleReason',
+                  'destinationName',
+                  'destinationAddress',
+                  'destinationStops',
+                  'destLat',
+                  'destLng',
+                  'originName',
+                  'originAddress',
+                  'originLat',
+                  'originLng',
+                  'encodedPolyline',
+                  'routePreference',
+                  'routeInstructions',
+                  'totalRouteMeters',
+                  'estimatedDurationMillis',
+                  'offRouteToleranceMeters',
+                  'maxStragglerDistanceMeters',
+                  'soundAlertEnabled',
+                  'status',
+                  'memberCount',
+                  'sosActive',
+                  'sosSenderUid',
+                  'sosSenderName',
+                  'sosSenderVehicle',
+                  'sosLat',
+                  'sosLng',
+                  'sosLocationText',
+                  'sosTriggeredAtLabel',
+                  'priorityBroadcastActive',
+                  'priorityBroadcastId',
+                  'priorityBroadcastTitle',
+                  'priorityBroadcastMessage',
+                  'priorityBroadcastSenderName',
+                  'priorityBroadcastAtLabel',
+                  'updatedAt'
+                ])
+              ) ||
+              (
                 (
-                  existing().leaderUid == request.auth.uid ||
+                  (
+                    ('coMutawwifUids' in existing()) &&
+                    existing().coMutawwifUids is list &&
+                    request.auth.uid in existing().coMutawwifUids
+                  ) ||
                   (
                     ('actingLeaderUid' in existing()) &&
                     existing().actingLeaderUid is string &&
@@ -1221,8 +1289,6 @@ service cloud.firestore {
                   'offRouteToleranceMeters',
                   'maxStragglerDistanceMeters',
                   'soundAlertEnabled',
-                  'status',
-                  'memberCount',
                   'sosActive',
                   'sosSenderUid',
                   'sosSenderName',
@@ -1312,7 +1378,11 @@ service cloud.firestore {
           isAdmin() ||
           hasActiveFamilyGrantFor(roomId, memberId)
         );
-        allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
+        allow list: if isSignedIn() && isValidRoomId(roomId) && (
+          isRoomMember(roomId) ||
+          isRoomLeader(roomId) ||
+          isAdmin()
+        );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           isRoomActive(roomId) &&
           request.auth.uid == memberId &&
@@ -1375,7 +1445,7 @@ service cloud.firestore {
             )
           );
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          (request.auth.uid == memberId || isEffectiveRoomLeader(roomId) || isAdmin());
+          (request.auth.uid == memberId || isRoomLeader(roomId) || isAdmin());
       }
 
       match /checkpoints/{checkpointId} {
@@ -1429,7 +1499,11 @@ service cloud.firestore {
           isAdmin() ||
           hasActiveFamilyGrantFor(roomId, memberId)
         );
-        allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
+        allow list: if isSignedIn() && isValidRoomId(roomId) && (
+          isRoomMember(roomId) ||
+          isRoomLeader(roomId) ||
+          isAdmin()
+        );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           isRoomActive(roomId) &&
           request.auth.uid == memberId &&
@@ -1455,10 +1529,19 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && (roomExists(roomId) || isAdmin());
-        allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && (
+          isRoomMember(roomId) ||
+          isRoomLeader(roomId) ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && isValidRoomId(roomId) && (
+          isRoomMember(roomId) ||
+          isRoomLeader(roomId) ||
+          isAdmin()
+        );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) &&
           isRoomActive(roomId) &&
+          (isRoomMember(roomId) || isRoomLeader(roomId) || isAdmin()) &&
           isValidRoomMessage(incoming(), roomId) &&
           (incoming().type != 'BROADCAST' || isEffectiveRoomLeader(roomId) || isAdmin()) &&
           incoming().createdAt == request.time;
