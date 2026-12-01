@@ -774,12 +774,14 @@ service cloud.firestore {
         'updatedAt'
       ]) &&
       data.keys().hasOnly([
+        'usageId',
         'uid',
         'monthKey',
         'roomsCreatedCount',
         'lastRoomId',
         'updatedAt'
       ]) &&
+      (!('usageId' in data) || (data.usageId is string && data.usageId == usageId)) &&
       data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
       data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
       usageId == data.uid + '_' + data.monthKey &&
@@ -994,7 +996,7 @@ service cloud.firestore {
         (isAdmin() || isRegisteredTourLeader()) &&
         isValidRoomCreationUsage(incoming(), usageId) &&
         incoming().uid == request.auth.uid &&
-        incoming().roomsCreatedCount == 1 &&
+        (isAdmin() || incoming().roomsCreatedCount == 1) &&
         incoming().updatedAt == request.time;
       allow update: if isValidUsageId(usageId) && isSignedIn() &&
         (isAdmin() || isRegisteredTourLeader()) &&
@@ -1002,13 +1004,17 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         incoming().uid == existing().uid &&
         incoming().monthKey == existing().monthKey &&
-        incoming().roomsCreatedCount == existing().roomsCreatedCount + 1 &&
         incoming().updatedAt == request.time &&
         (
-          incoming().roomsCreatedCount <= 3 ||
           isAdmin() ||
-          (incoming().roomsCreatedCount <= 15 && hasActivePaidSubscription(request.auth.uid)) ||
-          hasActiveAnnualSubscription(request.auth.uid)
+          (
+            incoming().roomsCreatedCount == existing().roomsCreatedCount + 1 &&
+            (
+              incoming().roomsCreatedCount <= 3 ||
+              (incoming().roomsCreatedCount <= 15 && hasActivePaidSubscription(request.auth.uid)) ||
+              hasActiveAnnualSubscription(request.auth.uid)
+            )
+          )
         );
       allow delete: if isValidUsageId(usageId) && isAdmin();
     }

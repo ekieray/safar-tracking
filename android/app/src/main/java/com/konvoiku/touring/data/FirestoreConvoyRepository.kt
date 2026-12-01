@@ -660,10 +660,19 @@ class FirestoreConvoyRepository {
         ).take(16000)
 
         return runCatching {
+            val authUser = getAuth()?.currentUser
+                ?: throw IllegalStateException("Sesi Firebase tidak aktif. Silakan masuk ulang dengan akun Google Anda.")
+            if (authUser.isAnonymous || isDeviceCloudGuestUser(authUser)) {
+                throw IllegalStateException("Akun tamu tidak dapat membuat room. Masuk dengan akun Google yang terdaftar.")
+            }
+            runCatching { authUser.reload().await() }
+            runCatching { authUser.getIdToken(!authUser.isEmailVerified).await() }
+            val refreshedUser = getAuth()?.currentUser ?: authUser
+            val leaderEmail = refreshedUser.email.orEmpty().trim().lowercase(Locale.ROOT)
+            val isAdmin = isAdminEmail(leaderEmail) && refreshedUser.isEmailVerified
+
             val nowMs = System.currentTimeMillis()
-            val leaderEmail = currentUserEmail()
-            val isAdmin = isAdminEmail(leaderEmail)
-            val subSnap = runCatching {
+            val subSnap = if (isAdmin) null else runCatching {
                 db.collection("subscriptions").document(leaderUid).get().await()
             }.getOrNull()
             val mySub = if (subSnap != null && subSnap.exists()) {
@@ -685,8 +694,18 @@ class FirestoreConvoyRepository {
             val monthKey = SubscriptionPlanCatalog.currentUtcMonthKey(nowMs)
             val usageId = "${leaderUid}_$monthKey"
             val usageRef = db.collection("room_creation_usage").document(usageId)
-            val usageSnap = runCatching { usageRef.get(Source.SERVER).await() }
-                .getOrElse { runCatching { usageRef.get().await() }.getOrNull() }
+            val usageSnap = try {
+                usageRef.get(Source.SERVER).await()
+            } catch (serverErr: Throwable) {
+                val msgUpper = serverErr.message.orEmpty().uppercase(Locale.ROOT)
+                if (msgUpper.contains("PERMISSION_DENIED") || msgUpper.contains("PERMISSION-DENIED")) {
+                    throw IllegalStateException(
+                        "[Step: usageGet($usageId) | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin] ${serverErr.localizedMessage ?: serverErr.message}",
+                        serverErr
+                    )
+                }
+                runCatching { usageRef.get().await() }.getOrNull()
+            }
             val currentMonthCount = (usageSnap?.getLong("roomsCreatedCount") ?: 0L).toInt().coerceAtLeast(0)
 
             val maxPerMonth = entitlements.maxRoomsPerMonth
@@ -719,28 +738,38 @@ class FirestoreConvoyRepository {
             }
 
             val maxStops = entitlements.maxDestinationStops
+            val safeOriginLat = (origin?.latitude ?: initialLat).let { if (it.isFinite()) it.coerceIn(-90.0, 90.0) else 21.4180 }
+            val safeOriginLng = (origin?.longitude ?: initialLng).let { if (it.isFinite()) it.coerceIn(-180.0, 180.0) else 39.8275 }
+            val safeDestLat = (dest?.latitude ?: 21.4225).let { if (it.isFinite()) it.coerceIn(-90.0, 90.0) else 21.4225 }
+            val safeDestLng = (dest?.longitude ?: 39.8262).let { if (it.isFinite()) it.coerceIn(-180.0, 180.0) else 39.8262 }
+            val safeInitLat = if (initialLat.isFinite()) initialLat.coerceIn(-90.0, 90.0) else safeOriginLat
+            val safeInitLng = if (initialLng.isFinite()) initialLng.coerceIn(-180.0, 180.0) else safeOriginLng
+
             val safeOriginName = routeConfig.originName.trim().ifBlank { "Titik Keberangkatan" }.take(120)
             val safeOriginAddress = routeConfig.originAddress.trim().ifBlank {
-                String.format(Locale.US, "%.4f, %.4f", origin?.latitude ?: initialLat, origin?.longitude ?: initialLng)
+                String.format(Locale.US, "%.4f, %.4f", safeOriginLat, safeOriginLng)
             }.take(240)
             val safeDestName = routeConfig.destinationName.trim().ifBlank { "Masjidil Haram (Ka'bah)" }.take(120)
             val safeDestAddress = routeConfig.destinationAddress.trim().ifBlank {
-                String.format(Locale.US, "%.4f, %.4f", dest?.latitude ?: 21.4225, dest?.longitude ?: 39.8262)
+                String.format(Locale.US, "%.4f, %.4f", safeDestLat, safeDestLng)
             }.take(240)
 
             val stopsPayload = routeConfig.destinationStops
+                .filter { it.latitude.isFinite() && it.longitude.isFinite() }
                 .take(maxStops)
                 .mapIndexed { idx, s ->
+                    val sLat = s.latitude.coerceIn(-90.0, 90.0)
+                    val sLng = s.longitude.coerceIn(-180.0, 180.0)
                     val sName = s.name.trim().ifBlank { "Tujuan ${idx + 1}" }.take(120)
                     val sAddr = s.address.trim().ifBlank {
-                        String.format(Locale.US, "%s · %.4f, %.4f", sName, s.latitude, s.longitude)
+                        String.format(Locale.US, "%s · %.4f, %.4f", sName, sLat, sLng)
                     }.take(240)
                     hashMapOf<String, Any>(
                         "id" to s.id.trim().ifBlank { "stop-${idx + 1}" }.take(64),
                         "name" to sName,
                         "address" to sAddr,
-                        "latitude" to s.latitude,
-                        "longitude" to s.longitude
+                        "latitude" to sLat,
+                        "longitude" to sLng
                     )
                 }
 
@@ -766,10 +795,10 @@ class FirestoreConvoyRepository {
                 "destinationName" to safeDestName,
                 "destinationAddress" to safeDestAddress,
                 "destinationStops" to stopsPayload,
-                "destLat" to (dest?.latitude ?: 21.4225),
-                "destLng" to (dest?.longitude ?: 39.8262),
-                "originLat" to (origin?.latitude ?: initialLat),
-                "originLng" to (origin?.longitude ?: initialLng),
+                "destLat" to safeDestLat,
+                "destLng" to safeDestLng,
+                "originLat" to safeOriginLat,
+                "originLng" to safeOriginLng,
                 "encodedPolyline" to encoded,
                 "routePreference" to routeConfig.routePreference.id,
                 "routeInstructions" to GeoUtils.compactInstructionsForSync(routeConfig.routeInstructions),
@@ -792,28 +821,23 @@ class FirestoreConvoyRepository {
             )
             val batch = db.batch()
             batch.set(db.collection("rooms").document(cleanRoomId), roomData)
-            if (usageSnap != null && usageSnap.exists()) {
-                batch.update(
-                    usageRef,
-                    mapOf(
-                        "roomsCreatedCount" to (currentMonthCount + 1),
-                        "lastRoomId" to cleanRoomId,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+            batch.set(
+                usageRef,
+                mapOf(
+                    "uid" to leaderUid,
+                    "monthKey" to monthKey,
+                    "roomsCreatedCount" to (currentMonthCount + 1),
+                    "lastRoomId" to cleanRoomId,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-            } else {
-                batch.set(
-                    usageRef,
-                    mapOf(
-                        "uid" to leaderUid,
-                        "monthKey" to monthKey,
-                        "roomsCreatedCount" to 1,
-                        "lastRoomId" to cleanRoomId,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+            )
+            try {
+                batch.commit().await()
+            } catch (batchErr: Throwable) {
+                val ctxInfo =
+                    "[Step: rooms+usage batch | roomId=$cleanRoomId | uid=$leaderUid | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin | tier=${effectiveTier.id} | usageExists=${usageSnap?.exists() == true} | usageCount=$currentMonthCount | stops=${stopsPayload.size}]"
+                throw IllegalStateException("$ctxInfo ${batchErr.localizedMessage ?: batchErr.message}", batchErr)
             }
-            batch.commit().await()
 
             val memberData = hashMapOf(
                 "uid" to leaderUid,
@@ -828,8 +852,8 @@ class FirestoreConvoyRepository {
                 "conditionStatus" to MemberConditionStatus.AMAN.name,
                 "connectionStatus" to ConnectionStatus.CONNECTED.name,
                 "lastLocationText" to "GPS Aktif",
-                "latitude" to initialLat,
-                "longitude" to initialLng,
+                "latitude" to safeInitLat,
+                "longitude" to safeInitLng,
                 "speedKmh" to 0,
                 "heading" to 0,
                 "accuracyMeters" to 15,
@@ -839,9 +863,15 @@ class FirestoreConvoyRepository {
                 "joinedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("rooms").document(cleanRoomId)
-                .collection("members").document(leaderUid)
-                .set(memberData).await()
+            try {
+                db.collection("rooms").document(cleanRoomId)
+                    .collection("members").document(leaderUid)
+                    .set(memberData).await()
+            } catch (memberErr: Throwable) {
+                val ctxInfo =
+                    "[Step: members/$leaderUid | roomId=$cleanRoomId | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin]"
+                throw IllegalStateException("$ctxInfo ${memberErr.localizedMessage ?: memberErr.message}", memberErr)
+            }
 
             routeConfig.checkpoints.forEach { cp ->
                 addCheckpoint(cleanRoomId, leaderUid, cp)

@@ -2588,16 +2588,20 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isCreatingRoom = true, roomSetupError = null) }
                 val authResult = syncRepo.ensureSignedInUidResult()
                 val uid = authResult.getOrNull()
-                if (uid == null) {
+                val currentAuthUser = syncRepo.currentUser()
+                if (uid == null || currentAuthUser == null || currentAuthUser.isAnonymous || syncRepo.isDeviceCloudGuestUser(currentAuthUser)) {
                     val authErr = authResult.exceptionOrNull()
                     val reason = authErr?.localizedMessage
                         ?.takeIf { it.isNotBlank() }
                         ?.let { " ($it)" }
                         .orEmpty()
-                    val friendlyError = if (syncRepo.isOperationNotAllowedError(authErr)) {
-                        "Mode Tamu Cloud belum diaktifkan di Firebase Console. Masuk Google di halaman Login untuk Room Cloud Live, aktifkan Anonymous/Email Auth di Firebase Console, atau ketuk 'Atau Buat Room Lokal (Offline)' di bawah."
-                    } else {
-                        "Autentikasi cloud belum terhubung$reason. Pastikan internet aktif atau ketuk 'Atau Buat Room Lokal (Offline)' di bawah."
+                    val friendlyError = when {
+                        uid != null && (currentAuthUser?.isAnonymous == true || syncRepo.isDeviceCloudGuestUser(currentAuthUser)) ->
+                            "Sesi Google Anda belum aktif (terdeteksi akun tamu perangkat). Silakan Logout lalu masuk kembali dengan akun Google yang terdaftar sebagai Ketua Rombongan."
+                        syncRepo.isOperationNotAllowedError(authErr) ->
+                            "Mode Tamu Cloud belum diaktifkan di Firebase Console. Masuk Google di halaman Login untuk Room Cloud Live, aktifkan Anonymous/Email Auth di Firebase Console, atau ketuk 'Atau Buat Room Lokal (Offline)' di bawah."
+                        else ->
+                            "Autentikasi cloud belum terhubung$reason. Pastikan internet aktif atau ketuk 'Atau Buat Room Lokal (Offline)' di bawah."
                     }
                     _uiState.update {
                         it.copy(
@@ -2668,11 +2672,16 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     val isPermDenied = upperReason.contains("PERMISSION_DENIED") ||
                         upperReason.contains("PERMISSION-DENIED") ||
                         upperReason.contains("MISSING OR INSUFFICIENT PERMISSIONS")
+                    val activeUser = syncRepo.currentUser()
+                    val diagEmail = activeUser?.email?.ifBlank { _uiState.value.authUserEmail } ?: _uiState.value.authUserEmail
+                    val diagSuffix = if (rawReason.isNotBlank()) {
+                        "\nDetail: $rawReason (akun=${diagEmail.ifBlank { "-" }}, verified=${activeUser?.isEmailVerified == true})"
+                    } else ""
                     val friendlyError = when {
                         isPermDenied && !syncRepo.isVerifiedAdminSession() && _uiState.value.authUserEmail.isNotBlank() && !syncRepo.isRegisteredEmailVerified() ->
-                            "Gagal membuat room (Izin Ditolak): Email Anda belum terverifikasi. Masuk dengan Google agar akun terverifikasi."
+                            "Gagal membuat room (Izin Ditolak): Email Anda belum terverifikasi. Masuk dengan Google agar akun terverifikasi.$diagSuffix"
                         isPermDenied ->
-                            "Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google yang terdaftar sebagai Ketua Rombongan dan jam perangkat sesuai waktu aktual."
+                            "Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google yang terdaftar sebagai Ketua Rombongan dan jam perangkat sesuai waktu aktual.$diagSuffix"
                         rawReason.isNotBlank() ->
                             "Gagal membuat room di server cloud ($rawReason). Periksa koneksi internet Anda lalu coba lagi."
                         else ->

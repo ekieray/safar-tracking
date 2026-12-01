@@ -3652,15 +3652,16 @@ export default function App() {
         finalErrMsg =
           'Mode Tamu Cloud belum diaktifkan di Firebase Console. Silakan Masuk Google untuk Grup Cloud Live, atau klik "Buat Grup Lokal (Offline / Demo)" di bawah.';
       } else if (isPermDenied) {
+        const diagSuffix = rawMsg ? ` (Detail: ${rawMsg})` : '';
         if (authUser && !authUser.emailVerified) {
           finalErrMsg =
-            'Gagal membuat room (Izin Ditolak): Email akun Anda belum terverifikasi. Masuk dengan Google agar terverifikasi otomatis.';
+            `Gagal membuat room (Izin Ditolak): Email akun Anda belum terverifikasi. Masuk dengan Google agar terverifikasi otomatis.${diagSuffix}`;
         } else if (!isAdminEmailAddress(authUser?.email) && !isRegisteredTourLeader) {
           finalErrMsg =
-            'Gagal membuat room (Izin Ditolak): Email Anda belum terdaftar di daftar Ketua Rombongan oleh Admin.';
+            `Gagal membuat room (Izin Ditolak): Email Anda belum terdaftar di daftar Ketua Rombongan oleh Admin.${diagSuffix}`;
         } else {
           finalErrMsg =
-            'Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google terdaftar, kuota room aktif belum penuh, dan jam perangkat sesuai waktu aktual.';
+            `Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google terdaftar, kuota room aktif belum penuh, dan jam perangkat sesuai waktu aktual.${diagSuffix}`;
         }
       }
       setCreateRoomError(finalErrMsg);

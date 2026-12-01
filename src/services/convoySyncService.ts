@@ -333,6 +333,14 @@ export async function createSyncedRoom(params: {
     initialActivities,
   } = params;
 
+  if (auth.currentUser) {
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(!auth.currentUser.emailVerified);
+    } catch {
+      // ignore token reload hiccup and proceed with active session
+    }
+  }
   const isAdminUser = isVerifiedAdminSession(auth.currentUser);
   let loadedSub: UserSubscription | null = null;
   if (!isAdminUser) {
@@ -353,11 +361,18 @@ export async function createSyncedRoom(params: {
   const usageRef = doc(db, 'room_creation_usage', usageId);
 
   let currentRoomsCreated = 0;
-  let usageExists = false;
   try {
-    const usageSnap = await getDocFromServer(usageRef).catch(() => getDoc(usageRef));
-    usageExists = usageSnap.exists();
-    if (usageExists) {
+    let usageSnap;
+    try {
+      usageSnap = await getDocFromServer(usageRef);
+    } catch (serverErr) {
+      const msg = serverErr instanceof Error ? serverErr.message.toUpperCase() : String(serverErr).toUpperCase();
+      if (msg.includes('PERMISSION_DENIED') || msg.includes('PERMISSION-DENIED')) {
+        throw serverErr;
+      }
+      usageSnap = await getDoc(usageRef);
+    }
+    if (usageSnap.exists()) {
       currentRoomsCreated = Math.max(0, Number(usageSnap.data()?.roomsCreatedCount ?? 0));
     }
   } catch (error) {
@@ -476,25 +491,17 @@ export async function createSyncedRoom(params: {
       updatedAt: serverTimestamp(),
     });
 
-    if (usageExists) {
-      batch.update(usageRef, {
-        roomsCreatedCount: currentRoomsCreated + 1,
-        lastRoomId: roomId,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.set(usageRef, {
-        uid: leaderUid,
-        monthKey,
-        roomsCreatedCount: 1,
-        lastRoomId: roomId,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    batch.set(usageRef, {
+      uid: leaderUid,
+      monthKey,
+      roomsCreatedCount: currentRoomsCreated + 1,
+      lastRoomId: roomId,
+      updatedAt: serverTimestamp(),
+    });
 
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, roomPath);
+    handleFirestoreError(error, OperationType.CREATE, `${roomPath}+usage(${usageId})`);
   }
 
   const memberPath = `rooms/${roomId}/members/${leaderUid}`;
