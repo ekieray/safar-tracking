@@ -14,6 +14,7 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
 import com.konvoiku.touring.model.AdminRoomOverview
 import com.konvoiku.touring.model.AdminUserSummary
 import com.konvoiku.touring.model.AssistantChatMessage
@@ -684,7 +685,8 @@ class FirestoreConvoyRepository {
             val monthKey = SubscriptionPlanCatalog.currentUtcMonthKey(nowMs)
             val usageId = "${leaderUid}_$monthKey"
             val usageRef = db.collection("room_creation_usage").document(usageId)
-            val usageSnap = runCatching { usageRef.get().await() }.getOrNull()
+            val usageSnap = runCatching { usageRef.get(Source.SERVER).await() }
+                .getOrElse { runCatching { usageRef.get().await() }.getOrNull() }
             val currentMonthCount = (usageSnap?.getLong("roomsCreatedCount") ?: 0L).toInt().coerceAtLeast(0)
 
             val maxPerMonth = entitlements.maxRoomsPerMonth
@@ -696,19 +698,23 @@ class FirestoreConvoyRepository {
 
             val maxConcurrent = entitlements.maxConcurrentActiveRooms
             if (maxConcurrent != null) {
-                val activeOwnedSnap = db.collection("rooms")
-                    .whereEqualTo("leaderUid", leaderUid)
-                    .whereEqualTo("status", "ACTIVE")
-                    .get()
-                    .await()
-                val activeNonExpiredCount = activeOwnedSnap.documents.count { doc ->
-                    val exp = doc.getLong("expiresAtMs") ?: 0L
-                    exp <= 0L || exp > nowMs
-                }
-                if (activeNonExpiredCount >= maxConcurrent) {
-                    throw IllegalStateException(
-                        "Paket ${entitlements.name} hanya mendukung maksimal $maxConcurrent room aktif bersamaan. Akhiri room lama terlebih dahulu atau upgrade paket."
-                    )
+                val activeOwnedSnap = runCatching {
+                    db.collection("rooms")
+                        .whereEqualTo("leaderUid", leaderUid)
+                        .whereEqualTo("status", "ACTIVE")
+                        .get()
+                        .await()
+                }.getOrNull()
+                if (activeOwnedSnap != null) {
+                    val activeNonExpiredCount = activeOwnedSnap.documents.count { doc ->
+                        val exp = doc.getLong("expiresAtMs") ?: 0L
+                        exp <= 0L || exp > nowMs
+                    }
+                    if (activeNonExpiredCount >= maxConcurrent) {
+                        throw IllegalStateException(
+                            "Paket ${entitlements.name} hanya mendukung maksimal $maxConcurrent room aktif bersamaan. Akhiri room lama terlebih dahulu atau upgrade paket."
+                        )
+                    }
                 }
             }
 
@@ -799,7 +805,6 @@ class FirestoreConvoyRepository {
                 batch.set(
                     usageRef,
                     mapOf(
-                        "usageId" to usageId,
                         "uid" to leaderUid,
                         "monthKey" to monthKey,
                         "roomsCreatedCount" to 1,
@@ -1933,6 +1938,9 @@ class FirestoreConvoyRepository {
         val user = getAuth()?.currentUser ?: return false
         return isAdminEmail(user.email) && user.isEmailVerified
     }
+
+    fun isRegisteredEmailVerified(): Boolean =
+        getAuth()?.currentUser?.isEmailVerified == true
 
     fun subscribeToGlobalAppConfig(onUpdate: (GlobalAppConfig) -> Unit): () -> Unit {
         val db = getFirestore() ?: return {}

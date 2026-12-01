@@ -2663,14 +2663,25 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         onSuccess()
                     }
                 } else {
-                    val reason = createResult.exceptionOrNull()?.localizedMessage
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { " ($it)" }
-                        .orEmpty()
+                    val rawReason = createResult.exceptionOrNull()?.localizedMessage.orEmpty()
+                    val upperReason = rawReason.uppercase()
+                    val isPermDenied = upperReason.contains("PERMISSION_DENIED") ||
+                        upperReason.contains("PERMISSION-DENIED") ||
+                        upperReason.contains("MISSING OR INSUFFICIENT PERMISSIONS")
+                    val friendlyError = when {
+                        isPermDenied && !syncRepo.isVerifiedAdminSession() && _uiState.value.authUserEmail.isNotBlank() && !syncRepo.isRegisteredEmailVerified() ->
+                            "Gagal membuat room (Izin Ditolak): Email Anda belum terverifikasi. Masuk dengan Google agar akun terverifikasi."
+                        isPermDenied ->
+                            "Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google yang terdaftar sebagai Ketua Rombongan dan jam perangkat sesuai waktu aktual."
+                        rawReason.isNotBlank() ->
+                            "Gagal membuat room di server cloud ($rawReason). Periksa koneksi internet Anda lalu coba lagi."
+                        else ->
+                            "Gagal membuat room di server cloud. Periksa koneksi internet Anda lalu coba lagi."
+                    }
                     _uiState.update {
                         it.copy(
                             isCreatingRoom = false,
-                            roomSetupError = "Gagal membuat room di server cloud$reason. Periksa koneksi internet Anda lalu coba lagi."
+                            roomSetupError = friendlyError
                         )
                     }
                 }

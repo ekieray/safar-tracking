@@ -3545,6 +3545,12 @@ export default function App() {
     try {
       const cloudUser = authUser ?? (await ensureCloudSignedInUser());
       setAuthUser(cloudUser);
+      if (!cloudUser.emailVerified && !isVerifiedAdminSession(cloudUser)) {
+        setCreateRoomError(
+          'Akun email belum terverifikasi di Firebase sehingga server menolak pembuatan room. Silakan Masuk dengan Google (otomatis terverifikasi) atau verifikasi email Anda terlebih dahulu.'
+        );
+        return;
+      }
       const stops = getEffectiveDestinationStops(effectiveConfig).slice(
         0,
         planEntitlements.maxDestinationStops
@@ -3634,11 +3640,29 @@ export default function App() {
         upperMsg.includes('ADMIN_ONLY_OPERATION') ||
         upperMsg.includes('ADMIN-RESTRICTED-OPERATION') ||
         upperMsg.includes('PASSWORD_LOGIN_DISABLED');
-      const finalErrMsg = isAuthDisabled
-        ? 'Mode Tamu Cloud belum diaktifkan di Firebase Console. Silakan Masuk Google untuk Grup Cloud Live, atau klik "Buat Grup Lokal (Offline / Demo)" di bawah.'
-        : err instanceof Error
+      const isPermDenied =
+        upperMsg.includes('PERMISSION_DENIED') ||
+        upperMsg.includes('PERMISSION-DENIED') ||
+        upperMsg.includes('MISSING OR INSUFFICIENT PERMISSIONS');
+      let finalErrMsg =
+        err instanceof Error
           ? err.message
           : 'Gagal terhubung ke Firebase Firestore. Periksa koneksi internet dan coba lagi.';
+      if (isAuthDisabled) {
+        finalErrMsg =
+          'Mode Tamu Cloud belum diaktifkan di Firebase Console. Silakan Masuk Google untuk Grup Cloud Live, atau klik "Buat Grup Lokal (Offline / Demo)" di bawah.';
+      } else if (isPermDenied) {
+        if (authUser && !authUser.emailVerified) {
+          finalErrMsg =
+            'Gagal membuat room (Izin Ditolak): Email akun Anda belum terverifikasi. Masuk dengan Google agar terverifikasi otomatis.';
+        } else if (!isAdminEmailAddress(authUser?.email) && !isRegisteredTourLeader) {
+          finalErrMsg =
+            'Gagal membuat room (Izin Ditolak): Email Anda belum terdaftar di daftar Ketua Rombongan oleh Admin.';
+        } else {
+          finalErrMsg =
+            'Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google terdaftar, kuota room aktif belum penuh, dan jam perangkat sesuai waktu aktual.';
+        }
+      }
       setCreateRoomError(finalErrMsg);
       if (
         rawMsg.includes('Batas pembuatan room') ||

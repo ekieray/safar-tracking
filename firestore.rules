@@ -29,7 +29,8 @@ service cloud.firestore {
 
     function isAdminEmail() {
       return isSignedIn() &&
-        request.auth.token.email == 'ekie.ray@gmail.com' &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ekie.ray@gmail.com' &&
         request.auth.token.email_verified == true;
     }
 
@@ -46,28 +47,31 @@ service cloud.firestore {
       return isSignedIn() &&
         request.auth.token.email is string &&
         request.auth.token.email_verified == true &&
-        exists(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower()));
+        exists(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower())) &&
+        get(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower())).data.active == true;
+    }
+
+    function isPaidSubDocActive(subData) {
+      return subData.status == 'ACTIVE' &&
+        subData.planTier in ['MONTHLY', 'ANNUAL'] &&
+        (subData.expiresAtMs == 0 || subData.expiresAtMs > request.time.toMillis());
+    }
+
+    function isAnnualSubDocActive(subData) {
+      return subData.status == 'ACTIVE' &&
+        subData.planTier == 'ANNUAL' &&
+        (subData.expiresAtMs == 0 || subData.expiresAtMs > request.time.toMillis());
     }
 
     function hasActivePaidSubscription(userId) {
       return exists(/databases/$(database)/documents/subscriptions/$(userId)) &&
-        get(/databases/$(database)/documents/subscriptions/$(userId)).data.status == 'ACTIVE' &&
-        get(/databases/$(database)/documents/subscriptions/$(userId)).data.planTier in ['MONTHLY', 'ANNUAL'] &&
-        (
-          get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAtMs == 0 ||
-          get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAtMs > request.time.toMillis()
-        );
+        isPaidSubDocActive(get(/databases/$(database)/documents/subscriptions/$(userId)).data);
     }
 
     function hasActiveAnnualSubscription(userId) {
       return isAdmin() || (
         exists(/databases/$(database)/documents/subscriptions/$(userId)) &&
-        get(/databases/$(database)/documents/subscriptions/$(userId)).data.status == 'ACTIVE' &&
-        get(/databases/$(database)/documents/subscriptions/$(userId)).data.planTier == 'ANNUAL' &&
-        (
-          get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAtMs == 0 ||
-          get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAtMs > request.time.toMillis()
-        )
+        isAnnualSubDocActive(get(/databases/$(database)/documents/subscriptions/$(userId)).data)
       );
     }
 
@@ -982,7 +986,8 @@ service cloud.firestore {
     match /room_creation_usage/{usageId} {
       allow get: if isValidUsageId(usageId) && isSignedIn() && (
         isAdmin() ||
-        usageId[0:request.auth.uid.size() + 1] == request.auth.uid + '_'
+        (usageId.size() > request.auth.uid.size() &&
+          usageId[0:request.auth.uid.size() + 1] == request.auth.uid + '_')
       );
       allow list: if isAdminEmail();
       allow create: if isValidUsageId(usageId) && isSignedIn() &&
@@ -1000,10 +1005,10 @@ service cloud.firestore {
         incoming().roomsCreatedCount == existing().roomsCreatedCount + 1 &&
         incoming().updatedAt == request.time &&
         (
+          incoming().roomsCreatedCount <= 3 ||
           isAdmin() ||
-          hasActiveAnnualSubscription(request.auth.uid) ||
-          (hasActivePaidSubscription(request.auth.uid) && incoming().roomsCreatedCount <= 15) ||
-          incoming().roomsCreatedCount <= 3
+          (incoming().roomsCreatedCount <= 15 && hasActivePaidSubscription(request.auth.uid)) ||
+          hasActiveAnnualSubscription(request.auth.uid)
         );
       allow delete: if isValidUsageId(usageId) && isAdmin();
     }
@@ -1165,7 +1170,7 @@ service cloud.firestore {
     // Shared Convoy Rooms
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidRoomId(roomId);
-      allow list: if isAdminEmail();
+      allow list: if isAdminEmail() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
         (isAdmin() || isRegisteredTourLeader()) &&
         isValidConvoyRoom(incoming(), roomId) &&
@@ -1179,23 +1184,24 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/room_creation_usage/$(request.auth.uid + '_' + currentUtcMonthKey())).data.lastRoomId == roomId
         ) &&
         (
-          !isFreeTierUser(request.auth.uid) ||
           (
             incoming().ownerPlanTier == 'FREE' &&
             incoming().maxMembersAllowed == 5 &&
             incoming().memberCount == 1 &&
-            incoming().expiresAtMs >= request.time.toMillis() + 39600000 &&
-            incoming().expiresAtMs <= request.time.toMillis() + 45000000 &&
+            incoming().expiresAtMs >= request.time.toMillis() + 32400000 &&
+            incoming().expiresAtMs <= request.time.toMillis() + 54000000 &&
             (!('destinationStops' in incoming()) || incoming().destinationStops.size() <= 1)
-          )
-        ) &&
-        (
-          hasActiveAnnualSubscription(request.auth.uid) ||
-          !hasActivePaidSubscription(request.auth.uid) ||
+          ) ||
           (
-            incoming().ownerPlanTier in ['FREE', 'MONTHLY'] &&
+            incoming().ownerPlanTier == 'MONTHLY' &&
             incoming().maxMembersAllowed <= 50 &&
-            incoming().memberCount == 1
+            incoming().memberCount == 1 &&
+            (isAdmin() || hasActivePaidSubscription(request.auth.uid))
+          ) ||
+          (
+            incoming().ownerPlanTier == 'ANNUAL' &&
+            incoming().memberCount == 1 &&
+            hasActiveAnnualSubscription(request.auth.uid)
           )
         );
       allow update: if isSignedIn() && isValidRoomId(roomId) &&

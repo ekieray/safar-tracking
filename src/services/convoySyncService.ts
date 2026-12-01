@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -354,7 +355,7 @@ export async function createSyncedRoom(params: {
   let currentRoomsCreated = 0;
   let usageExists = false;
   try {
-    const usageSnap = await getDoc(usageRef);
+    const usageSnap = await getDocFromServer(usageRef).catch(() => getDoc(usageRef));
     usageExists = usageSnap.exists();
     if (usageExists) {
       currentRoomsCreated = Math.max(0, Number(usageSnap.data()?.roomsCreatedCount ?? 0));
