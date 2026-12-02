@@ -336,7 +336,7 @@ export async function createSyncedRoom(params: {
   if (auth.currentUser) {
     try {
       await auth.currentUser.reload();
-      await auth.currentUser.getIdToken(!auth.currentUser.emailVerified);
+      await auth.currentUser.getIdToken(true);
     } catch {
       // ignore token reload hiccup and proceed with active session
     }
@@ -443,65 +443,91 @@ export async function createSyncedRoom(params: {
   );
 
   const roomPath = `rooms/${roomId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rooms', roomId), {
-      roomId,
-      roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
-      leaderUid,
-      coMutawwifUids: [],
-      coLeaderUid: '',
-      actingLeaderUid: leaderUid,
-      leaderTroubleActive: false,
-      leaderTroubleReason: '',
-      destinationName: (routeConfig.destinationName.trim() || 'Titik Tujuan').slice(0, 120),
-      destinationAddress: (
-        routeConfig.destinationAddress.trim() ||
-        `${dest.latitude.toFixed(4)}, ${dest.longitude.toFixed(4)}`
-      ).slice(0, 240),
-      ...(destinationStops.length > 0 ? { destinationStops } : {}),
-      destLat: dest.latitude,
-      destLng: dest.longitude,
-      originName: (routeConfig.originName || 'Titik Keberangkatan').slice(0, 120),
-      originAddress: (routeConfig.originAddress || `${origin.latitude.toFixed(4)}, ${origin.longitude.toFixed(4)}`).slice(0, 240),
-      originLat: origin.latitude,
-      originLng: origin.longitude,
-      encodedPolyline,
-      routePreference,
-      routeInstructions,
-      totalRouteMeters: Math.max(100, Math.min(5000000, Math.round(routeConfig.totalRouteMeters))),
-      estimatedDurationMillis: Math.max(0, Math.min(604800000, Math.round(routeConfig.estimatedDurationMillis ?? 0))),
-      offRouteToleranceMeters: Math.max(10, Math.min(5000, Math.round(routeConfig.offRouteToleranceMeters))),
-      maxStragglerDistanceMeters: Math.max(100, Math.min(50000, Math.round(routeConfig.maxStragglerDistanceMeters))),
-      soundAlertEnabled: Boolean(routeConfig.soundAlertEnabled),
-      status: 'ACTIVE',
-      ownerPlanTier: effectiveTier,
-      maxMembersAllowed: entitlements.maxMembersPerRoom,
-      memberCount: 1,
-      expiresAtMs,
-      sosActive: false,
-      sosSenderUid: '',
-      sosSenderName: '',
-      sosSenderVehicle: '',
-      sosLat: 0,
-      sosLng: 0,
-      sosLocationText: '',
-      sosTriggeredAtLabel: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  const roomPayload = {
+    roomId,
+    roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
+    leaderUid,
+    coMutawwifUids: [],
+    coLeaderUid: '',
+    actingLeaderUid: leaderUid,
+    leaderTroubleActive: false,
+    leaderTroubleReason: '',
+    destinationName: (routeConfig.destinationName.trim() || 'Titik Tujuan').slice(0, 120),
+    destinationAddress: (
+      routeConfig.destinationAddress.trim() ||
+      `${dest.latitude.toFixed(4)}, ${dest.longitude.toFixed(4)}`
+    ).slice(0, 240),
+    ...(destinationStops.length > 0 ? { destinationStops } : {}),
+    destLat: dest.latitude,
+    destLng: dest.longitude,
+    originName: (routeConfig.originName || 'Titik Keberangkatan').slice(0, 120),
+    originAddress: (
+      routeConfig.originAddress ||
+      `${origin.latitude.toFixed(4)}, ${origin.longitude.toFixed(4)}`
+    ).slice(0, 240),
+    originLat: origin.latitude,
+    originLng: origin.longitude,
+    encodedPolyline,
+    routePreference,
+    routeInstructions,
+    totalRouteMeters: Math.max(100, Math.min(5000000, Math.round(routeConfig.totalRouteMeters))),
+    estimatedDurationMillis: Math.max(
+      0,
+      Math.min(604800000, Math.round(routeConfig.estimatedDurationMillis ?? 0))
+    ),
+    offRouteToleranceMeters: Math.max(
+      10,
+      Math.min(5000, Math.round(routeConfig.offRouteToleranceMeters))
+    ),
+    maxStragglerDistanceMeters: Math.max(
+      100,
+      Math.min(50000, Math.round(routeConfig.maxStragglerDistanceMeters))
+    ),
+    soundAlertEnabled: Boolean(routeConfig.soundAlertEnabled),
+    status: 'ACTIVE',
+    ownerPlanTier: effectiveTier,
+    maxMembersAllowed: entitlements.maxMembersPerRoom,
+    memberCount: 1,
+    expiresAtMs,
+    sosActive: false,
+    sosSenderUid: '',
+    sosSenderName: '',
+    sosSenderVehicle: '',
+    sosLat: 0,
+    sosLng: 0,
+    sosLocationText: '',
+    sosTriggeredAtLabel: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const usagePayload = {
+    uid: leaderUid,
+    monthKey,
+    roomsCreatedCount: currentRoomsCreated + 1,
+    lastRoomId: roomId,
+    updatedAt: serverTimestamp(),
+  };
 
-    batch.set(usageRef, {
-      uid: leaderUid,
-      monthKey,
-      roomsCreatedCount: currentRoomsCreated + 1,
-      lastRoomId: roomId,
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${roomPath}+usage(${usageId})`);
+  if (isAdminUser) {
+    try {
+      await setDoc(doc(db, 'rooms', roomId), roomPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, roomPath);
+    }
+    try {
+      await setDoc(usageRef, usagePayload);
+    } catch {
+      // non-blocking for verified admin
+    }
+  } else {
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', roomId), roomPayload);
+      batch.set(usageRef, usagePayload);
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${roomPath}+usage(${usageId})`);
+    }
   }
 
   const memberPath = `rooms/${roomId}/members/${leaderUid}`;

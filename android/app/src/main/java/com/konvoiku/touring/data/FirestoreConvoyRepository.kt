@@ -666,14 +666,15 @@ class FirestoreConvoyRepository {
                 throw IllegalStateException("Akun tamu tidak dapat membuat room. Masuk dengan akun Google yang terdaftar.")
             }
             runCatching { authUser.reload().await() }
-            runCatching { authUser.getIdToken(!authUser.isEmailVerified).await() }
+            runCatching { authUser.getIdToken(true).await() }
             val refreshedUser = getAuth()?.currentUser ?: authUser
+            val effectiveLeaderUid = refreshedUser.uid.ifBlank { leaderUid }
             val leaderEmail = refreshedUser.email.orEmpty().trim().lowercase(Locale.ROOT)
             val isAdmin = isAdminEmail(leaderEmail) && refreshedUser.isEmailVerified
 
             val nowMs = System.currentTimeMillis()
             val subSnap = if (isAdmin) null else runCatching {
-                db.collection("subscriptions").document(leaderUid).get().await()
+                db.collection("subscriptions").document(effectiveLeaderUid).get().await()
             }.getOrNull()
             val mySub = if (subSnap != null && subSnap.exists()) {
                 UserSubscription(
@@ -682,7 +683,7 @@ class FirestoreConvoyRepository {
                     status = SubscriptionStatus.fromId(subSnap.getString("status")),
                     startedAtMs = subSnap.getLong("startedAtMs") ?: 0L,
                     expiresAtMs = subSnap.getLong("expiresAtMs") ?: 0L,
-                    assignedByEmail = subSnap.getString("assignedByEmail").orEmpty(),
+                    assignedByEmail = subSnap.getString("assignedByEmail") ?: subSnap.getString("email").orEmpty(),
                     note = subSnap.getString("note").orEmpty(),
                     updatedAtMs = subSnap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )
@@ -692,7 +693,7 @@ class FirestoreConvoyRepository {
             val entitlements = SubscriptionPlanCatalog.entitlements(effectiveTier)
 
             val monthKey = SubscriptionPlanCatalog.currentUtcMonthKey(nowMs)
-            val usageId = "${leaderUid}_$monthKey"
+            val usageId = "${effectiveLeaderUid}_$monthKey"
             val usageRef = db.collection("room_creation_usage").document(usageId)
             val usageSnap = try {
                 usageRef.get(Source.SERVER).await()
@@ -719,7 +720,7 @@ class FirestoreConvoyRepository {
             if (maxConcurrent != null) {
                 val activeOwnedSnap = runCatching {
                     db.collection("rooms")
-                        .whereEqualTo("leaderUid", leaderUid)
+                        .whereEqualTo("leaderUid", effectiveLeaderUid)
                         .whereEqualTo("status", "ACTIVE")
                         .get()
                         .await()
@@ -776,14 +777,15 @@ class FirestoreConvoyRepository {
             val expiresAtMs = entitlements.roomDurationLimitHours?.let { hrs ->
                 nowMs + hrs.toLong() * 3_600_000L
             } ?: 0L
+            val compactInstructions = GeoUtils.compactInstructionsForSync(routeConfig.routeInstructions)
 
             val roomData = hashMapOf<String, Any>(
                 "roomId" to cleanRoomId,
                 "roomTitle" to roomTitle.trim().ifBlank { "Rombongan Safar" }.take(100),
-                "leaderUid" to leaderUid,
+                "leaderUid" to effectiveLeaderUid,
                 "coMutawwifUids" to emptyList<String>(),
                 "coLeaderUid" to "",
-                "actingLeaderUid" to leaderUid,
+                "actingLeaderUid" to effectiveLeaderUid,
                 "leaderTroubleActive" to false,
                 "leaderTroubleReason" to "",
                 "ownerPlanTier" to effectiveTier.id,
@@ -801,7 +803,7 @@ class FirestoreConvoyRepository {
                 "originLng" to safeOriginLng,
                 "encodedPolyline" to encoded,
                 "routePreference" to routeConfig.routePreference.id,
-                "routeInstructions" to GeoUtils.compactInstructionsForSync(routeConfig.routeInstructions),
+                "routeInstructions" to compactInstructions,
                 "totalRouteMeters" to routeConfig.totalRouteMeters.coerceIn(100, 5_000_000),
                 "estimatedDurationMillis" to routeConfig.estimatedDurationMillis.coerceIn(0L, 604_800_000L),
                 "offRouteToleranceMeters" to routeConfig.offRouteToleranceMeters.coerceIn(10, 5000),
@@ -819,24 +821,39 @@ class FirestoreConvoyRepository {
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            val batch = db.batch()
-            batch.set(db.collection("rooms").document(cleanRoomId), roomData)
-            batch.set(
-                usageRef,
-                mapOf(
-                    "uid" to leaderUid,
-                    "monthKey" to monthKey,
-                    "roomsCreatedCount" to (currentMonthCount + 1),
-                    "lastRoomId" to cleanRoomId,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val usageData = mapOf(
+                "uid" to effectiveLeaderUid,
+                "monthKey" to monthKey,
+                "roomsCreatedCount" to (currentMonthCount + 1),
+                "lastRoomId" to cleanRoomId,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
-            try {
-                batch.commit().await()
-            } catch (batchErr: Throwable) {
-                val ctxInfo =
-                    "[Step: rooms+usage batch | roomId=$cleanRoomId | uid=$leaderUid | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin | tier=${effectiveTier.id} | usageExists=${usageSnap?.exists() == true} | usageCount=$currentMonthCount | stops=${stopsPayload.size}]"
-                throw IllegalStateException("$ctxInfo ${batchErr.localizedMessage ?: batchErr.message}", batchErr)
+            val diagMeta =
+                "roomId=$cleanRoomId | uid=$effectiveLeaderUid | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin | tier=${effectiveTier.id} | usageExists=${usageSnap?.exists() == true} | usageCount=$currentMonthCount | stops=${stopsPayload.size} | instr=${compactInstructions.size} | poly=${encoded.length} | pref=${routeConfig.routePreference.id} | keys=${roomData.keys.size}"
+            if (isAdmin) {
+                try {
+                    db.collection("rooms").document(cleanRoomId).set(roomData).await()
+                } catch (roomErr: Throwable) {
+                    throw IllegalStateException(
+                        "[Step: rooms.set | $diagMeta] ${roomErr.localizedMessage ?: roomErr.message}",
+                        roomErr
+                    )
+                }
+                runCatching {
+                    usageRef.set(usageData).await()
+                }
+            } else {
+                val batch = db.batch()
+                batch.set(db.collection("rooms").document(cleanRoomId), roomData)
+                batch.set(usageRef, usageData)
+                try {
+                    batch.commit().await()
+                } catch (batchErr: Throwable) {
+                    throw IllegalStateException(
+                        "[Step: rooms+usage batch | $diagMeta] ${batchErr.localizedMessage ?: batchErr.message}",
+                        batchErr
+                    )
+                }
             }
 
             val memberData = hashMapOf(
@@ -2076,7 +2093,7 @@ class FirestoreConvoyRepository {
                         status = SubscriptionStatus.fromId(snap.getString("status")),
                         startedAtMs = snap.getLong("startedAtMs") ?: 0L,
                         expiresAtMs = snap.getLong("expiresAtMs") ?: 0L,
-                        assignedByEmail = snap.getString("assignedByEmail").orEmpty(),
+                        assignedByEmail = snap.getString("assignedByEmail") ?: snap.getString("email").orEmpty(),
                         note = snap.getString("note").orEmpty(),
                         updatedAtMs = snap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                     )
@@ -2129,7 +2146,9 @@ class FirestoreConvoyRepository {
         planTier: PlanTier,
         durationDays: Int,
         adminEmail: String,
-        note: String = ""
+        note: String = "",
+        targetEmail: String = "",
+        adminUid: String = ""
     ): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
@@ -2138,6 +2157,14 @@ class FirestoreConvoyRepository {
             return Result.failure(IllegalArgumentException("UID pengguna tidak valid."))
         }
         return runCatching {
+            val authUser = getAuth()?.currentUser
+            if (authUser != null) {
+                runCatching { authUser.getIdToken(true).await() }
+            }
+            val cleanAdminUid = adminUid.trim().ifBlank { authUser?.uid.orEmpty() }
+            if (cleanAdminUid.isBlank()) {
+                throw IllegalStateException("Sesi admin belum aktif. Silakan masuk ulang sebagai Admin.")
+            }
             val nowMs = System.currentTimeMillis()
             val expiresAtMs = when (planTier) {
                 PlanTier.FREE -> 0L
@@ -2146,14 +2173,20 @@ class FirestoreConvoyRepository {
                     nowMs + safeDays.toLong() * 24L * 60L * 60L * 1000L
                 }
             }
+            val safeNote = note.trim().ifBlank {
+                "Diatur oleh ${adminEmail.trim().lowercase(Locale.ROOT).ifBlank { ADMIN_EMAIL }}"
+            }.take(200)
             val payload = hashMapOf<String, Any>(
                 "uid" to cleanUid,
+                "email" to targetEmail.trim().lowercase(Locale.ROOT).take(160),
                 "planTier" to planTier.id,
                 "status" to SubscriptionStatus.ACTIVE.id,
                 "startedAtMs" to nowMs,
                 "expiresAtMs" to expiresAtMs,
-                "assignedByEmail" to adminEmail.trim().lowercase(Locale.ROOT).take(160),
-                "note" to note.trim().take(200),
+                "autoRenew" to false,
+                "paymentSource" to "ADMIN_MANUAL",
+                "note" to safeNote,
+                "updatedByUid" to cleanAdminUid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("subscriptions").document(cleanUid).set(payload).await()
@@ -2248,7 +2281,7 @@ class FirestoreConvoyRepository {
                     status = SubscriptionStatus.fromId(doc.getString("status")),
                     startedAtMs = doc.getLong("startedAtMs") ?: 0L,
                     expiresAtMs = doc.getLong("expiresAtMs") ?: 0L,
-                    assignedByEmail = doc.getString("assignedByEmail").orEmpty(),
+                    assignedByEmail = doc.getString("assignedByEmail") ?: doc.getString("email").orEmpty(),
                     note = doc.getString("note").orEmpty(),
                     updatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )

@@ -5639,19 +5639,27 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun adminAssignUserSubscription(targetUid: String, planTier: PlanTier, durationDays: Int) {
         if (!syncRepo.isVerifiedAdminSession()) return
+        val adminUid = syncRepo.currentUid().orEmpty()
         val adminEmail = syncRepo.currentUserEmail().ifBlank { FirestoreConvoyRepository.ADMIN_EMAIL }
+        val targetEmail = _uiState.value.adminUsers.firstOrNull { it.uid == targetUid }?.email
+            ?: _uiState.value.adminPresenceList.firstOrNull { it.uid == targetUid }?.email
+            ?: ""
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingAdminSubscriptionUid = targetUid, adminMonitorError = null) }
             val result = syncRepo.adminSaveUserSubscription(
                 targetUid = targetUid,
                 planTier = planTier,
                 durationDays = durationDays,
-                adminEmail = adminEmail
+                adminEmail = adminEmail,
+                targetEmail = targetEmail,
+                adminUid = adminUid
             )
             _uiState.update { state ->
                 state.copy(
                     isSavingAdminSubscriptionUid = null,
-                    adminMonitorError = result.exceptionOrNull()?.message
+                    adminMonitorError = result.exceptionOrNull()?.let { err ->
+                        "Gagal mengatur paket langganan: ${err.localizedMessage ?: err.message ?: "Coba lagi"}"
+                    }
                 )
             }
         }

@@ -20,11 +20,16 @@ enum class PlanTier(val id: String, val displayName: String) {
 enum class SubscriptionStatus(val id: String) {
     ACTIVE("ACTIVE"),
     EXPIRED("EXPIRED"),
-    CANCELLED("CANCELLED");
+    CANCELLED("CANCELED");
 
     companion object {
-        fun fromId(raw: String?): SubscriptionStatus =
-            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: ACTIVE
+        fun fromId(raw: String?): SubscriptionStatus {
+            val norm = raw?.trim().orEmpty()
+            if (norm.equals("CANCELLED", ignoreCase = true) || norm.equals("CANCELED", ignoreCase = true)) {
+                return CANCELLED
+            }
+            return entries.firstOrNull { it.id.equals(norm, ignoreCase = true) } ?: ACTIVE
+        }
     }
 }
 
