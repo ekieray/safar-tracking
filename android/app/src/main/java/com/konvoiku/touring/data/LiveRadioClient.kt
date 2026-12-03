@@ -39,11 +39,13 @@ class LiveRadioClient(
 ) {
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private const val CHUNK_BYTES = 3_200 // 1600 samples * 2 bytes (100ms capture)
+        private const val CHUNK_BYTES = 1_600 // 800 samples * 2 bytes (50ms low-latency capture)
         private const val BASE_RECONNECT_DELAY_MS = 2_500L
         private const val MAX_RECONNECT_DELAY_MS = 30_000L
-        private const val RECEIVER_IDLE_MS = 650L
-        private const val SPEECH_RMS_THRESHOLD = 380.0
+        private const val RECEIVER_IDLE_MS = 600L
+        private const val SPEECH_RMS_THRESHOLD = 460.0
+        private const val RX_PREBUFFER_CHUNKS = 2 // ~100ms jitter pre-buffer before burst playback
+        private const val RX_MAX_QUEUED_CHUNKS = 7 // ~350ms max burst queue
         private const val ULAW_BIAS = 0x84
         private const val ULAW_CLIP = 32635
 
@@ -93,6 +95,10 @@ class LiveRadioClient(
     private var noiseSuppressor: NoiseSuppressor? = null
 
     private var audioTrack: AudioTrack? = null
+    private val rxPendingQueue = ArrayDeque<ByteArray>()
+    private var rxBurstActive = false
+    private var rxLastChunkAtMs = 0L
+    private var rxLpState = 0.0
 
     fun updateSession(
         roomId: String,
@@ -535,24 +541,24 @@ class LiveRadioClient(
             }
             return false
         }
-        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 3)
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize
-            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                ?: AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 4)
+        // Prefer VOICE_RECOGNITION over VOICE_COMMUNICATION to avoid OEM telephony DSP crackles when playing via USAGE_MEDIA
+        val recorder = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        ).firstNotNullOfOrNull { source ->
+            try {
+                AudioRecord(
+                    source,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     bufferSize
-                )
-        } catch (_: Throwable) {
-            null
+                ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            } catch (_: Throwable) {
+                null
+            }
         }
 
         if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
@@ -583,9 +589,13 @@ class LiveRadioClient(
 
         val thread = Thread {
             val chunk = ByteArray(CHUNK_BYTES)
+            val filteredChunk = ByteArray(CHUNK_BYTES)
             val ulawBuf = ByteArray(CHUNK_BYTES / 2)
             var txSpeakingActive = false
             var lastSpeechMs = 0L
+            var dcPrevX = 0.0
+            var dcPrevY = 0.0
+            var fadeInRemaining = 0
             runCatching { recorder.startRecording() }.onFailure {
                 isTxRunning.set(false)
                 return@Thread
@@ -602,12 +612,29 @@ class LiveRadioClient(
                 }
                 val evenBytes = filled - (filled % 2)
                 if (evenBytes > 0 && isTxRunning.get()) {
+                    // Apply 140Hz DC-blocker / high-pass filter before RMS & encoding
+                    val sampleCount = evenBytes / 2
+                    var sumSq = 0.0
+                    for (i in 0 until sampleCount) {
+                        val lo = chunk[i * 2].toInt() and 0xFF
+                        val hi = chunk[i * 2 + 1].toInt()
+                        val raw = ((hi shl 8) or lo).toDouble()
+                        val filtered = raw - dcPrevX + 0.945 * dcPrevY
+                        dcPrevX = raw
+                        dcPrevY = filtered
+                        val clamped = filtered.coerceIn(-32000.0, 32000.0).toInt()
+                        sumSq += clamped.toDouble() * clamped.toDouble()
+                        filteredChunk[i * 2] = (clamped and 0xFF).toByte()
+                        filteredChunk[i * 2 + 1] = ((clamped shr 8) and 0xFF).toByte()
+                    }
+
                     val now = System.currentTimeMillis()
-                    val rms = computePcm16Rms(chunk, evenBytes)
+                    val rms = if (sampleCount > 0) kotlin.math.sqrt(sumSq / sampleCount) else 0.0
                     if (rms >= SPEECH_RMS_THRESHOLD) {
                         lastSpeechMs = now
                         if (!txSpeakingActive) {
                             txSpeakingActive = true
+                            fadeInRemaining = 128 // 8 ms fade-in at 16 kHz
                             synchronized(stateLock) {
                                 currentState = currentState.copy(isTransmitterSpeaking = true)
                                 emitStateLocked()
@@ -622,10 +649,22 @@ class LiveRadioClient(
                         }
                         sendSpeakingFrame(false)
                     }
-                    // DTX silence suppression + G.711 u-law 8-bit compression (50% payload)
+                    // DTX silence suppression + smooth startup ramp + G.711 u-law 8-bit compression
                     if (txSpeakingActive) {
-                        val sampleCount = evenBytes / 2
-                        encodePcm16ToUlaw(chunk, sampleCount, ulawBuf)
+                        if (fadeInRemaining > 0) {
+                            for (i in 0 until sampleCount) {
+                                if (fadeInRemaining <= 0) break
+                                val lo = filteredChunk[i * 2].toInt() and 0xFF
+                                val hi = filteredChunk[i * 2 + 1].toInt()
+                                val s = ((hi shl 8) or lo).toDouble()
+                                val factor = (128 - fadeInRemaining + 1) / 128.0
+                                val ramped = (s * factor).toInt()
+                                filteredChunk[i * 2] = (ramped and 0xFF).toByte()
+                                filteredChunk[i * 2 + 1] = ((ramped shr 8) and 0xFF).toByte()
+                                fadeInRemaining--
+                            }
+                        }
+                        encodePcm16ToUlaw(filteredChunk, sampleCount, ulawBuf)
                         val socket = synchronized(stateLock) { webSocket }
                         socket?.send(ulawBuf.toByteString(0, sampleCount))
                     }
@@ -688,7 +727,7 @@ class LiveRadioClient(
             }
             return false
         }
-        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 4)
+        val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES * 6)
         val track = runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -722,6 +761,14 @@ class LiveRadioClient(
         }
 
         audioTrack = track
+        runCatching {
+            audioWriteExecutor.execute {
+                rxPendingQueue.clear()
+                rxBurstActive = false
+                rxLastChunkAtMs = 0L
+                rxLpState = 0.0
+            }
+        }
         runCatching { track.play() }
         return true
     }
@@ -731,6 +778,14 @@ class LiveRadioClient(
         rxIdleFuture = null
         val track = audioTrack
         audioTrack = null
+        runCatching {
+            audioWriteExecutor.execute {
+                rxPendingQueue.clear()
+                rxBurstActive = false
+                rxLastChunkAtMs = 0L
+                rxLpState = 0.0
+            }
+        }
         if (track != null) {
             runCatching { track.pause() }
             runCatching { track.flush() }
@@ -769,6 +824,26 @@ class LiveRadioClient(
         return pcm
     }
 
+    private fun applyDeHissAndOptionalFadeIn(pcm: ByteArray, applyFadeIn: Boolean): ByteArray {
+        val sampleCount = pcm.size / 2
+        val fadeSamples = if (applyFadeIn) minOf(96, sampleCount) else 0 // 6 ms fade-in
+        for (i in 0 until sampleCount) {
+            val lo = pcm[i * 2].toInt() and 0xFF
+            val hi = pcm[i * 2 + 1].toInt()
+            val raw = ((hi shl 8) or lo).toDouble()
+            // Gentle 1-pole low-pass (~6 kHz @ 16 kHz) to smooth u-law quantization steps
+            rxLpState += 0.72 * (raw - rxLpState)
+            var out = rxLpState
+            if (fadeSamples > 0 && i < fadeSamples) {
+                out *= (i + 1).toDouble() / fadeSamples.toDouble()
+            }
+            val clamped = out.coerceIn(-32768.0, 32767.0).toInt()
+            pcm[i * 2] = (clamped and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((clamped shr 8) and 0xFF).toByte()
+        }
+        return pcm
+    }
+
     private fun playIncomingUlawChunk(ulaw: ByteArray) {
         if (ulaw.isEmpty()) return
         val pcm = decodeUlawToPcm16(ulaw)
@@ -799,8 +874,36 @@ class LiveRadioClient(
         runCatching {
             audioWriteExecutor.execute {
                 val activeTrack = audioTrack
-                if (activeTrack != null && activeTrack === track) {
-                    runCatching { activeTrack.write(pcm, 0, evenLen) }
+                if (activeTrack == null || activeTrack !== track) return@execute
+
+                val now = System.currentTimeMillis()
+                if (rxBurstActive && now - rxLastChunkAtMs > 350L) {
+                    rxBurstActive = false
+                    rxPendingQueue.clear()
+                    rxLpState = 0.0
+                }
+                rxLastChunkAtMs = now
+
+                if (!rxBurstActive) {
+                    rxPendingQueue.addLast(pcm)
+                    while (rxPendingQueue.size > RX_MAX_QUEUED_CHUNKS) {
+                        rxPendingQueue.removeFirst()
+                    }
+                    if (rxPendingQueue.size >= RX_PREBUFFER_CHUNKS) {
+                        rxBurstActive = true
+                        var isFirst = true
+                        while (rxPendingQueue.isNotEmpty()) {
+                            val queued = applyDeHissAndOptionalFadeIn(
+                                rxPendingQueue.removeFirst(),
+                                isFirst
+                            )
+                            isFirst = false
+                            runCatching { activeTrack.write(queued, 0, queued.size) }
+                        }
+                    }
+                } else {
+                    val smoothed = applyDeHissAndOptionalFadeIn(pcm, false)
+                    runCatching { activeTrack.write(smoothed, 0, smoothed.size) }
                 }
             }
         }

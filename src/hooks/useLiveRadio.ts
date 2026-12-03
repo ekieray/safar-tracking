@@ -108,12 +108,16 @@ export interface LiveRadioHookState {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = 1600; // 100 ms @ 16 kHz = 1600 bytes u-law (50% of PCM16)
-const SPEECH_RMS_THRESHOLD = 0.012;
-const SPEECH_HOLD_MS = 650;
+const CHUNK_SAMPLES = 800; // 50 ms @ 16 kHz = 800 bytes u-law (low latency, smooth jitter recovery)
+const SPEECH_RMS_THRESHOLD = 0.016;
+const SPEECH_HOLD_MS = 600;
 const PING_INTERVAL_MS = 45_000;
 const BASE_RECONNECT_MS = 2_500;
 const MAX_RECONNECT_MS = 30_000;
+
+const RX_RING_CAPACITY = 16000; // 1.0 s ring buffer @ 16 kHz
+const RX_PREBUFFER_SAMPLES = 1920; // 120 ms jitter cushion before playback starts
+const RX_MAX_BUFFER_SAMPLES = 5600; // 350 ms latency cap
 
 const ULAW_BIAS = 0x84;
 const ULAW_CLIP = 32635;
@@ -135,7 +139,7 @@ const ULAW_TO_FLOAT32 = (() => {
 
 function linearToUlawByte(sample: number): number {
   let s = sample | 0;
-  let sign = (s >> 8) & 0x80;
+  const sign = (s >> 8) & 0x80;
   if (sign !== 0) s = -s;
   if (s > ULAW_CLIP) s = ULAW_CLIP;
   s += ULAW_BIAS;
@@ -151,28 +155,70 @@ function linearToUlawByte(sample: number): number {
   return ~(sign | (exponent << 4) | mantissa) & 0xff;
 }
 
-function downsampleToInt16(input: Float32Array, inputRate: number): Int16Array {
+/**
+ * Anti-aliased fractional boxcar decimation from arbitrary `inputRate` to 16 kHz,
+ * carrying leftover tail samples across callbacks so zero samples are ever dropped.
+ */
+function resampleToTargetFloat(
+  input: Float32Array,
+  inputRate: number,
+  carryTail: Float32Array,
+  phaseOffset: number
+): { samples: Float32Array; nextTail: Float32Array; nextPhase: number } {
+  const combined =
+    carryTail.length > 0 ? new Float32Array(carryTail.length + input.length) : input;
+  if (carryTail.length > 0) {
+    combined.set(carryTail, 0);
+    combined.set(input, carryTail.length);
+  }
+
   if (inputRate === TARGET_SAMPLE_RATE) {
-    const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return out;
+    return {
+      samples: combined === input ? input.slice() : combined,
+      nextTail: new Float32Array(0),
+      nextPhase: 0,
+    };
   }
+
   const ratio = inputRate / TARGET_SAMPLE_RATE;
-  const outLength = Math.max(1, Math.floor(input.length / ratio));
-  const out = new Int16Array(outLength);
-  for (let i = 0; i < outLength; i++) {
-    const srcIdx = i * ratio;
-    const i0 = Math.floor(srcIdx);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = srcIdx - i0;
-    const sample = input[i0] + (input[i1] - input[i0]) * frac;
-    const clamped = Math.max(-1, Math.min(1, sample));
-    out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+  const usable = combined.length - phaseOffset;
+  const outLength = usable > 0 ? Math.floor(usable / ratio) : 0;
+  if (outLength <= 0) {
+    return {
+      samples: new Float32Array(0),
+      nextTail: combined === input ? input.slice() : combined,
+      nextPhase: phaseOffset,
+    };
   }
-  return out;
+
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = phaseOffset + i * ratio;
+    const end = phaseOffset + (i + 1) * ratio;
+    const iStart = Math.floor(start);
+    const iEnd = Math.min(combined.length - 1, Math.floor(end));
+
+    let sum = 0;
+    let weightSum = 0;
+    for (let j = iStart; j <= iEnd; j++) {
+      const segStart = Math.max(start, j);
+      const segEnd = Math.min(end, j + 1);
+      const w = segEnd - segStart;
+      if (w > 0) {
+        sum += combined[j] * w;
+        weightSum += w;
+      }
+    }
+    out[i] = weightSum > 0 ? sum / weightSum : combined[iStart];
+  }
+
+  const totalEnd = phaseOffset + outLength * ratio;
+  const consumed = Math.floor(totalEnd);
+  const nextPhase = totalEnd - consumed;
+  const remainingCount = combined.length - consumed;
+  const nextTail =
+    remainingCount > 0 ? combined.slice(consumed) : new Float32Array(0);
+  return { samples: out, nextTail, nextPhase };
 }
 
 export function useLiveRadio({
@@ -209,16 +255,29 @@ export function useLiveRadio({
   const userNameRef = useRef(userName);
   const clientIdRef = useRef(clientId);
 
-  // Transmitter audio capture refs (never persisted)
+  // Transmitter audio capture & DSP refs (never persisted)
   const txStreamRef = useRef<MediaStream | null>(null);
   const txAudioCtxRef = useRef<AudioContext | null>(null);
-  const txSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const txNodesRef = useRef<AudioNode[]>([]);
   const txProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const txSampleBufferRef = useRef<number[]>([]);
+  const txTailRef = useRef<Float32Array>(new Float32Array(0));
+  const txPhaseRef = useRef<number>(0);
+  const txDcPrevXRef = useRef<number>(0);
+  const txDcPrevYRef = useRef<number>(0);
+  const txFadeInRemainingRef = useRef<number>(0);
 
-  // Receiver audio playback refs (auto-plays without play button)
+  // Receiver jitter ring-buffer & native-rate playback refs
   const rxAudioCtxRef = useRef<AudioContext | null>(null);
-  const rxNextPlayTimeRef = useRef<number>(0);
+  const rxNodesRef = useRef<AudioNode[]>([]);
+  const rxProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const rxRingRef = useRef<Float32Array>(new Float32Array(RX_RING_CAPACITY));
+  const rxWritePosRef = useRef<number>(0);
+  const rxReadPosRef = useRef<number>(0);
+  const rxBufferedCountRef = useRef<number>(0);
+  const rxBufferingRef = useRef<boolean>(true);
+  const rxFadeInSamplesRef = useRef<number>(0);
+  const rxLastOutputRef = useRef<number>(0);
 
   roleRef.current = role;
   roomIdRef.current = roomId;
@@ -227,6 +286,11 @@ export function useLiveRadio({
 
   const stopTransmitterAudio = useCallback(() => {
     txSampleBufferRef.current = [];
+    txTailRef.current = new Float32Array(0);
+    txPhaseRef.current = 0;
+    txDcPrevXRef.current = 0;
+    txDcPrevYRef.current = 0;
+    txFadeInRemainingRef.current = 0;
     if (txSpeakingTimerRef.current) {
       window.clearTimeout(txSpeakingTimerRef.current);
       txSpeakingTimerRef.current = null;
@@ -248,14 +312,14 @@ export function useLiveRadio({
       }
       txProcessorRef.current = null;
     }
-    if (txSourceRef.current) {
+    for (const node of txNodesRef.current) {
       try {
-        txSourceRef.current.disconnect();
+        node.disconnect();
       } catch {
         // Ignore cleanup errors
       }
-      txSourceRef.current = null;
     }
+    txNodesRef.current = [];
     if (txStreamRef.current) {
       txStreamRef.current.getTracks().forEach((track) => {
         try {
@@ -277,12 +341,34 @@ export function useLiveRadio({
   }, []);
 
   const stopReceiverAudio = useCallback(() => {
-    rxNextPlayTimeRef.current = 0;
+    rxWritePosRef.current = 0;
+    rxReadPosRef.current = 0;
+    rxBufferedCountRef.current = 0;
+    rxBufferingRef.current = true;
+    rxFadeInSamplesRef.current = 0;
+    rxLastOutputRef.current = 0;
     setIsReceivingAudio(false);
     if (audioActivityTimerRef.current) {
       window.clearTimeout(audioActivityTimerRef.current);
       audioActivityTimerRef.current = null;
     }
+    if (rxProcessorRef.current) {
+      try {
+        rxProcessorRef.current.disconnect();
+        rxProcessorRef.current.onaudioprocess = null;
+      } catch {
+        // Ignore cleanup errors
+      }
+      rxProcessorRef.current = null;
+    }
+    for (const node of rxNodesRef.current) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    rxNodesRef.current = [];
     if (rxAudioCtxRef.current) {
       try {
         void rxAudioCtxRef.current.close();
@@ -320,32 +406,34 @@ export function useLiveRadio({
     const u8 = new Uint8Array(buffer);
     if (u8.length === 0) return;
 
-    const float32 = new Float32Array(u8.length);
+    const ring = rxRingRef.current;
+    let writePos = rxWritePosRef.current;
     let sumSq = 0;
+
     for (let i = 0; i < u8.length; i++) {
       const val = ULAW_TO_FLOAT32[u8[i]];
-      float32[i] = val;
+      ring[writePos] = val;
+      writePos = (writePos + 1) % RX_RING_CAPACITY;
       sumSq += val * val;
     }
-    const rms = Math.sqrt(sumSq / u8.length);
+    rxWritePosRef.current = writePos;
 
-    const audioBuffer = ctx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
-    audioBuffer.copyToChannel(float32, 0);
-
-    const source = ctx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(ctx.destination);
-
-    const now = ctx.currentTime;
-    if (
-      rxNextPlayTimeRef.current < now ||
-      rxNextPlayTimeRef.current - now > 0.45
-    ) {
-      rxNextPlayTimeRef.current = now + 0.04;
+    let buffered = rxBufferedCountRef.current + u8.length;
+    if (buffered > RX_MAX_BUFFER_SAMPLES) {
+      // Trim excess latency cleanly instead of accumulating delay
+      const drop = buffered - RX_PREBUFFER_SAMPLES;
+      rxReadPosRef.current =
+        (rxReadPosRef.current + drop) % RX_RING_CAPACITY;
+      buffered = RX_PREBUFFER_SAMPLES;
     }
-    source.start(rxNextPlayTimeRef.current);
-    rxNextPlayTimeRef.current += audioBuffer.duration;
+    rxBufferedCountRef.current = buffered;
 
+    if (rxBufferingRef.current && buffered >= RX_PREBUFFER_SAMPLES) {
+      rxBufferingRef.current = false;
+      rxFadeInSamplesRef.current = Math.max(1, Math.round(ctx.sampleRate * 0.006));
+    }
+
+    const rms = Math.sqrt(sumSq / u8.length);
     if (rms >= SPEECH_RMS_THRESHOLD) {
       setIsReceivingAudio(true);
       if (audioActivityTimerRef.current) {
@@ -531,11 +619,12 @@ export function useLiveRadio({
     ) {
       throw new Error('Browser tidak mendukung akses mikrofon live.');
     }
+    // Disable browser autoGainControl so silence/pauses do not amplify room hiss into static
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: true,
+        autoGainControl: false,
         channelCount: 1,
       },
     });
@@ -552,9 +641,28 @@ export function useLiveRadio({
     txAudioCtxRef.current = ctx;
 
     const source = ctx.createMediaStreamSource(stream);
-    txSourceRef.current = source;
+    // Speech bandpass & anti-aliasing conditioning prior to 16 kHz decimation
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 140;
+    highpass.Q.value = 0.707;
 
-    const processor = ctx.createScriptProcessor(2048, 1, 1);
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 6600;
+    lowpass.Q.value = 0.707;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.14;
+
+    const makeupGain = ctx.createGain();
+    makeupGain.gain.value = 1.45;
+
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
     txProcessorRef.current = processor;
 
     processor.onaudioprocess = (e) => {
@@ -563,11 +671,33 @@ export function useLiveRadio({
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
       const input = e.inputBuffer.getChannelData(0);
+      const { samples: resampled, nextTail, nextPhase } = resampleToTargetFloat(
+        input,
+        ctx.sampleRate,
+        txTailRef.current,
+        txPhaseRef.current
+      );
+      txTailRef.current = nextTail;
+      txPhaseRef.current = nextPhase;
+      if (resampled.length === 0) return;
+
+      // Apply 1st-order DC blocker & calculate clean post-filter speech RMS
+      let prevX = txDcPrevXRef.current;
+      let prevY = txDcPrevYRef.current;
       let sumSq = 0;
-      for (let i = 0; i < input.length; i++) {
-        sumSq += input[i] * input[i];
+      for (let i = 0; i < resampled.length; i++) {
+        const x = resampled[i];
+        const y = x - prevX + 0.992 * prevY;
+        prevX = x;
+        prevY = y;
+        const clamped = Math.max(-0.98, Math.min(0.98, y));
+        resampled[i] = clamped;
+        sumSq += clamped * clamped;
       }
-      const rms = input.length > 0 ? Math.sqrt(sumSq / input.length) : 0;
+      txDcPrevXRef.current = prevX;
+      txDcPrevYRef.current = prevY;
+
+      const rms = Math.sqrt(sumSq / resampled.length);
       if (rms >= SPEECH_RMS_THRESHOLD) {
         if (txSpeakingTimerRef.current) {
           window.clearTimeout(txSpeakingTimerRef.current);
@@ -575,6 +705,7 @@ export function useLiveRadio({
         }
         if (!txSpeakingRef.current) {
           txSpeakingRef.current = true;
+          txFadeInRemainingRef.current = 128; // 8 ms fade-in at 16 kHz
           setIsTransmitterSpeaking(true);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'radio:speaking', speaking: true }));
@@ -601,10 +732,16 @@ export function useLiveRadio({
         return;
       }
 
-      const pcm = downsampleToInt16(input, ctx.sampleRate);
       const buf = txSampleBufferRef.current;
-      for (let i = 0; i < pcm.length; i++) {
-        buf.push(pcm[i]);
+      for (let i = 0; i < resampled.length; i++) {
+        let s = resampled[i];
+        if (txFadeInRemainingRef.current > 0) {
+          const factor = (128 - txFadeInRemainingRef.current + 1) / 128;
+          s *= factor;
+          txFadeInRemainingRef.current -= 1;
+        }
+        const intSample = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+        buf.push(intSample);
       }
       while (buf.length >= CHUNK_SAMPLES) {
         const chunkSamples = buf.splice(0, CHUNK_SAMPLES);
@@ -621,10 +758,99 @@ export function useLiveRadio({
     // Route through zero-gain sink so ScriptProcessor executes without local mic echo
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
-    source.connect(processor);
+    source.connect(highpass);
+    highpass.connect(lowpass);
+    lowpass.connect(compressor);
+    compressor.connect(makeupGain);
+    makeupGain.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(ctx.destination);
+    txNodesRef.current = [source, highpass, lowpass, compressor, makeupGain, silentGain];
   }, []);
+
+  const startReceiverAudio = useCallback(async () => {
+    stopReceiverAudio();
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    // Use device native sample rate to avoid OS mixer resampling crackles
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    rxAudioCtxRef.current = ctx;
+
+    const processor = ctx.createScriptProcessor(1024, 1, 1);
+    rxProcessorRef.current = processor;
+
+    const rxHighpass = ctx.createBiquadFilter();
+    rxHighpass.type = 'highpass';
+    rxHighpass.frequency.value = 120;
+    rxHighpass.Q.value = 0.707;
+
+    const rxLowpass = ctx.createBiquadFilter();
+    rxLowpass.type = 'lowpass';
+    rxLowpass.frequency.value = 6600;
+    rxLowpass.Q.value = 0.707;
+
+    const fadeTotal = Math.max(1, Math.round(ctx.sampleRate * 0.006));
+    const step = TARGET_SAMPLE_RATE / ctx.sampleRate;
+
+    processor.onaudioprocess = (e) => {
+      const output = e.outputBuffer.getChannelData(0);
+      const ring = rxRingRef.current;
+
+      for (let i = 0; i < output.length; i++) {
+        if (rxBufferingRef.current) {
+          // Smooth exponential decay to 0 on underrun so there is no click
+          const decayed = rxLastOutputRef.current * 0.94;
+          rxLastOutputRef.current = Math.abs(decayed) < 1e-5 ? 0 : decayed;
+          output[i] = rxLastOutputRef.current;
+          continue;
+        }
+
+        if (rxBufferedCountRef.current < 2) {
+          rxBufferingRef.current = true;
+          const decayed = rxLastOutputRef.current * 0.94;
+          rxLastOutputRef.current = Math.abs(decayed) < 1e-5 ? 0 : decayed;
+          output[i] = rxLastOutputRef.current;
+          continue;
+        }
+
+        const readPos = rxReadPosRef.current;
+        const idx0 = Math.floor(readPos) % RX_RING_CAPACITY;
+        const idx1 = (idx0 + 1) % RX_RING_CAPACITY;
+        const frac = readPos - Math.floor(readPos);
+        let sample = ring[idx0] + (ring[idx1] - ring[idx0]) * frac;
+
+        if (rxFadeInSamplesRef.current > 0) {
+          const factor = (fadeTotal - rxFadeInSamplesRef.current + 1) / fadeTotal;
+          sample *= factor;
+          rxFadeInSamplesRef.current -= 1;
+        }
+
+        const nextReadPos = readPos + step;
+        const integerAdvance = Math.floor(nextReadPos) - Math.floor(readPos);
+        rxReadPosRef.current =
+          nextReadPos >= RX_RING_CAPACITY
+            ? nextReadPos - RX_RING_CAPACITY
+            : nextReadPos;
+        rxBufferedCountRef.current = Math.max(
+          0,
+          rxBufferedCountRef.current - integerAdvance
+        );
+
+        rxLastOutputRef.current = sample;
+        output[i] = sample;
+      }
+    };
+
+    processor.connect(rxHighpass);
+    rxHighpass.connect(rxLowpass);
+    rxLowpass.connect(ctx.destination);
+    rxNodesRef.current = [rxHighpass, rxLowpass];
+  }, [stopReceiverAudio]);
 
   const toggleRadio = useCallback(async () => {
     if (!roomIdRef.current) return;
@@ -660,16 +886,7 @@ export function useLiveRadio({
       }
     } else {
       try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext })
-            .webkitAudioContext;
-        const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
-        if (ctx.state === 'suspended') {
-          await ctx.resume();
-        }
-        rxAudioCtxRef.current = ctx;
-        rxNextPlayTimeRef.current = ctx.currentTime + 0.04;
+        await startReceiverAudio();
         isRadioOnRef.current = true;
         setIsRadioOn(true);
         const ws = wsRef.current;
@@ -683,7 +900,7 @@ export function useLiveRadio({
         setRadioStatusMessage('Gagal mengaktifkan speaker penerima radio.');
       }
     }
-  }, [startTransmitterAudio, stopReceiverAudio, stopTransmitterAudio, turnOffRadio]);
+  }, [startReceiverAudio, startTransmitterAudio, stopReceiverAudio, stopTransmitterAudio, turnOffRadio]);
 
   return {
     isRadioOn,

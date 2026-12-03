@@ -1017,7 +1017,8 @@ async function startServer() {
             target !== currentPeer &&
             target.role === 'receiver' &&
             target.receiverEnabled &&
-            target.ws.readyState === WebSocket.OPEN
+            target.ws.readyState === WebSocket.OPEN &&
+            target.ws.bufferedAmount <= 16_384
           ) {
             if (target.codec === 'ulaw16') {
               if (!lazyUlawBuf) {
