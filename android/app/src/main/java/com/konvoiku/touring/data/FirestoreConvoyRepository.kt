@@ -76,6 +76,7 @@ import java.util.UUID
 data class SyncedRoomHeader(
     val roomId: String,
     val roomTitle: String,
+    val roomPassword: String = "",
     val leaderUid: String,
     val coLeaderUid: String = "",
     val actingLeaderUid: String = "",
@@ -644,6 +645,7 @@ class FirestoreConvoyRepository {
     suspend fun createSyncedRoomResult(
         roomId: String,
         roomTitle: String,
+        roomPassword: String = "",
         leaderUid: String,
         profile: VehicleProfile,
         routeConfig: ConvoyRouteConfig,
@@ -779,9 +781,11 @@ class FirestoreConvoyRepository {
             } ?: 0L
             val compactInstructions = GeoUtils.compactInstructionsForSync(routeConfig.routeInstructions)
 
+            val cleanPassword = roomPassword.trim().take(32)
             val roomData = hashMapOf<String, Any>(
                 "roomId" to cleanRoomId,
                 "roomTitle" to roomTitle.trim().ifBlank { "Rombongan Safar" }.take(100),
+                "roomPassword" to cleanPassword,
                 "leaderUid" to effectiveLeaderUid,
                 "coMutawwifUids" to emptyList<String>(),
                 "coLeaderUid" to "",
@@ -900,6 +904,7 @@ class FirestoreConvoyRepository {
     suspend fun createSyncedRoom(
         roomId: String,
         roomTitle: String,
+        roomPassword: String = "",
         leaderUid: String,
         profile: VehicleProfile,
         routeConfig: ConvoyRouteConfig,
@@ -908,6 +913,7 @@ class FirestoreConvoyRepository {
     ): Boolean = createSyncedRoomResult(
         roomId = roomId,
         roomTitle = roomTitle,
+        roomPassword = roomPassword,
         leaderUid = leaderUid,
         profile = profile,
         routeConfig = routeConfig,
@@ -920,7 +926,8 @@ class FirestoreConvoyRepository {
         uid: String,
         profile: VehicleProfile,
         initialLat: Double,
-        initialLng: Double
+        initialLng: Double,
+        roomPassword: String = ""
     ): Result<UserRole> {
         val db = getFirestore() ?: return Result.failure(IllegalStateException("Firestore unavailable"))
         val cleanRoomId = normalizeRoomId(roomId)
@@ -966,6 +973,21 @@ class FirestoreConvoyRepository {
                         )
                     )
                     return@runTransaction existingRole
+                }
+
+                val expectedPassword = snap.getString("roomPassword").orEmpty().trim()
+                if (role != UserRole.TOUR_LEADER && expectedPassword.isNotEmpty()) {
+                    val providedPassword = roomPassword.trim()
+                    if (providedPassword.isEmpty()) {
+                        throw IllegalArgumentException(
+                            "Room $cleanRoomId dilindungi password. Masukkan password room dari pembuat room."
+                        )
+                    }
+                    if (providedPassword != expectedPassword) {
+                        throw IllegalArgumentException(
+                            "Password room tidak sesuai. Periksa kembali atau minta password terbaru dari pembuat room."
+                        )
+                    }
                 }
 
                 val maxMembersAllowed = (snap.getLong("maxMembersAllowed")
@@ -1026,15 +1048,26 @@ class FirestoreConvoyRepository {
         onCheckpoints: (List<RestCheckpoint>) -> Unit,
         onMessages: (List<RoomMessage>) -> Unit,
         onActivities: (List<RoomActivityItem>) -> Unit = {},
-        onActivityProgress: (Map<String, RoomActivityMemberProgress>) -> Unit = {}
+        onActivityProgress: (Map<String, RoomActivityMemberProgress>) -> Unit = {},
+        onRemovedFromRoom: () -> Unit = {}
     ): () -> Unit {
         val db = getFirestore() ?: return {}
         val cleanRoomId = normalizeRoomId(roomId)
         val regs = mutableListOf<ListenerRegistration>()
+        var hasSeenSelfInMembers = false
+        var notifiedRemoved = false
+        var knownLeaderUid = ""
+
+        fun notifyRemovedOnce() {
+            if (notifiedRemoved) return
+            notifiedRemoved = true
+            onRemovedFromRoom()
+        }
 
         regs += db.collection("rooms").document(cleanRoomId)
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists()) return@addSnapshotListener
+                knownLeaderUid = snap.getString("leaderUid") ?: knownLeaderUid
                 val decoded = GeoUtils.decodePolyline(snap.getString("encodedPolyline").orEmpty())
                 val originLat = snap.getDouble("originLat") ?: 21.4180
                 val originLng = snap.getDouble("originLng") ?: 39.8275
@@ -1151,6 +1184,7 @@ class FirestoreConvoyRepository {
                     SyncedRoomHeader(
                         roomId = snap.getString("roomId") ?: cleanRoomId,
                         roomTitle = snap.getString("roomTitle") ?: "Rombongan Safar Live",
+                        roomPassword = snap.getString("roomPassword") ?: "",
                         leaderUid = leaderUid,
                         coLeaderUid = snap.getString("coLeaderUid") ?: "",
                         actingLeaderUid = snap.getString("actingLeaderUid")?.ifBlank { leaderUid } ?: leaderUid,
@@ -1172,7 +1206,13 @@ class FirestoreConvoyRepository {
         regs += db.collection("rooms").document(cleanRoomId)
             .collection("members")
             .whereEqualTo("roomId", cleanRoomId)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (hasSeenSelfInMembers) {
+                        notifyRemovedOnce()
+                    }
+                    return@addSnapshotListener
+                }
                 if (snap == null) return@addSnapshotListener
                 val members = snap.documents.mapIndexed { idx, doc ->
                     val uid = doc.getString("uid") ?: doc.id
@@ -1216,6 +1256,13 @@ class FirestoreConvoyRepository {
                             accuracyMeters = (doc.getLong("accuracyMeters") ?: 20L).toInt()
                         )
                     )
+                }
+                val hasSelf = currentUid.isNotBlank() && members.any { it.isCurrentUser }
+                if (hasSelf) {
+                    hasSeenSelfInMembers = true
+                } else if (hasSeenSelfInMembers && currentUid.isNotBlank() && (knownLeaderUid.isBlank() || currentUid != knownLeaderUid)) {
+                    notifyRemovedOnce()
+                    return@addSnapshotListener
                 }
                 onMembers(members)
             }
@@ -2421,6 +2468,27 @@ class FirestoreConvoyRepository {
         }
     }
 
+    suspend fun updateRoomPassword(roomId: String, newPassword: String): Result<String> {
+        val db = getFirestore()
+            ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanRoomId = normalizeRoomId(roomId)
+        val cleanPassword = newPassword.trim().take(32)
+        if (cleanPassword.length < 4) {
+            return Result.failure(IllegalArgumentException("Password room minimal 4 karakter."))
+        }
+        return runCatching {
+            db.collection("rooms").document(cleanRoomId)
+                .update(
+                    mapOf(
+                        "roomPassword" to cleanPassword,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            cleanPassword
+        }
+    }
+
     suspend fun adminRemoveMember(roomId: String, memberUid: String): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
@@ -2431,17 +2499,39 @@ class FirestoreConvoyRepository {
             db.runTransaction { tx ->
                 val rSnap = tx.get(roomRef)
                 val mSnap = tx.get(memberRef)
+                if (rSnap.exists() && rSnap.getString("leaderUid") == memberUid) {
+                    throw IllegalStateException("Pembuat room tidak dapat dikeluarkan.")
+                }
                 if (mSnap.exists()) {
                     tx.delete(memberRef)
-                    if (rSnap.exists()) {
-                        val currentCount = (rSnap.getLong("memberCount") ?: 1L).toInt()
-                        tx.update(
-                            roomRef,
-                            mapOf(
-                                "memberCount" to (currentCount - 1).coerceAtLeast(1),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                    if (rSnap.exists() && rSnap.getString("status") == "ACTIVE") {
+                        val updates = mutableMapOf<String, Any>(
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        var hasPatch = false
+                        val currentCount = (rSnap.getLong("memberCount") ?: 1L).toInt()
+                        if (currentCount > 1) {
+                            updates["memberCount"] = currentCount - 1
+                            hasPatch = true
+                        }
+                        val coMuts = (rSnap.get("coMutawwifUids") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            .orEmpty()
+                        if (memberUid in coMuts) {
+                            updates["coMutawwifUids"] = coMuts.filter { it != memberUid }
+                            hasPatch = true
+                        }
+                        if (rSnap.getString("coLeaderUid") == memberUid) {
+                            updates["coLeaderUid"] = ""
+                            hasPatch = true
+                        }
+                        if (rSnap.getString("actingLeaderUid") == memberUid) {
+                            updates["actingLeaderUid"] = ""
+                            hasPatch = true
+                        }
+                        if (hasPatch) {
+                            tx.update(roomRef, updates)
+                        }
                     }
                 }
                 Unit

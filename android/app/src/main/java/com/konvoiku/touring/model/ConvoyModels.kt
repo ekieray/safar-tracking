@@ -932,6 +932,7 @@ data class AssistantChatMessage(
 data class TourRoom(
     val roomId: String,
     val roomTitle: String,
+    val roomPassword: String = "",
     val inviteLink: String,
     val createdAtLabel: String,
     val members: List<ConvoyMember>,
@@ -1013,6 +1014,7 @@ data class ConvoyUiState(
     val vehicleProfile: VehicleProfile = VehicleProfile(),
     val activeRoom: TourRoom? = null,
     val joinInput: String = "",
+    val joinPasswordInput: String = "",
     val joinError: String? = null,
     val selectedMemberId: String? = null,
     val isSimulationRunning: Boolean = true,

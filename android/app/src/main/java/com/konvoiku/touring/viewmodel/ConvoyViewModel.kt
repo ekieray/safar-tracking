@@ -2568,6 +2568,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val profile = state.vehicleProfile
         val routeConfig = state.routeConfig
         val roomCode = generateUniqueRoomId()
+        val roomPassword = generateRandomRoomPassword()
         val inviteUrl = "https://safartracking.id/join/$roomCode"
         val firstWp = routeConfig.waypoints.firstOrNull()
         val startLat = if (routeConfig.originLockedByLeader && firstWp != null) {
@@ -2615,6 +2616,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 val createResult = syncRepo.createSyncedRoomResult(
                     roomId = roomCode,
                     roomTitle = customTitle,
+                    roomPassword = roomPassword,
                     leaderUid = uid,
                     profile = profile,
                     routeConfig = routeConfig,
@@ -2636,6 +2638,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     val syncedRoom = TourRoom(
                         roomId = roomCode,
                         roomTitle = customTitle,
+                        roomPassword = roomPassword,
                         inviteLink = inviteUrl,
                         createdAtLabel = "Sinkronisasi Cloud",
                         members = emptyList(),
@@ -2696,7 +2699,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         } else {
-            createLocalDemoRoom(roomCode, customTitle, inviteUrl, startLat, startLng)
+            createLocalDemoRoom(roomCode, customTitle, inviteUrl, startLat, startLng, roomPassword)
             pushPresenceSnapshotNow()
             onSuccess()
         }
@@ -2716,6 +2719,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         val routeConfig = state.routeConfig
         val roomCode = generateUniqueRoomId()
+        val roomPassword = generateRandomRoomPassword()
         val inviteUrl = "https://safartracking.id/join/$roomCode"
         val firstWp = routeConfig.waypoints.firstOrNull()
         val startLat = if (routeConfig.originLockedByLeader && firstWp != null) {
@@ -2731,7 +2735,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         lastComputedRouteSig = ""
         seedRecordedTrackFromStart(startLat, startLng)
         _uiState.update { it.copy(isCreatingRoom = false, roomSetupError = null) }
-        createLocalDemoRoom(roomCode, customTitle, inviteUrl, startLat, startLng)
+        createLocalDemoRoom(roomCode, customTitle, inviteUrl, startLat, startLng, roomPassword)
         onSuccess()
     }
 
@@ -2740,7 +2744,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         customTitle: String,
         mockLink: String,
         startLat: Double,
-        startLng: Double
+        startLng: Double,
+        roomPassword: String = generateRandomRoomPassword()
     ) {
         val profile = _uiState.value.vehicleProfile
         val routeConfig = _uiState.value.routeConfig
@@ -2822,6 +2827,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 activeRoom = TourRoom(
                     roomId = roomCode,
                     roomTitle = customTitle,
+                    roomPassword = roomPassword,
                     inviteLink = mockLink,
                     createdAtLabel = "Aktif sekarang",
                     members = allMembers,
@@ -2879,6 +2885,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         dismissedBroadcastId = nextDismissed,
                         activeRoom = curRoom?.copy(
                             roomTitle = header.roomTitle,
+                            roomPassword = header.roomPassword,
                             leaderUid = header.leaderUid,
                             coLeaderUid = header.coLeaderUid,
                             actingLeaderUid = header.actingLeaderUid,
@@ -2894,6 +2901,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         ) ?: TourRoom(
                             roomId = header.roomId,
                             roomTitle = header.roomTitle,
+                            roomPassword = header.roomPassword,
                             inviteLink = "https://safartracking.id/join/${header.roomId}",
                             createdAtLabel = "Cloud Live",
                             members = emptyList(),
@@ -2984,6 +2992,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             },
             onActivityProgress = { progressMap ->
                 _uiState.update { it.copy(roomActivityProgress = progressMap) }
+            },
+            onRemovedFromRoom = {
+                roomUnsubscribe?.invoke()
+                roomUnsubscribe = null
+                turnOffLiveRadio()
+                clearPersistedActiveRoom()
+                _uiState.update {
+                    it.copy(
+                        activeRoom = null,
+                        selectedMemberId = null,
+                        joinError = "Anda telah dikeluarkan dari rombongan oleh pembuat room."
+                    )
+                }
             }
         )
         attachFamilyLinkSubscription(roomId, uid)
@@ -3026,11 +3047,79 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeMember(memberId: String) {
         val room = _uiState.value.activeRoom ?: return
+        if (!isCurrentUserRoomCreator()) return
+        if (room.leaderUid == memberId) return
+        if (room.isSyncedRoom) {
+            if (_uiState.value.selectedMemberId == memberId) {
+                _uiState.update { it.copy(selectedMemberId = currentUserUid().ifBlank { room.leaderUid }) }
+            }
+            viewModelScope.launch {
+                syncRepo.adminRemoveMember(room.roomId, memberId)
+            }
+            return
+        }
         recomputeAndCommitRoom(room.members.filterNot { it.id == memberId && !it.isCurrentUser })
+    }
+
+    fun updateRoomPassword(
+        newPassword: String,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val room = _uiState.value.activeRoom ?: run {
+            onComplete(false, "Room tidak aktif.")
+            return
+        }
+        if (!isCurrentUserRoomCreator()) {
+            onComplete(false, "Hanya pembuat room yang dapat mengganti password room.")
+            return
+        }
+        val clean = newPassword.trim().take(32)
+        if (clean.length < 4) {
+            onComplete(false, "Password room minimal 4 karakter.")
+            return
+        }
+        if (!room.isSyncedRoom) {
+            _uiState.update { state ->
+                val cur = state.activeRoom ?: return@update state
+                if (cur.roomId != room.roomId) return@update state
+                state.copy(activeRoom = cur.copy(roomPassword = clean))
+            }
+            onComplete(true, null)
+            return
+        }
+        viewModelScope.launch {
+            val res = syncRepo.updateRoomPassword(room.roomId, clean)
+            if (res.isSuccess) {
+                val saved = res.getOrDefault(clean)
+                _uiState.update { state ->
+                    val cur = state.activeRoom ?: return@update state
+                    if (cur.roomId != room.roomId) return@update state
+                    state.copy(activeRoom = cur.copy(roomPassword = saved))
+                }
+                withContext(Dispatchers.Main) {
+                    onComplete(true, null)
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    onComplete(
+                        false,
+                        res.exceptionOrNull()?.localizedMessage ?: "Gagal mengganti password room."
+                    )
+                }
+            }
+        }
+    }
+
+    fun regenerateRoomPassword(onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
+        updateRoomPassword(generateRandomRoomPassword(), onComplete)
     }
 
     fun updateJoinInput(value: String) {
         _uiState.update { it.copy(joinInput = value, joinError = null) }
+    }
+
+    fun updateJoinPasswordInput(value: String) {
+        _uiState.update { it.copy(joinPasswordInput = value, joinError = null) }
     }
 
     fun extractRoomId(rawInput: String): String {
@@ -3096,7 +3185,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     uid = uid,
                     profile = state.vehicleProfile,
                     initialLat = startLat,
-                    initialLng = startLng
+                    initialLng = startLng,
+                    roomPassword = state.joinPasswordInput
                 )
                 if (result.isSuccess) {
                     val role = result.getOrDefault(UserRole.MEMBER)
@@ -3105,6 +3195,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             selectedRole = role,
+                            joinPasswordInput = "",
                             joinError = null,
                             isJoiningRoom = false,
                             pendingInviteRoomId = null,
@@ -6853,5 +6944,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val suffix = (1..4).map { chars[Random.nextInt(chars.length)] }.joinToString("")
         return "UMR-$suffix"
+    }
+
+    private fun generateRandomRoomPassword(length: Int = 6): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val safeLen = length.coerceIn(4, 16)
+        return (1..safeLen).map { chars[Random.nextInt(chars.length)] }.joinToString("")
     }
 }

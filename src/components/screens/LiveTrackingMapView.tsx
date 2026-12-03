@@ -45,6 +45,7 @@ import {
   Share2,
   Shield,
   Square,
+  UserMinus,
   Volume2,
   VolumeX,
   Wifi,
@@ -95,7 +96,7 @@ import {
   searchGoogleAutocompleteSuggestions,
   selectGooglePlacePrediction,
 } from '../../services/googleMapsService';
-import { buildFamilyInviteLinks } from '../../services/convoySyncService';
+import { buildFamilyInviteLinks, generateRandomRoomPassword } from '../../services/convoySyncService';
 import { LatLngPoint } from '../../utils/geo';
 
 interface LiveTrackingMapViewProps {
@@ -158,6 +159,10 @@ interface LiveTrackingMapViewProps {
   onUpdateOwnCondition: (status: MemberConditionStatus) => void;
   onAssignSweeper: (memberId: string) => void;
   onToggleCoMutawwif?: (memberId: string) => void;
+  onRemoveMember?: (memberId: string) => void;
+  onUpdateRoomPassword?: (
+    nextPassword: string
+  ) => Promise<{ ok: boolean; password?: string; error?: string }> | void;
   onSwitchPreviewRole: (role: UserRole) => void;
   onFinishAndSaveTrip: () => void;
   onExitRoom: () => void;
@@ -432,6 +437,8 @@ export function LiveTrackingMapView({
   onUpdateOwnCondition,
   onAssignSweeper,
   onToggleCoMutawwif,
+  onRemoveMember,
+  onUpdateRoomPassword,
   onSwitchPreviewRole,
   onFinishAndSaveTrip,
   onExitRoom,
@@ -495,8 +502,13 @@ export function LiveTrackingMapView({
   const [showLeaderSettings, setShowLeaderSettings] = useState(false);
   const [showShareRoomModal, setShowShareRoomModal] = useState(false);
   const [shareCopiedType, setShareCopiedType] = useState<
-    'id' | 'web' | 'link' | 'fam_id' | 'fam_web' | 'fam_app' | null
+    'id' | 'password' | 'web' | 'link' | 'fam_id' | 'fam_web' | 'fam_app' | null
   >(null);
+  const [showSharePassword, setShowSharePassword] = useState(true);
+  const [isEditingSharePassword, setIsEditingSharePassword] = useState(false);
+  const [sharePasswordDraft, setSharePasswordDraft] = useState('');
+  const [sharePasswordError, setSharePasswordError] = useState<string | null>(null);
+  const [isSavingSharePassword, setIsSavingSharePassword] = useState(false);
   const placesLib = useMapsLibrary('places');
   const destSessionTokenRef = useRef<
     google.maps.places.AutocompleteSessionToken | undefined
@@ -515,6 +527,8 @@ export function LiveTrackingMapView({
   const [chatText, setChatText] = useState('');
   const [dismissedSosKey, setDismissedSosKey] = useState('');
   const [sosFlashSecondsLeft, setSosFlashSecondsLeft] = useState(10);
+  const [profilePopupMemberId, setProfilePopupMemberId] = useState<string | null>(null);
+  const [confirmKickMemberId, setConfirmKickMemberId] = useState<string | null>(null);
 
   useEffect(() => {
     onChatSheetVisibilityChange?.(showChatSheet);
@@ -598,7 +612,7 @@ export function LiveTrackingMapView({
 
   const handleCopyShare = async (
     text: string,
-    type: 'id' | 'web' | 'link' | 'fam_id' | 'fam_web' | 'fam_app'
+    type: 'id' | 'password' | 'web' | 'link' | 'fam_id' | 'fam_web' | 'fam_app'
   ) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -609,10 +623,40 @@ export function LiveTrackingMapView({
     window.setTimeout(() => setShareCopiedType(null), 1800);
   };
 
+  const handleSaveRoomPassword = async (candidate: string) => {
+    if (!onUpdateRoomPassword || !isRoomCreator) return;
+    const clean = candidate.trim();
+    if (clean.length < 4 || clean.length > 32) {
+      setSharePasswordError('Password room harus 4–32 karakter.');
+      return;
+    }
+    setIsSavingSharePassword(true);
+    setSharePasswordError(null);
+    try {
+      const res = await onUpdateRoomPassword(clean);
+      if (res && !res.ok) {
+        setSharePasswordError(res.error || 'Gagal mengganti password room.');
+      } else {
+        setIsEditingSharePassword(false);
+        setSharePasswordDraft('');
+      }
+    } catch (err) {
+      setSharePasswordError(
+        err instanceof Error ? err.message : 'Gagal mengganti password room.'
+      );
+    } finally {
+      setIsSavingSharePassword(false);
+    }
+  };
+
   const handleNativeShareRoom = async () => {
     if (!activeRoom) return;
     const webLink = getWebRoomShareLink(activeRoom.roomId);
-    const shareText = `Gabung rombongan umroh "${activeRoom.roomTitle}" di Safar Tracking!\nKode Grup: ${activeRoom.roomId}\nLink Browser: ${webLink}\nLink APK: ${activeRoom.inviteLink}`;
+    const pwdLine =
+      isRoomCreator && activeRoom.roomPassword?.trim()
+        ? `\nPassword Room: ${activeRoom.roomPassword.trim()}`
+        : '';
+    const shareText = `Gabung rombongan umroh "${activeRoom.roomTitle}" di Safar Tracking!\nKode Grup: ${activeRoom.roomId}${pwdLine}\nLink Browser: ${webLink}\nLink APK: ${activeRoom.inviteLink}`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -625,7 +669,7 @@ export function LiveTrackingMapView({
         // Fallback to copy
       }
     }
-    await handleCopyShare(webLink, 'web');
+    await handleCopyShare(shareText, 'web');
   };
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -637,6 +681,8 @@ export function LiveTrackingMapView({
       setIsNavigationMode(true);
       setIsNavInfoHidden(true);
       setShowSideInfoDrawer(false);
+      setProfilePopupMemberId(null);
+      setConfirmKickMemberId(null);
     }
   }, [activeRoom?.roomId]);
 
@@ -668,6 +714,9 @@ export function LiveTrackingMapView({
   );
   const focusedMember =
     members.find((m) => m.id === selectedMemberId) || members[0] || null;
+  const profilePopupMember = profilePopupMemberId
+    ? members.find((m) => m.id === profilePopupMemberId) ?? null
+    : null;
   const currentUser = members.find((m) => m.isCurrentUser) || members[0] || null;
   const trackedMember = focusedMember || currentUser;
   const actingLeaderMember =
@@ -1253,6 +1302,47 @@ export function LiveTrackingMapView({
                                 </span>
                               </button>
                             )}
+                            {isRoomCreator && onRemoveMember && !member.isCurrentUser && (
+                              confirmKickMemberId === member.id ? (
+                                <span
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1.5 text-[10px] font-semibold"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onRemoveMember(member.id);
+                                      setConfirmKickMemberId(null);
+                                      if (profilePopupMemberId === member.id) {
+                                        setProfilePopupMemberId(null);
+                                      }
+                                    }}
+                                    className="px-2 py-0.5 rounded-md bg-[#DC2626] text-white font-bold cursor-pointer"
+                                  >
+                                    Ya, Keluarkan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmKickMemberId(null)}
+                                    className="px-1.5 py-0.5 rounded-md border border-[#CFE0D5] dark:border-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE] cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmKickMemberId(member.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5] hover:underline cursor-pointer"
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                  <span>Keluarkan</span>
+                                </button>
+                              )
+                            )}
                           </div>
                         )}
                     </div>
@@ -1491,6 +1581,10 @@ export function LiveTrackingMapView({
               })
             }
             onSelectMember={onSelectMember}
+            onMemberMarkerClick={(memberId) => {
+              setConfirmKickMemberId(null);
+              setProfilePopupMemberId(memberId);
+            }}
             onPickCoordinateOnMap={handlePickCoordinateOnMap}
             onRouteComputed={onRouteComputed}
           />
@@ -2123,6 +2217,51 @@ export function LiveTrackingMapView({
                                     ? 'Co-Mutawwif (Cabut)'
                                     : '+ Co-Mutawwif'}
                                 </button>
+                              )}
+                              {isRoomCreator && onRemoveMember && !member.isCurrentUser && (
+                                confirmKickMemberId === member.id ? (
+                                  <span
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1 text-[9px] font-semibold"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        touchSideDrawer();
+                                        onRemoveMember(member.id);
+                                        setConfirmKickMemberId(null);
+                                        if (profilePopupMemberId === member.id) {
+                                          setProfilePopupMemberId(null);
+                                        }
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-[#DC2626] text-white font-bold cursor-pointer"
+                                    >
+                                      Ya, Keluarkan
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        touchSideDrawer();
+                                        setConfirmKickMemberId(null);
+                                      }}
+                                      className="px-1 py-0.5 rounded border border-[#CFE0D5] dark:border-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE] cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      touchSideDrawer();
+                                      setConfirmKickMemberId(member.id);
+                                    }}
+                                    className="text-[9px] font-semibold text-[#DC2626] dark:text-[#FCA5A5] hover:underline cursor-pointer"
+                                  >
+                                    Keluarkan
+                                  </button>
+                                )
                               )}
                             </div>
                           )}
@@ -3164,6 +3303,130 @@ export function LiveTrackingMapView({
               </button>
             </div>
 
+            {isRoomCreator && (
+              <div className="rounded-2xl bg-[#FFFBEB] dark:bg-[#451A03]/40 border border-[#FDE68A] dark:border-[#92400E] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#92400E] dark:text-[#FCD34D] flex items-center gap-1">
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Password Room (Untuk Jamaah)</span>
+                    </p>
+                    <p className="text-lg font-extrabold font-mono tracking-widest text-[#0B1F16] dark:text-[#FEF3C7] mt-0.5">
+                      {activeRoom.roomPassword?.trim()
+                        ? showSharePassword
+                          ? activeRoom.roomPassword
+                          : '••••••'
+                        : 'Belum diatur'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {activeRoom.roomPassword?.trim() && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowSharePassword((prev) => !prev)}
+                          aria-label={
+                            showSharePassword
+                              ? 'Sembunyikan Password'
+                              : 'Tampilkan Password'
+                          }
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#92400E] dark:text-[#FCD34D] hover:bg-[#FEF3C7] dark:hover:bg-[#78350F]/40 cursor-pointer"
+                        >
+                          {showSharePassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyShare(activeRoom.roomPassword || '', 'password')
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          {shareCopiedType === 'password' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{shareCopiedType === 'password' ? 'Disalin' : 'Salin'}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {!isEditingSharePassword ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingSharePassword}
+                      onClick={() => {
+                        setSharePasswordDraft(activeRoom.roomPassword || '');
+                        setSharePasswordError(null);
+                        setIsEditingSharePassword(true);
+                      }}
+                      className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-[#F59E0B]/60 bg-white dark:bg-[#0C1E17] text-[#92400E] dark:text-[#FCD34D] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Ganti Password
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingSharePassword}
+                      onClick={() =>
+                        handleSaveRoomPassword(generateRandomRoomPassword())
+                      }
+                      className="min-h-[34px] px-2.5 rounded-lg border border-[#F59E0B]/60 bg-white dark:bg-[#0C1E17] text-[#92400E] dark:text-[#FCD34D] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Acak Baru</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={sharePasswordDraft}
+                        onChange={(e) => {
+                          setSharePasswordDraft(e.target.value);
+                          setSharePasswordError(null);
+                        }}
+                        maxLength={32}
+                        placeholder="Minimal 4 karakter"
+                        className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#091812] border border-[#F59E0B] text-xs font-mono outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingSharePassword}
+                        onClick={() => handleSaveRoomPassword(sharePasswordDraft)}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#047857] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                      >
+                        {isSavingSharePassword ? '...' : 'Simpan'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingSharePassword}
+                        onClick={() => {
+                          setIsEditingSharePassword(false);
+                          setSharePasswordError(null);
+                        }}
+                        className="min-h-[36px] px-2.5 rounded-lg border border-[#CFE0D5] dark:border-[#1B3B2E] text-[11px] font-semibold cursor-pointer shrink-0"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                    {sharePasswordError && (
+                      <p className="text-[11px] text-[#DC2626]">
+                        {sharePasswordError}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
               <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -4018,6 +4281,278 @@ export function LiveTrackingMapView({
           </div>
         </div>
       )}
+      {/* Pilgrim Brief Profile Popup when Map Balloon Marker is Clicked */}
+      {profilePopupMember && (() => {
+        const pm = profilePopupMember;
+        const pmEta = calculateDestinationEta(pm, routeConfig);
+        const pmIsMissing = missingMemberIds.has(pm.id);
+        const pmIsCreatorTarget =
+          pm.role === 'TOUR_LEADER' || pm.id === activeRoom?.leaderUid;
+        const pmRoleLabel = pm.isCoMutawwif
+          ? pm.isSweeper
+            ? 'Co-Mutawwif & Pendamping'
+            : 'Co-Mutawwif'
+          : pm.isActingLeader
+            ? 'Plt. Pembimbing'
+            : pm.isCoLeader && pm.isSweeper
+              ? 'Wakil & Pendamping'
+              : pm.isCoLeader
+                ? 'Wakil Terdekat'
+                : pm.isSweeper
+                  ? pm.isAutoSweeper
+                    ? 'Pendamping (Auto)'
+                    : 'Pendamping'
+                  : pmIsCreatorTarget
+                    ? 'Pembuat Room / Mutawwif'
+                    : 'Jamaah';
+        const canKickThisMember =
+          Boolean(isRoomCreator && onRemoveMember) &&
+          !pm.isCurrentUser &&
+          !pmIsCreatorTarget;
+        const connLabel = pmIsMissing
+          ? 'Tidak Terdeteksi'
+          : pm.connectionStatus === 'CONNECTED'
+            ? 'Terhubung'
+            : pm.connectionStatus === 'WEAK_SIGNAL'
+              ? 'Sinyal Lemah'
+              : 'Offline';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Profil Singkat ${pm.fullName}`}
+            className="absolute inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 sm:p-4"
+            onClick={() => {
+              setProfilePopupMemberId(null);
+              setConfirmKickMemberId(null);
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[380px] rounded-[22px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3.5 shadow-2xl"
+            >
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <ConvoyAvatar
+                    preset={pm.avatarPreset}
+                    photoUrl={pm.avatarPhotoUrl}
+                    name={pm.fullName}
+                    sizeClass="w-12 h-12"
+                    ringClass={
+                      pmIsMissing || pm.conditionStatus === 'SOS'
+                        ? 'ring-2 ring-[#DC2626]'
+                        : pm.isCurrentUser
+                          ? 'ring-2 ring-[#B45309]'
+                          : 'ring-2 ring-[#047857]'
+                    }
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="text-sm font-bold leading-snug truncate">
+                        {pm.fullName}
+                        {pm.isCurrentUser ? ' (Anda)' : ''}
+                      </h3>
+                    </div>
+                    <p className="text-[11px] font-semibold text-[#047857] dark:text-[#34D399] truncate">
+                      {pmRoleLabel}
+                    </p>
+                    <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                      Bergabung {pm.joinedAtLabel} · Update {pm.lastUpdatedLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfilePopupMemberId(null);
+                    setConfirmKickMemberId(null);
+                  }}
+                  aria-label="Tutup Profil Jamaah"
+                  className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[#ECFDF5] dark:hover:bg-[#133025] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Status & Kendaraan */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#4D6659] dark:text-[#9CC2AE]">
+                    Kondisi &amp; Sinyal
+                  </p>
+                  <p
+                    className={`text-xs font-bold mt-0.5 truncate ${
+                      pmIsMissing || pm.conditionStatus === 'SOS' || pm.conditionStatus === 'MOGOK'
+                        ? 'text-[#DC2626] dark:text-[#FCA5A5]'
+                        : pm.conditionStatus === 'ISTIRAHAT'
+                          ? 'text-[#B45309] dark:text-[#FBBF24]'
+                          : 'text-[#047857] dark:text-[#34D399]'
+                    }`}
+                  >
+                    {conditionLabel(pm.conditionStatus)}
+                  </p>
+                  <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] mt-0.5 truncate">
+                    {connLabel}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#4D6659] dark:text-[#9CC2AE]">
+                    Moda / Identitas
+                  </p>
+                  <p className="text-xs font-bold mt-0.5 truncate">
+                    {pm.vehicleDetail.trim() ||
+                      (pm.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')}
+                  </p>
+                  <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] mt-0.5 truncate">
+                    {pm.licensePlate.trim()
+                      ? `ID/Plat: ${pm.licensePlate}`
+                      : pm.vehicleType === 'MOBIL'
+                        ? 'Kendaraan Rombongan'
+                        : 'Peserta Jalan Kaki'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Lokasi & Telemetry */}
+              <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 space-y-2">
+                <div className="flex items-start gap-2">
+                  <MapPin className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#4D6659] dark:text-[#9CC2AE]">
+                      Lokasi Terkini
+                    </p>
+                    <p className="text-xs font-semibold leading-snug break-words">
+                      {pm.lastLocationText || 'GPS Aktif'}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#D8E6DD] dark:border-[#1B3B2E] text-center">
+                  <div>
+                    <p className="text-[9px] text-[#4D6659] dark:text-[#9CC2AE]">
+                      Kecepatan
+                    </p>
+                    <p className="text-[11px] font-bold font-mono tabular-nums">
+                      {pm.mapPosition.speedKmh} km/j
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[9px] text-[#4D6659] dark:text-[#9CC2AE]">
+                      Sisa / ETA
+                    </p>
+                    <p className="text-[11px] font-bold font-mono tabular-nums truncate">
+                      {pmEta.distanceLabel}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[9px] text-[#4D6659] dark:text-[#9CC2AE]">
+                      {pmIsCreatorTarget ? 'Status Rute' : 'Jarak Mutawwif'}
+                    </p>
+                    <p className="text-[11px] font-bold font-mono tabular-nums">
+                      {pmIsCreatorTarget
+                        ? pm.offRouteMeters > routeConfig.offRouteToleranceMeters
+                          ? `Out ${pm.offRouteMeters}m`
+                          : 'On Route'
+                        : formatDistanceLabel(pm.distanceToLeaderMeters ?? 0)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Controls */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectMember(pm.id);
+                      setProfilePopupMemberId(null);
+                      setConfirmKickMemberId(null);
+                    }}
+                    className="flex-1 min-w-[110px] min-h-[38px] px-3 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+                    <span>Fokus Peta</span>
+                  </button>
+
+                  {isEffectiveLeader && !pmIsCreatorTarget && !pm.isActingLeader && (
+                    <button
+                      type="button"
+                      onClick={() => onAssignSweeper(pm.id)}
+                      className="flex-1 min-w-[120px] min-h-[38px] px-3 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/50 border border-[#A7F3D0] dark:border-[#065F46] text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {pm.isSweeper && !pm.isAutoSweeper
+                          ? 'Pendamping Aktif'
+                          : 'Jadikan Pendamping'}
+                      </span>
+                    </button>
+                  )}
+
+                  {isRoomCreator && onToggleCoMutawwif && !pmIsCreatorTarget && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleCoMutawwif(pm.id)}
+                      className="w-full min-h-[36px] px-3 rounded-xl bg-[#FFFBEB] dark:bg-[#451A03]/50 border border-[#FDE68A] dark:border-[#78350F] text-[#B45309] dark:text-[#FBBF24] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Crown className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {pm.isCoMutawwif
+                          ? 'Cabut Hak Co-Mutawwif'
+                          : 'Jadikan Co-Mutawwif'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Room Creator Kick Action */}
+                {canKickThisMember && (
+                  confirmKickMemberId === pm.id ? (
+                    <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/70 border border-[#FCA5A5] dark:border-[#991B1B] p-2.5 space-y-2">
+                      <p className="text-[11px] font-semibold text-[#991B1B] dark:text-[#FECACA] text-center">
+                        Keluarkan <span className="font-bold">{pm.fullName}</span> dari rombongan ini?
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKickMemberId(null)}
+                          className="min-h-[36px] rounded-lg border border-[#D8E6DD] dark:border-[#1B3B2E] bg-white dark:bg-[#0C1E17] text-xs font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveMember?.(pm.id);
+                            setConfirmKickMemberId(null);
+                            setProfilePopupMemberId(null);
+                          }}
+                          className="min-h-[36px] rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                          <span>Ya, Keluarkan</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKickMemberId(pm.id)}
+                      className="w-full min-h-[38px] px-3 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/50 border border-[#FCA5A5] dark:border-[#991B1B] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/50 text-[#DC2626] dark:text-[#FCA5A5] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Keluarkan Jamaah dari Room</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

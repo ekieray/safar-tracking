@@ -23,6 +23,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -41,6 +44,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,6 +55,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.konvoiku.touring.model.VehicleProfile
 import com.konvoiku.touring.ui.components.ConvoyAvatar
@@ -56,16 +65,19 @@ import com.konvoiku.touring.ui.components.ConvoyAvatar
 @Composable
 fun JoinTourScreen(
     joinInput: String,
+    joinPassword: String = "",
     joinError: String?,
     extractedRoomId: String,
     vehicleProfile: VehicleProfile,
     isJoining: Boolean = false,
     onInputChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit = {},
     onJoinSubmit: () -> Unit,
     onJoinDemoOffline: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
+    var showPassword by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -147,6 +159,37 @@ fun JoinTourScreen(
                         } else if (extractedRoomId.length >= 4) {
                             { Text("Terdeteksi Room ID: $extractedRoomId") }
                         } else null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Input Password Room
+                    OutlinedTextField(
+                        value = joinPassword,
+                        onValueChange = { next ->
+                            if (next.length <= 32) {
+                                onPasswordChange(next)
+                            }
+                        },
+                        label = { Text("Password Room (dari Pembuat Room)") },
+                        placeholder = { Text("Masukkan password room") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Lock, contentDescription = null)
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassword) "Sembunyikan password" else "Tampilkan password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        supportingText = {
+                            Text("Wajib diisi jika room dilindungi password oleh pembuat room.")
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { onJoinSubmit() }),

@@ -576,18 +576,23 @@ fun ConvoyNavGraph(
                 onEnterMapPlaceholder = {
                     navController.navigate(ConvoyRoute.LiveMap.route)
                 },
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                isRoomCreator = viewModel.isCurrentUserRoomCreator(),
+                onUpdateRoomPassword = { pwd, cb -> viewModel.updateRoomPassword(pwd, cb) },
+                onRegenerateRoomPassword = { cb -> viewModel.regenerateRoomPassword(cb) }
             )
         }
 
         composable(ConvoyRoute.JoinTour.route) {
             JoinTourScreen(
                 joinInput = uiState.joinInput,
+                joinPassword = uiState.joinPasswordInput,
                 joinError = uiState.joinError,
                 extractedRoomId = viewModel.extractRoomId(uiState.joinInput),
                 vehicleProfile = uiState.vehicleProfile,
                 isJoining = uiState.isJoiningRoom,
                 onInputChange = viewModel::updateJoinInput,
+                onPasswordChange = viewModel::updateJoinPasswordInput,
                 onJoinSubmit = {
                     viewModel.joinConvoyRoom {
                         navController.navigate(ConvoyRoute.LiveMap.route)
@@ -604,6 +609,14 @@ fun ConvoyNavGraph(
         composable(ConvoyRoute.LiveMap.route) {
             val isEffectiveLeader = viewModel.isCurrentUserEffectiveLeader()
             val isRoomCreator = viewModel.isCurrentUserRoomCreator()
+            LaunchedEffect(uiState.activeRoom, uiState.joinError) {
+                if (uiState.activeRoom == null && !uiState.joinError.isNullOrBlank()) {
+                    viewModel.turnOffLiveRadio()
+                    navController.navigate(ConvoyRoute.JoinTour.route) {
+                        popUpTo(ConvoyRoute.RoleSelection.route)
+                    }
+                }
+            }
             LiveTrackingMapScreen(
                 activeRoom = uiState.activeRoom,
                 role = uiState.selectedRole ?: UserRole.MEMBER,
@@ -720,6 +733,9 @@ fun ConvoyNavGraph(
                     viewModel.requestUnrestrictedBackgroundBattery(appContext)
                 },
                 onToggleCoMutawwif = viewModel::toggleMemberCoMutawwif,
+                onRemoveMember = viewModel::removeMember,
+                onUpdateRoomPassword = { pwd, cb -> viewModel.updateRoomPassword(pwd, cb) },
+                onRegenerateRoomPassword = { cb -> viewModel.regenerateRoomPassword(cb) },
                 onRouteComputed = viewModel::updateComputedTomTomRoute
             )
         }

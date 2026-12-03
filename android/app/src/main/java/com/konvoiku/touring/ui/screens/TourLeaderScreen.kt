@@ -42,15 +42,19 @@ import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -168,7 +172,10 @@ fun TourLeaderScreen(
     onSimulateJoin: () -> Unit,
     onRemoveMember: (String) -> Unit,
     onEnterMapPlaceholder: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isRoomCreator: Boolean = true,
+    onUpdateRoomPassword: (String, (Boolean, String?) -> Unit) -> Unit = { _, cb -> cb(true, null) },
+    onRegenerateRoomPassword: ((Boolean, String?) -> Unit) -> Unit = { cb -> cb(true, null) }
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -177,6 +184,11 @@ fun TourLeaderScreen(
 
     var currentStep by remember { mutableIntStateOf(0) }
     var showSetupStepper by remember(activeRoom) { mutableStateOf(activeRoom == null) }
+    var showRoomPasswordText by remember(activeRoom?.roomId) { mutableStateOf(true) }
+    var isEditingRoomPassword by remember(activeRoom?.roomId) { mutableStateOf(false) }
+    var roomPasswordDraft by remember(activeRoom?.roomId) { mutableStateOf("") }
+    var roomPasswordError by remember(activeRoom?.roomId) { mutableStateOf<String?>(null) }
+    var isSavingRoomPassword by remember(activeRoom?.roomId) { mutableStateOf(false) }
     var mapPickerMode by remember { mutableStateOf<String?>(null) } // "origin" | "destination" | "add_point" | null
     var tourNameDraft by remember { mutableStateOf(activeRoom?.roomTitle ?: "Rombongan Umroh Al-Haramain") }
     var viaPoints by remember { mutableStateOf<List<RoutePoint>>(emptyList()) }
@@ -1738,6 +1750,189 @@ fun TourLeaderScreen(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
+                            if (isRoomCreator) {
+                                Surface(
+                                    color = Color(0xFFFFFBEB),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Lock,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFF92400E),
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = "PASSWORD ROOM (UNTUK JAMAAH)",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF92400E)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = when {
+                                                        activeRoom.roomPassword.isBlank() -> "Belum diatur"
+                                                        showRoomPasswordText -> activeRoom.roomPassword
+                                                        else -> "••••••"
+                                                    },
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color(0xFF1F2937)
+                                                )
+                                            }
+                                            if (activeRoom.roomPassword.isNotBlank()) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = { showRoomPasswordText = !showRoomPasswordText }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (showRoomPasswordText) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                            contentDescription = "Tampilkan atau sembunyikan password",
+                                                            tint = Color(0xFF92400E)
+                                                        )
+                                                    }
+                                                    TextButton(
+                                                        onClick = {
+                                                            clipboardManager.setText(AnnotatedString(activeRoom.roomPassword))
+                                                            coroutineScope.launch {
+                                                                snackbarHostState.showSnackbar("Password room disalin")
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFF92400E))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Salin", color = Color(0xFF92400E), fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (!isEditingRoomPassword) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        roomPasswordDraft = activeRoom.roomPassword
+                                                        roomPasswordError = null
+                                                        isEditingRoomPassword = true
+                                                    },
+                                                    enabled = !isSavingRoomPassword,
+                                                    modifier = Modifier.weight(1f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text("Ganti Password", fontSize = 12.sp)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        isSavingRoomPassword = true
+                                                        roomPasswordError = null
+                                                        onRegenerateRoomPassword { ok, err ->
+                                                            isSavingRoomPassword = false
+                                                            if (!ok) {
+                                                                roomPasswordError = err ?: "Gagal mengacak password."
+                                                            } else {
+                                                                coroutineScope.launch {
+                                                                    snackbarHostState.showSnackbar("Password acak baru dibuat")
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = !isSavingRoomPassword,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Acak Baru", fontSize = 12.sp)
+                                                }
+                                            }
+                                        } else {
+                                            OutlinedTextField(
+                                                value = roomPasswordDraft,
+                                                onValueChange = { next ->
+                                                    if (next.length <= 32) {
+                                                        roomPasswordDraft = next
+                                                        roomPasswordError = null
+                                                    }
+                                                },
+                                                label = { Text("Password Baru (min. 4 karakter)") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        val candidate = roomPasswordDraft.trim()
+                                                        if (candidate.length < 4) {
+                                                            roomPasswordError = "Password minimal 4 karakter."
+                                                            return@Button
+                                                        }
+                                                        isSavingRoomPassword = true
+                                                        roomPasswordError = null
+                                                        onUpdateRoomPassword(candidate) { ok, err ->
+                                                            isSavingRoomPassword = false
+                                                            if (ok) {
+                                                                isEditingRoomPassword = false
+                                                                roomPasswordDraft = ""
+                                                                coroutineScope.launch {
+                                                                    snackbarHostState.showSnackbar("Password room diperbarui")
+                                                                }
+                                                            } else {
+                                                                roomPasswordError = err ?: "Gagal menyimpan password."
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = !isSavingRoomPassword,
+                                                    modifier = Modifier.weight(1f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text("Simpan", fontSize = 12.sp)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        isEditingRoomPassword = false
+                                                        roomPasswordError = null
+                                                    },
+                                                    enabled = !isSavingRoomPassword,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text("Batal", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+
+                                        if (!roomPasswordError.isNullOrBlank()) {
+                                            Text(
+                                                text = roomPasswordError.orEmpty(),
+                                                fontSize = 11.sp,
+                                                color = Color(0xFFDC2626)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             // Link Browser (?room=...)
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1810,7 +2005,10 @@ fun TourLeaderScreen(
 
                             Button(
                                 onClick = {
-                                    val shareBody = "Gabung rombongan \"${activeRoom.roomTitle}\" di Safar Tracking!\nKode Room: ${activeRoom.roomId}\nLink Web: $webShareLink\nLink Aplikasi: ${activeRoom.inviteLink}"
+                                    val pwdLine = if (isRoomCreator && activeRoom.roomPassword.isNotBlank()) {
+                                        "\nPassword Room: ${activeRoom.roomPassword}"
+                                    } else ""
+                                    val shareBody = "Gabung rombongan \"${activeRoom.roomTitle}\" di Safar Tracking!\nKode Room: ${activeRoom.roomId}$pwdLine\nLink Web: $webShareLink\nLink Aplikasi: ${activeRoom.inviteLink}"
                                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, "Undangan Rombongan Safar ${activeRoom.roomId}")

@@ -18,15 +18,19 @@ import {
   Cloud,
   Copy,
   Crown,
+  Eye,
+  EyeOff,
   Flag,
   Footprints,
   Gauge,
+  KeyRound,
   Loader2,
   LocateFixed,
   Lock,
   Map as MapIcon,
   MapPin,
   Plus,
+  RefreshCw,
   RotateCcw,
   Route,
   Search,
@@ -52,6 +56,7 @@ import {
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { RoomActivityChecklistPanel } from '../RoomActivityChecklistPanel';
 import { GoogleRoutePickerModal } from '../map/GoogleRoutePickerModal';
+import { generateRandomRoomPassword } from '../../services/convoySyncService';
 import {
   computeGoogleRoute,
   GMP_ATTRIBUTION_ID,
@@ -197,6 +202,10 @@ interface TourLeaderViewProps {
   onRemoveRoomActivity?: (activityId: string) => void;
   onMoveRoomActivity?: (activityId: string, direction: 'up' | 'down') => void;
   onApplyRoomStarterTemplates?: (items: RoomActivityItem[]) => void;
+  isRoomCreator?: boolean;
+  onUpdateRoomPassword?: (
+    nextPassword: string
+  ) => Promise<{ ok: boolean; password?: string; error?: string }> | void;
 }
 
 const STEP_LABELS = [
@@ -500,6 +509,8 @@ export function TourLeaderView({
   onRemoveRoomActivity,
   onMoveRoomActivity,
   onApplyRoomStarterTemplates,
+  isRoomCreator = true,
+  onUpdateRoomPassword,
 }: TourLeaderViewProps) {
   const [currentStep, setCurrentStep] = useState(0);
   const [showSetupStepper, setShowSetupStepper] = useState(!activeRoom);
@@ -509,7 +520,12 @@ export function TourLeaderView({
   const [tourNameDraft, setTourNameDraft] = useState(
     activeRoom?.roomTitle || 'Rombongan Ziarah Makkah'
   );
-  const [copiedType, setCopiedType] = useState<'id' | 'link' | 'web' | null>(null);
+  const [copiedType, setCopiedType] = useState<'id' | 'link' | 'web' | 'password' | null>(null);
+  const [showPasswordText, setShowPasswordText] = useState(true);
+  const [isEditingPassword, setIsEditingPassword] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
   const [previewStats, setPreviewStats] = useState<{
     distanceMeters: number;
     durationMillis: number;
@@ -670,7 +686,7 @@ export function TourLeaderView({
     };
   }, [placesLib, addPointSearchQuery]);
 
-  const handleCopy = async (text: string, type: 'id' | 'link' | 'web') => {
+  const handleCopy = async (text: string, type: 'id' | 'link' | 'web' | 'password') => {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -678,6 +694,32 @@ export function TourLeaderView({
     }
     setCopiedType(type);
     setTimeout(() => setCopiedType(null), 1800);
+  };
+
+  const handleSaveRoomPassword = async (candidate: string) => {
+    if (!onUpdateRoomPassword) return;
+    const clean = candidate.trim();
+    if (clean.length < 4 || clean.length > 32) {
+      setPasswordError('Password room harus 4–32 karakter.');
+      return;
+    }
+    setIsSavingPassword(true);
+    setPasswordError(null);
+    try {
+      const res = await onUpdateRoomPassword(clean);
+      if (res && !res.ok) {
+        setPasswordError(res.error || 'Gagal menyimpan password room.');
+      } else {
+        setIsEditingPassword(false);
+        setPasswordDraft('');
+      }
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error ? err.message : 'Gagal menyimpan password room.'
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
   };
 
   const getWebRoomShareLink = (roomId: string) => {
@@ -689,7 +731,11 @@ export function TourLeaderView({
 
   const handleNativeShareRoom = async (room: TourRoom) => {
     const webLink = getWebRoomShareLink(room.roomId);
-    const shareText = `Gabung rombongan umroh "${room.roomTitle}" di Safar Tracking!\nKode Grup: ${room.roomId}\nLink Browser: ${webLink}\nLink APK: ${room.inviteLink}`;
+    const pwdLine =
+      isRoomCreator && room.roomPassword?.trim()
+        ? `\nPassword Room: ${room.roomPassword.trim()}`
+        : '';
+    const shareText = `Gabung rombongan umroh "${room.roomTitle}" di Safar Tracking!\nKode Grup: ${room.roomId}${pwdLine}\nLink Browser: ${webLink}\nLink APK: ${room.inviteLink}`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -702,7 +748,7 @@ export function TourLeaderView({
         // User cancelled or unsupported fallback to copy
       }
     }
-    await handleCopy(webLink, 'web');
+    await handleCopy(shareText, 'web');
   };
 
   const handleStepMapClick = (lat: number, lng: number) => {
@@ -2075,6 +2121,126 @@ export function TourLeaderView({
                 </div>
 
                 <div className="h-px bg-[#D8E6DD] dark:bg-[#1B3B2E]" />
+
+                {isRoomCreator && (
+                  <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#451A03]/35 border border-[#FDE68A] dark:border-[#92400E] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-[#92400E] dark:text-[#FCD34D] flex items-center gap-1">
+                          <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                          <span>Password Room (Untuk Jamaah)</span>
+                        </p>
+                        <p className="text-lg font-extrabold font-mono tracking-widest text-[#0B1F16] dark:text-[#FEF3C7] mt-0.5">
+                          {activeRoom.roomPassword?.trim()
+                            ? showPasswordText
+                              ? activeRoom.roomPassword
+                              : '••••••'
+                            : 'Belum diatur'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {activeRoom.roomPassword?.trim() && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setShowPasswordText((prev) => !prev)}
+                              aria-label={
+                                showPasswordText ? 'Sembunyikan Password' : 'Tampilkan Password'
+                              }
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#92400E] dark:text-[#FCD34D] hover:bg-[#FEF3C7] dark:hover:bg-[#78350F]/40 cursor-pointer"
+                            >
+                              {showPasswordText ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopy(activeRoom.roomPassword || '', 'password')
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedType === 'password' ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{copiedType === 'password' ? 'OK' : 'Salin'}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {!isEditingPassword ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSavingPassword}
+                          onClick={() => {
+                            setPasswordDraft(activeRoom.roomPassword || '');
+                            setPasswordError(null);
+                            setIsEditingPassword(true);
+                          }}
+                          className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-[#F59E0B]/60 bg-white dark:bg-[#0C1E17] text-[#92400E] dark:text-[#FCD34D] text-[11px] font-semibold cursor-pointer"
+                        >
+                          Ganti Password
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingPassword}
+                          onClick={() =>
+                            handleSaveRoomPassword(generateRandomRoomPassword())
+                          }
+                          className="min-h-[34px] px-3 rounded-lg border border-[#F59E0B]/60 bg-white dark:bg-[#0C1E17] text-[#92400E] dark:text-[#FCD34D] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Acak Baru</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={passwordDraft}
+                            onChange={(e) => {
+                              setPasswordDraft(e.target.value);
+                              setPasswordError(null);
+                            }}
+                            maxLength={32}
+                            placeholder="Minimal 4 karakter"
+                            className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#091812] border border-[#F59E0B] text-xs font-mono outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingPassword}
+                            onClick={() => handleSaveRoomPassword(passwordDraft)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#047857] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                          >
+                            {isSavingPassword ? '...' : 'Simpan'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingPassword}
+                            onClick={() => {
+                              setIsEditingPassword(false);
+                              setPasswordError(null);
+                            }}
+                            className="min-h-[36px] px-2.5 rounded-lg border border-[#C6DACD] dark:border-[#1E3F31] text-[11px] font-semibold cursor-pointer shrink-0"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                        {passwordError && (
+                          <p className="text-[11px] text-[#DC2626]">{passwordError}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] px-3.5 py-2">

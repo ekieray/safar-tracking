@@ -61,6 +61,7 @@ interface LiveGoogleConvoyMapProps {
   canPingRouting?: boolean;
   onToggleNavigationMode?: () => void;
   onSelectMember: (memberId: string) => void;
+  onMemberMarkerClick?: (memberId: string) => void;
   onPickCoordinateOnMap: (lat: number, lng: number) => void;
   onRouteComputed?: (
     distanceMeters: number,
@@ -379,6 +380,7 @@ export function LiveGoogleConvoyMap({
   canPingRouting = true,
   onToggleNavigationMode,
   onSelectMember,
+  onMemberMarkerClick,
   onPickCoordinateOnMap,
   onRouteComputed,
 }: LiveGoogleConvoyMapProps) {
@@ -685,6 +687,7 @@ export function LiveGoogleConvoyMap({
               clickable={true}
               onClick={() => {
                 onSelectMember(member.id);
+                onMemberMarkerClick?.(member.id);
                 setIsAutoFollowing(true);
                 setFollowTrigger((n) => n + 1);
               }}

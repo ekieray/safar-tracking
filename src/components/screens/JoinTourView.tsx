@@ -1,9 +1,11 @@
-import { ArrowLeft, ClipboardPaste, Cloud, Link2, LogIn } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeft, ClipboardPaste, Cloud, Eye, EyeOff, Link2, Lock, LogIn } from 'lucide-react';
 import { VehicleProfile } from '../../types/convoy';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 
 interface JoinTourViewProps {
   joinInput: string;
+  joinPassword: string;
   joinError: string | null;
   extractedRoomId: string;
   vehicleProfile: VehicleProfile;
@@ -11,6 +13,7 @@ interface JoinTourViewProps {
   isJoining?: boolean;
   onGoogleSignIn?: () => void;
   onInputChange: (val: string) => void;
+  onPasswordChange: (val: string) => void;
   onJoinSubmit: () => void;
   onJoinDemoOffline?: () => void;
   onBack: () => void;
@@ -18,6 +21,7 @@ interface JoinTourViewProps {
 
 export function JoinTourView({
   joinInput,
+  joinPassword,
   joinError,
   extractedRoomId,
   vehicleProfile,
@@ -25,10 +29,12 @@ export function JoinTourView({
   isJoining,
   onGoogleSignIn,
   onInputChange,
+  onPasswordChange,
   onJoinSubmit,
   onJoinDemoOffline,
   onBack,
 }: JoinTourViewProps) {
+  const [showPassword, setShowPassword] = useState(false);
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -128,6 +134,40 @@ export function JoinTourView({
                   Terdeteksi Kode Grup: <span className="font-mono">{extractedRoomId}</span>
                 </p>
               ) : null}
+            </div>
+
+            {/* Input Password Room */}
+            <div>
+              <label
+                htmlFor="roomPasswordInput"
+                className="block text-xs font-semibold text-[#1E3A2F] dark:text-[#D1FAE5] mb-1.5"
+              >
+                Password Room (dari Pembuat Room)
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[#4D6659] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="roomPasswordInput"
+                  type={showPassword ? 'text' : 'password'}
+                  value={joinPassword}
+                  onChange={(e) => onPasswordChange(e.target.value)}
+                  maxLength={32}
+                  autoComplete="off"
+                  placeholder="Masukkan password room"
+                  className="w-full min-h-[48px] pl-10 pr-12 rounded-[14px] bg-[#F4F8F5] dark:bg-[#091812] border border-[#C6DACD] dark:border-[#1E3F31] focus:border-[#047857] text-sm font-mono outline-none transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/40 absolute right-1.5 top-1/2 -translate-y-1/2 transition-colors cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
+                Minta password room kepada Mutawwif atau pembuat room sebelum masuk.
+              </p>
             </div>
 
             {/* Quick Demo Sample */}

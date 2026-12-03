@@ -213,6 +213,7 @@ export interface ConvoyMember {
 export interface TourRoom {
   roomId: string;
   roomTitle: string;
+  roomPassword?: string;
   inviteLink: string;
   createdAtLabel: string;
   isSyncedRoom?: boolean;

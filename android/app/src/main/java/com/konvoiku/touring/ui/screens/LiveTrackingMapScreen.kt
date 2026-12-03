@@ -77,14 +77,17 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
@@ -297,6 +300,9 @@ fun LiveTrackingMapScreen(
     isBatteryOptimizationIgnored: Boolean = false,
     onRequestIgnoreBatteryOpt: () -> Unit = {},
     onToggleCoMutawwif: (String) -> Unit = {},
+    onRemoveMember: (String) -> Unit = {},
+    onUpdateRoomPassword: (String, (Boolean, String?) -> Unit) -> Unit = { _, cb -> cb(true, null) },
+    onRegenerateRoomPassword: ((Boolean, String?) -> Unit) -> Unit = { cb -> cb(true, null) },
     onRouteComputed: (Int, List<RoutePoint>, List<RouteInstruction>) -> Unit = { _, _, _ -> }
 ) {
     var mapStyle by remember { mutableStateOf(TomTomMapStyle.ROAD) }
@@ -324,6 +330,11 @@ fun LiveTrackingMapScreen(
     var isLeaderAddPointMode by remember { mutableStateOf(false) }
     var showShareRoomDialog by remember { mutableStateOf(false) }
     var copiedShareHint by remember { mutableStateOf<String?>(null) }
+    var showSharePasswordText by remember(activeRoom?.roomId) { mutableStateOf(true) }
+    var isEditingSharePassword by remember(activeRoom?.roomId) { mutableStateOf(false) }
+    var sharePasswordDraft by remember(activeRoom?.roomId) { mutableStateOf("") }
+    var sharePasswordError by remember(activeRoom?.roomId) { mutableStateOf<String?>(null) }
+    var isSavingSharePassword by remember(activeRoom?.roomId) { mutableStateOf(false) }
     var destSearchQuery by remember { mutableStateOf("") }
     var destSearchResults by remember { mutableStateOf<List<TomTomPlaceResult>>(emptyList()) }
     var isSearchingDest by remember { mutableStateOf(false) }
@@ -333,6 +344,8 @@ fun LiveTrackingMapScreen(
     var dismissedSosKey by remember(activeRoom?.roomId) { mutableStateOf("") }
     var sosFlashSecondsLeft by remember(activeRoom?.roomId) { mutableStateOf(10) }
     var showBroadcastModal by remember { mutableStateOf(false) }
+    var profilePopupMemberId by remember(activeRoom?.roomId) { mutableStateOf<String?>(null) }
+    var pendingKickMember by remember(activeRoom?.roomId) { mutableStateOf<ConvoyMember?>(null) }
     var broadcastTitleInput by remember { mutableStateOf("") }
     var broadcastMessageInput by remember { mutableStateOf("") }
     var lastBeepedBroadcastId by remember(activeRoom?.roomId) { mutableStateOf("") }
@@ -952,6 +965,7 @@ fun LiveTrackingMapScreen(
                                             isMissing = member.id in missingMemberIds || member.connectionStatus == ConnectionStatus.OFFLINE,
                                             onAssignSweeper = { onAssignSweeper(member.id) },
                                             onToggleCoMutawwif = { onToggleCoMutawwif(member.id) },
+                                            onRemoveMember = { pendingKickMember = member },
                                             onClick = {
                                                 onSelectMember(member.id)
                                                 isAutoFollowing = true
@@ -1363,6 +1377,7 @@ fun LiveTrackingMapScreen(
                     onMemberPinClick = { memberId ->
                         onSelectMember(memberId)
                         isAutoFollowing = true
+                        profilePopupMemberId = memberId
                     },
                     onMapTap = { lat, lng ->
                         if (isPickingDestinationOnMap) {
@@ -3021,6 +3036,20 @@ fun LiveTrackingMapScreen(
                                                                         }
                                                                 )
                                                             }
+                                                            if (isRoomCreator && !member.isCurrentUser) {
+                                                                Text(
+                                                                    text = "Keluarkan",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = Color(0xFFDC2626),
+                                                                    modifier = Modifier
+                                                                        .padding(vertical = 2.dp)
+                                                                        .clickable {
+                                                                            touchSideDrawer()
+                                                                            pendingKickMember = member
+                                                                        }
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3676,6 +3705,186 @@ fun LiveTrackingMapScreen(
                         }
                     }
 
+                    if (isRoomCreator) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFFFFBEB),
+                            border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = Color(0xFF92400E),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "PASSWORD ROOM (JAMAAH)",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF92400E)
+                                            )
+                                        }
+                                        Text(
+                                            text = when {
+                                                activeRoom.roomPassword.isBlank() -> "Belum diatur"
+                                                showSharePasswordText -> activeRoom.roomPassword
+                                                else -> "••••••"
+                                            },
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 17.sp,
+                                            color = Color(0xFF1F2937)
+                                        )
+                                    }
+                                    if (activeRoom.roomPassword.isNotBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { showSharePasswordText = !showSharePasswordText }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showSharePasswordText) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                    contentDescription = "Tampilkan atau sembunyikan password",
+                                                    tint = Color(0xFF92400E),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    clipboardManager.setText(AnnotatedString(activeRoom.roomPassword))
+                                                    copiedShareHint = "Password Room disalin"
+                                                }
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFF92400E))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Salin", fontSize = 12.sp, color = Color(0xFF92400E))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!isEditingSharePassword) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                sharePasswordDraft = activeRoom.roomPassword
+                                                sharePasswordError = null
+                                                isEditingSharePassword = true
+                                            },
+                                            enabled = !isSavingSharePassword,
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Ganti Password", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                isSavingSharePassword = true
+                                                sharePasswordError = null
+                                                onRegenerateRoomPassword { ok, err ->
+                                                    isSavingSharePassword = false
+                                                    if (ok) {
+                                                        copiedShareHint = "Password acak baru dibuat"
+                                                    } else {
+                                                        sharePasswordError = err ?: "Gagal mengacak password."
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isSavingSharePassword,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Acak Baru", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                } else {
+                                    OutlinedTextField(
+                                        value = sharePasswordDraft,
+                                        onValueChange = { next ->
+                                            if (next.length <= 32) {
+                                                sharePasswordDraft = next
+                                                sharePasswordError = null
+                                            }
+                                        },
+                                        label = { Text("Password Baru (min. 4 karakter)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                val candidate = sharePasswordDraft.trim()
+                                                if (candidate.length < 4) {
+                                                    sharePasswordError = "Password minimal 4 karakter."
+                                                    return@Button
+                                                }
+                                                isSavingSharePassword = true
+                                                sharePasswordError = null
+                                                onUpdateRoomPassword(candidate) { ok, err ->
+                                                    isSavingSharePassword = false
+                                                    if (ok) {
+                                                        isEditingSharePassword = false
+                                                        sharePasswordDraft = ""
+                                                        copiedShareHint = "Password room diperbarui"
+                                                    } else {
+                                                        sharePasswordError = err ?: "Gagal mengganti password."
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isSavingSharePassword,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Simpan", fontSize = 11.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                isEditingSharePassword = false
+                                                sharePasswordError = null
+                                            },
+                                            enabled = !isSavingSharePassword,
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Batal", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+
+                                if (!sharePasswordError.isNullOrBlank()) {
+                                    Text(
+                                        text = sharePasswordError.orEmpty(),
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.background,
@@ -3924,7 +4133,10 @@ fun LiveTrackingMapScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val shareBody = "Gabung rombongan \"${activeRoom.roomTitle}\" di Safar Tracking!\nKode Room: ${activeRoom.roomId}\nLink Web: $webShareLink\nLink Aplikasi: ${activeRoom.inviteLink}"
+                        val pwdLine = if (isRoomCreator && activeRoom.roomPassword.isNotBlank()) {
+                            "\nPassword Room: ${activeRoom.roomPassword}"
+                        } else ""
+                        val shareBody = "Gabung rombongan \"${activeRoom.roomTitle}\" di Safar Tracking!\nKode Room: ${activeRoom.roomId}$pwdLine\nLink Web: $webShareLink\nLink Aplikasi: ${activeRoom.inviteLink}"
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "Undangan Rombongan Safar ${activeRoom.roomId}")
@@ -4264,6 +4476,189 @@ fun LiveTrackingMapScreen(
             }
         )
     }
+
+    val popupMember = profilePopupMemberId?.let { id -> members.find { it.id == id } }
+    if (popupMember != null) {
+        val pmEta = calculateDestinationEta(popupMember, routeConfig)
+        val pmIsMissing = popupMember.id in missingMemberIds || popupMember.connectionStatus == ConnectionStatus.OFFLINE
+        val pmIsCreatorTarget = popupMember.role == UserRole.TOUR_LEADER || popupMember.id == activeRoom?.leaderUid
+        val pmRoleLabel = when {
+            popupMember.isCoMutawwif && popupMember.isSweeper -> "Co-Mutawwif & Sweeper"
+            popupMember.isCoMutawwif -> "Co-Mutawwif"
+            popupMember.isActingLeader && popupMember.role != UserRole.TOUR_LEADER -> "Plt. Pembimbing"
+            popupMember.isCoLeader && popupMember.isSweeper -> "Wakil & Sweeper"
+            popupMember.isCoLeader -> "Wakil Terdekat"
+            popupMember.isSweeper -> if (popupMember.isAutoSweeper) "Sweeper (Auto)" else "Sweeper"
+            pmIsCreatorTarget -> "Pembuat Room / Mutawwif"
+            else -> "Jamaah"
+        }
+        val canKickPopupMember = isRoomCreator && !popupMember.isCurrentUser && !pmIsCreatorTarget
+        AlertDialog(
+            onDismissRequest = { profilePopupMemberId = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ConvoyAvatar(
+                        preset = popupMember.avatarPreset,
+                        photoUri = popupMember.avatarPhotoUri,
+                        displayName = popupMember.fullName,
+                        size = 44.dp,
+                        borderColor = when {
+                            pmIsMissing || popupMember.conditionStatus == MemberConditionStatus.SOS -> Color(0xFFDC2626)
+                            popupMember.isCurrentUser -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (popupMember.isCurrentUser) "${popupMember.fullName} (Anda)" else popupMember.fullName,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = pmRoleLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Bergabung ${popupMember.joinedAtLabel} · Update ${popupMember.lastUpdatedLabel}",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Kondisi: ${popupMember.conditionStatus.label} · ${if (pmIsMissing) "Tidak Terdeteksi" else popupMember.connectionStatus.label}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Moda: ${popupMember.vehicleDetail.ifBlank { popupMember.vehicleType.label }}${if (popupMember.licensePlate.isNotBlank()) " · Plat ${popupMember.licensePlate}" else ""}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Lokasi: ${popupMember.lastLocationText}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Kecepatan ${popupMember.mapPosition.speedKmh} km/j · Sisa ${pmEta.distanceLabel} · ETA ${pmEta.durationLabel}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    if (isEffectiveLeader && !pmIsCreatorTarget && !popupMember.isActingLeader) {
+                        OutlinedButton(
+                            onClick = { onAssignSweeper(popupMember.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (popupMember.isSweeper && !popupMember.isAutoSweeper) "Sweeper Aktif" else "Jadikan Sweeper", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (isRoomCreator && !pmIsCreatorTarget) {
+                        OutlinedButton(
+                            onClick = { onToggleCoMutawwif(popupMember.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (popupMember.isCoMutawwif) "Cabut Hak Co-Mutawwif" else "Jadikan Co-Mutawwif", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (canKickPopupMember) {
+                        Button(
+                            onClick = {
+                                profilePopupMemberId = null
+                                pendingKickMember = popupMember
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                        ) {
+                            Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Keluarkan Jamaah dari Room", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSelectMember(popupMember.id)
+                        isAutoFollowing = true
+                        mapController.animateTo(
+                            popupMember.mapPosition.latitude,
+                            popupMember.mapPosition.longitude,
+                            15.5
+                        )
+                        profilePopupMemberId = null
+                    }
+                ) {
+                    Text("Fokus Peta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { profilePopupMemberId = null }) {
+                    Text("Tutup")
+                }
+            }
+        )
+    }
+
+    val kickTarget = pendingKickMember
+    if (kickTarget != null && isRoomCreator) {
+        AlertDialog(
+            onDismissRequest = { pendingKickMember = null },
+            title = { Text("Keluarkan Jamaah?") },
+            text = {
+                Text("Anda yakin ingin mengeluarkan ${kickTarget.fullName} dari rombongan ini?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveMember(kickTarget.id)
+                        pendingKickMember = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) {
+                    Text("Ya, Keluarkan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingKickMember = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -4591,6 +4986,7 @@ private fun ParticipantExpandedRow(
     isMissing: Boolean = false,
     onAssignSweeper: () -> Unit,
     onToggleCoMutawwif: () -> Unit = {},
+    onRemoveMember: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val conditionColor = when (member.conditionStatus) {
@@ -4726,6 +5122,26 @@ private fun ParticipantExpandedRow(
                                     fontSize = 11.sp,
                                     color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857)
                                 )
+                            }
+                            if (!member.isCurrentUser) {
+                                TextButton(
+                                    onClick = onRemoveMember,
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PersonRemove,
+                                        contentDescription = null,
+                                        tint = Color(0xFFDC2626),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Keluarkan",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                }
                             }
                         }
                     }

@@ -304,6 +304,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'roomId',
         'roomTitle',
+        'roomPassword',
         'leaderUid',
         'coMutawwifUids',
         'coLeaderUid',
@@ -351,6 +352,7 @@ service cloud.firestore {
       ]) &&
       isValidRoomId(data.roomId) && data.roomId == roomId &&
       data.roomTitle is string && data.roomTitle.size() >= 1 && data.roomTitle.size() <= 100 &&
+      (!('roomPassword' in data) || (data.roomPassword is string && data.roomPassword.size() <= 32)) &&
       data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128 &&
       (!('coMutawwifUids' in data) || (
         data.coMutawwifUids is list &&
@@ -1255,6 +1257,7 @@ service cloud.firestore {
                 existing().leaderUid == request.auth.uid &&
                 isValidConvoyRoom(incoming(), roomId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
+                  'roomPassword',
                   'coMutawwifUids',
                   'coLeaderUid',
                   'actingLeaderUid',

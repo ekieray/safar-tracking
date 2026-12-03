@@ -82,6 +82,7 @@ import {
   DEFAULT_GLOBAL_APP_CONFIG,
   extractFamilyInviteCode,
   finishSyncedRoom,
+  generateRandomRoomPassword,
   isAdminEmailAddress,
   isVerifiedAdminSession,
   joinSyncedRoom,
@@ -126,6 +127,7 @@ import {
   triggerSyncedSos,
   updateSyncedMemberCondition,
   updateSyncedRoomActivity,
+  updateSyncedRoomPassword,
   updateSyncedRoomRoute,
 } from './services/convoySyncService';
 import {
@@ -982,6 +984,7 @@ export default function App() {
 
   const [activeRoom, setActiveRoom] = useState<TourRoom | null>(null);
   const [joinInput, setJoinInput] = useState(() => pendingInviteRoomId || '');
+  const [joinPassword, setJoinPassword] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [isSimulationRunning, setIsSimulationRunning] = useState(true);
@@ -1913,6 +1916,7 @@ export default function App() {
           const base: TourRoom = {
             roomId: snapshot.room.roomId,
             roomTitle: snapshot.room.roomTitle,
+            roomPassword: snapshot.room.roomPassword,
             inviteLink: snapshot.room.inviteLink,
             createdAtLabel: snapshot.room.createdAtLabel,
             isSyncedRoom: true,
@@ -2039,6 +2043,14 @@ export default function App() {
       },
       onActivityProgressUpdate: (progressMap) => {
         setRoomActivityProgress(progressMap);
+      },
+      onRemovedFromRoom: () => {
+        savePersistedSyncedRoom(null);
+        setActiveRoom(null);
+        setSelectedMemberId(null);
+        setJoinError('Anda telah dikeluarkan dari rombongan oleh pembuat room.');
+        setNavDirection(-1);
+        setCurrentRoute('join_tour');
       },
     });
 
@@ -3530,6 +3542,7 @@ export default function App() {
     }
     const effectiveConfig = routeOverride ?? routeConfig;
     const roomId = generateUniqueRoomId();
+    const roomPassword = generateRandomRoomPassword();
     const title = customTitle.trim() || 'Rombongan Ziarah Makkah';
     const startLat =
       effectiveConfig.originLockedByLeader || effectiveConfig.waypoints.length >= 2
@@ -3584,6 +3597,7 @@ export default function App() {
       await createSyncedRoom({
         roomId,
         roomTitle: title,
+        roomPassword,
         leaderUid: cloudUser.uid,
         profile: vehicleProfile,
         routeConfig: nextConfig,
@@ -3611,6 +3625,7 @@ export default function App() {
       const syncedRoom: TourRoom = {
         roomId,
         roomTitle: title,
+        roomPassword,
         inviteLink: `https://safartracking.id/join/${roomId}`,
         createdAtLabel: 'Sinkronisasi Cloud Aktif',
         isSyncedRoom: true,
@@ -3692,6 +3707,7 @@ export default function App() {
     }
     const effectiveConfig = routeOverride ?? routeConfig;
     const roomId = generateUniqueRoomId();
+    const roomPassword = generateRandomRoomPassword();
     const title = customTitle.trim() || 'Rombongan Ziarah Makkah';
     const startLat =
       effectiveConfig.originLockedByLeader || effectiveConfig.waypoints.length >= 2
@@ -3775,6 +3791,7 @@ export default function App() {
     const localRoom: TourRoom = {
       roomId,
       roomTitle: title,
+      roomPassword,
       inviteLink: `https://safartracking.id/join/${roomId}`,
       createdAtLabel: 'Mode Lokal / Offline',
       isSyncedRoom: false,
@@ -3843,15 +3860,58 @@ export default function App() {
 
   const handleRemoveMember = (memberId: string) => {
     if (!activeRoom) return;
+    if (!isRoomCreatorUser(activeRoom, authUser?.uid, selectedRole)) return;
+    if (activeRoom.leaderUid && memberId === activeRoom.leaderUid) return;
+    if (selectedMemberId === memberId) {
+      setSelectedMemberId(authUser?.uid || activeRoom.leaderUid || null);
+    }
     if (activeRoom.isSyncedRoom && authUser) {
       removeSyncedMember(activeRoom.roomId, memberId).catch((err) =>
-        console.warn('Gagal menghapus jamaah:', err)
+        console.warn('Gagal mengeluarkan jamaah:', err)
       );
       return;
     }
     commitRoomMembers(
       activeRoom.members.filter((m) => m.id !== memberId || m.isCurrentUser)
     );
+  };
+
+  const handleUpdateRoomPassword = async (
+    nextPassword: string
+  ): Promise<{ ok: boolean; password?: string; error?: string }> => {
+    if (!activeRoom) {
+      return { ok: false, error: 'Room tidak aktif.' };
+    }
+    if (!isRoomCreatorUser(activeRoom, authUser?.uid, selectedRole)) {
+      return {
+        ok: false,
+        error: 'Hanya pembuat room yang dapat mengganti password room.',
+      };
+    }
+    const clean = nextPassword.trim().slice(0, 32);
+    if (clean.length < 4) {
+      return { ok: false, error: 'Password room minimal 4 karakter.' };
+    }
+    try {
+      const saved =
+        activeRoom.isSyncedRoom && authUser
+          ? await updateSyncedRoomPassword(activeRoom.roomId, clean)
+          : clean;
+      setActiveRoom((prev) =>
+        prev && prev.roomId === activeRoom.roomId
+          ? { ...prev, roomPassword: saved }
+          : prev
+      );
+      return { ok: true, password: saved };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengganti password room.',
+      };
+    }
   };
 
   const handleJoinSubmit = async () => {
@@ -3874,6 +3934,7 @@ export default function App() {
       await saveUserPrivateProfile(cloudUser.uid, vehicleProfile);
       const res = await joinSyncedRoom({
         roomId: code,
+        roomPassword: joinPassword,
         uid: cloudUser.uid,
         profile: vehicleProfile,
         initialLat: initLat,
@@ -3897,6 +3958,7 @@ export default function App() {
         role: res.role,
         savedAtMs: Date.now(),
       });
+      setJoinPassword('');
       setActiveRoom({
         roomId: code,
         roomTitle: `Grup ${code}`,
@@ -6343,12 +6405,19 @@ export default function App() {
                         planEntitlements={planEntitlements}
                         monthlyRoomsCreated={monthlyRoomsCreated}
                         onOpenUpgradeModal={openUpgradeModal}
+                        isRoomCreator={isRoomCreatorUser(
+                          activeRoom,
+                          authUser?.uid,
+                          selectedRole
+                        )}
+                        onUpdateRoomPassword={handleUpdateRoomPassword}
                       />
                     )}
 
                     {currentRoute === 'join_tour' && (
                       <JoinTourView
                         joinInput={joinInput}
+                        joinPassword={joinPassword}
                         joinError={joinError}
                         extractedRoomId={extractRoomId(joinInput)}
                         vehicleProfile={vehicleProfile}
@@ -6357,6 +6426,10 @@ export default function App() {
                         onGoogleSignIn={handleGoogleSignIn}
                         onInputChange={(val) => {
                           setJoinInput(val);
+                          setJoinError(null);
+                        }}
+                        onPasswordChange={(val) => {
+                          setJoinPassword(val);
                           setJoinError(null);
                         }}
                         onJoinSubmit={handleJoinSubmit}
@@ -6450,6 +6523,8 @@ export default function App() {
                         onUpdateOwnCondition={handleUpdateOwnCondition}
                         onAssignSweeper={handleAssignSweeper}
                         onToggleCoMutawwif={handleToggleCoMutawwif}
+                        onRemoveMember={handleRemoveMember}
+                        onUpdateRoomPassword={handleUpdateRoomPassword}
                         onSwitchPreviewRole={setSelectedRole}
                         onFinishAndSaveTrip={handleFinishAndSaveTrip}
                         onExitRoom={() => navigateTo('role_selection', -1)}

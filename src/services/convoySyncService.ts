@@ -312,9 +312,22 @@ function sanitizeDestinationStops(
     }));
 }
 
+const ROOM_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRandomRoomPassword(length = 6): string {
+  const safeLen = Math.max(4, Math.min(16, Math.round(length)));
+  let out = '';
+  for (let i = 0; i < safeLen; i += 1) {
+    const idx = Math.floor(Math.random() * ROOM_PASSWORD_ALPHABET.length);
+    out += ROOM_PASSWORD_ALPHABET[idx];
+  }
+  return out;
+}
+
 export async function createSyncedRoom(params: {
   roomId: string;
   roomTitle: string;
+  roomPassword?: string;
   leaderUid: string;
   profile: VehicleProfile;
   routeConfig: ConvoyRouteConfig;
@@ -325,6 +338,7 @@ export async function createSyncedRoom(params: {
   const {
     roomId,
     roomTitle,
+    roomPassword,
     leaderUid,
     profile,
     routeConfig,
@@ -442,10 +456,12 @@ export async function createSyncedRoom(params: {
     entitlements.maxDestinationStops
   );
 
+  const normalizedPassword = (roomPassword ?? '').trim().slice(0, 32) || generateRandomRoomPassword();
   const roomPath = `rooms/${roomId}`;
   const roomPayload = {
     roomId,
     roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
+    roomPassword: normalizedPassword,
     leaderUid,
     coMutawwifUids: [],
     coLeaderUid: '',
@@ -595,6 +611,7 @@ export async function createSyncedRoom(params: {
 
 export async function joinSyncedRoom(params: {
   roomId: string;
+  roomPassword?: string;
   uid: string;
   profile: VehicleProfile;
   initialLat: number;
@@ -637,6 +654,20 @@ export async function joinSyncedRoom(params: {
       const existingMember = await tx.get(memberRef);
 
       if (!existingMember.exists()) {
+        const expectedPassword = String(roomData?.roomPassword || '').trim();
+        if (!isLeader && !params.silentResume && expectedPassword.length > 0) {
+          const providedPassword = (params.roomPassword ?? '').trim();
+          if (!providedPassword) {
+            failureReason = `Room ${roomId} dilindungi password. Masukkan password room dari pembuat room.`;
+            return;
+          }
+          if (providedPassword !== expectedPassword) {
+            failureReason =
+              'Password room tidak sesuai. Periksa kembali atau minta password terbaru dari pembuat room.';
+            return;
+          }
+        }
+
         const maxAllowed = Number(roomData?.maxMembersAllowed ?? 0);
         const currentCount = Number(roomData?.memberCount ?? 0);
         if (!isLeader && maxAllowed > 0 && currentCount >= maxAllowed) {
@@ -729,6 +760,27 @@ export async function joinSyncedRoom(params: {
   return { ok: true, role: resolvedRole };
 }
 
+export async function updateSyncedRoomPassword(
+  roomId: string,
+  nextPassword: string
+): Promise<string> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const cleanPassword = nextPassword.trim().slice(0, 32);
+  if (cleanPassword.length < 4) {
+    throw new Error('Password room minimal 4 karakter.');
+  }
+  const path = `rooms/${cleanRoomId}`;
+  try {
+    await updateDoc(doc(db, 'rooms', cleanRoomId), {
+      roomPassword: cleanPassword,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanPassword;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export function subscribeToSyncedRoom(
   roomId: string,
   callbacks: {
@@ -740,10 +792,20 @@ export function subscribeToSyncedRoom(
     onActivityProgressUpdate?: (
       progressByMember: Record<string, RoomActivityMemberProgress>
     ) => void;
+    onRemovedFromRoom?: () => void;
   }
 ): () => void {
   const currentUid = auth.currentUser?.uid ?? '';
   let cachedExistingConfig: ConvoyRouteConfig | null = null;
+  let hasSeenSelfInMembers = false;
+  let notifiedRemoved = false;
+  let knownLeaderUid = '';
+
+  const notifyRemovedOnce = () => {
+    if (notifiedRemoved) return;
+    notifiedRemoved = true;
+    callbacks.onRemovedFromRoom?.();
+  };
 
   const unsubRoom = onSnapshot(
     doc(db, 'rooms', roomId),
@@ -753,6 +815,9 @@ export function subscribeToSyncedRoom(
         return;
       }
       const d = snap.data();
+      if (typeof d.leaderUid === 'string') {
+        knownLeaderUid = d.leaderUid;
+      }
       const decoded = decodePolyline(String(d.encodedPolyline || ''));
       const waypoints: RoutePoint[] =
         decoded.length >= 2
@@ -877,6 +942,7 @@ export function subscribeToSyncedRoom(
         room: {
           roomId: String(d.roomId || roomId),
           roomTitle: String(d.roomTitle || 'Rombongan Live'),
+          roomPassword: typeof d.roomPassword === 'string' ? d.roomPassword : '',
           inviteLink: `https://safartracking.id/join/${roomId}`,
           createdAtLabel: toClockLabel(d.createdAt, 'Aktif sekarang'),
           leaderUid,
@@ -973,10 +1039,27 @@ export function subscribeToSyncedRoom(
           },
         };
       });
+      const hasSelf = Boolean(currentUid && list.some((m) => m.id === currentUid));
+      if (hasSelf) {
+        hasSeenSelfInMembers = true;
+      } else if (
+        hasSeenSelfInMembers &&
+        currentUid &&
+        (!knownLeaderUid || currentUid !== knownLeaderUid)
+      ) {
+        notifyRemovedOnce();
+        return;
+      }
       callbacks.onMembersUpdate(list);
     },
-    (error) =>
-      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/members`)
+    (error) => {
+      const code = (error as { code?: string })?.code;
+      if (hasSeenSelfInMembers && code === 'permission-denied') {
+        notifyRemovedOnce();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/members`);
+    }
   );
 
   const cpQuery = query(
@@ -1039,8 +1122,14 @@ export function subscribeToSyncedRoom(
         .map((item) => item.msg);
       callbacks.onMessagesUpdate(mapped);
     },
-    (error) =>
-      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/messages`)
+    (error) => {
+      const code = (error as { code?: string })?.code;
+      if (hasSeenSelfInMembers && code === 'permission-denied') {
+        notifyRemovedOnce();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/messages`);
+    }
   );
 
   let unsubActivities: (() => void) | null = null;
@@ -1099,12 +1188,18 @@ export function subscribeToSyncedRoom(
         }
         callbacks.onActivityProgressUpdate?.(nextMap);
       },
-      (error) =>
+      (error) => {
+        const code = (error as { code?: string })?.code;
+        if (hasSeenSelfInMembers && code === 'permission-denied') {
+          notifyRemovedOnce();
+          return;
+        }
         handleFirestoreError(
           error,
           OperationType.LIST,
           `rooms/${roomId}/activityProgress`
-        )
+        );
+      }
     );
   }
 
@@ -1207,15 +1302,42 @@ export async function removeSyncedMember(
     await runTransaction(db, async (tx) => {
       const roomSnap = await tx.get(roomRef);
       const memberSnap = await tx.get(memberRef);
+      if (roomSnap.exists()) {
+        const rd = roomSnap.data();
+        if (rd?.leaderUid === memberUid) {
+          throw new Error('Pembuat room tidak dapat dikeluarkan.');
+        }
+      }
       if (!memberSnap.exists()) return;
       tx.delete(memberRef);
       if (roomSnap.exists()) {
         const rd = roomSnap.data();
-        if (typeof rd?.memberCount === 'number' && rd.memberCount > 1 && rd?.status === 'ACTIVE') {
-          tx.update(roomRef, {
-            memberCount: rd.memberCount - 1,
+        if (rd?.status === 'ACTIVE') {
+          const roomPatch: Record<string, unknown> = {
             updatedAt: serverTimestamp(),
-          });
+          };
+          let hasPatch = false;
+          if (typeof rd?.memberCount === 'number' && rd.memberCount > 1) {
+            roomPatch.memberCount = rd.memberCount - 1;
+            hasPatch = true;
+          }
+          if (Array.isArray(rd?.coMutawwifUids) && rd.coMutawwifUids.includes(memberUid)) {
+            roomPatch.coMutawwifUids = rd.coMutawwifUids.filter(
+              (uid: unknown) => typeof uid === 'string' && uid !== memberUid
+            );
+            hasPatch = true;
+          }
+          if (rd?.coLeaderUid === memberUid) {
+            roomPatch.coLeaderUid = '';
+            hasPatch = true;
+          }
+          if (rd?.actingLeaderUid === memberUid) {
+            roomPatch.actingLeaderUid = '';
+            hasPatch = true;
+          }
+          if (hasPatch) {
+            tx.update(roomRef, roomPatch);
+          }
         }
       }
     });
