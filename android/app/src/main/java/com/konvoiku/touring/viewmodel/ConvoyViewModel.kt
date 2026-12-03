@@ -5409,7 +5409,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun maybeNotifyGlobalAnnouncement(cfg: GlobalAppConfig) {
-        if (!cfg.announcementActive || cfg.announcementMessage.isBlank()) return
+        if (!cfg.announcementActive || cfg.announcementMessage.isBlank()) {
+            lastNotifiedAdminAnnouncementSig = ""
+            return
+        }
         if (!_uiState.value.isLoggedIn) return
         val sig = "${cfg.announcementTitle.trim()}|${cfg.announcementMessage.trim()}"
         if (sig == lastNotifiedAdminAnnouncementSig) return

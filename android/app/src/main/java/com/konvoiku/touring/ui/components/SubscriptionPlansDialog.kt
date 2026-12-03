@@ -345,7 +345,7 @@ fun SubscriptionPlansDialog(
                                     text = if (spec.canUseVoiceNotes) {
                                         "Pesan Suara (Voice Note) & Broadcast Prioritas aktif"
                                     } else {
-                                        "Chat teks saja (Voice Note & Broadcast terkunci)"
+                                        "Broadcast Prioritas aktif · Voice Note terkunci"
                                     }
                                 )
                                 PlanFeatureRow(

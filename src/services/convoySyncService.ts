@@ -1528,12 +1528,14 @@ export async function sendPriorityRoomBroadcast(
   }
 ): Promise<void> {
   const path = `rooms/${roomId}`;
-  const cleanId = payload.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `bcast-${Date.now()}`;
+  const cleanId = payload.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `brd-${Date.now()}`;
   const cleanTitle = (payload.title.trim() || 'Pengumuman Prioritas').slice(0, 80);
   const cleanMsg = payload.message.trim().slice(0, 280);
   const cleanSender = (payload.senderName.trim() || 'Ketua Rombongan').slice(0, 80);
   const cleanAt = (payload.atLabel.trim() || 'Baru saja').slice(0, 16);
-  if (!cleanMsg) return;
+  if (!cleanMsg) {
+    throw new Error('Isi pesan broadcast tidak boleh kosong.');
+  }
 
   try {
     const batch = writeBatch(db);
@@ -1570,6 +1572,8 @@ export async function clearPriorityRoomBroadcast(roomId: string): Promise<void> 
   try {
     await updateDoc(doc(db, 'rooms', roomId), {
       priorityBroadcastActive: false,
+      priorityBroadcastTitle: '',
+      priorityBroadcastMessage: '',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -259,7 +259,7 @@ export function SubscriptionPlansModal({
                     <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#F59E0B]" />
                     <span>
                       {tier === 'FREE'
-                        ? `1 titik tujuan · Radio Penerima saja · Chat teks · AI ${plan.aiDailyQuota}/hari · 3 riwayat lokal`
+                        ? `1 titik tujuan · Radio Penerima saja · Chat teks & Broadcast Mutawwif · AI ${plan.aiDailyQuota}/hari · 3 riwayat lokal`
                         : `Multi-stop ${plan.maxDestinationStops} titik · Radio Pemancar + Penerima · Voice Note · Broadcast · Keluarga · Failover · AI ${plan.aiDailyQuota}/hari · Ekspor GPX/JSON/PNG`}
                     </span>
                   </li>

@@ -1072,12 +1072,17 @@ export default function App() {
     getOfflineQueueCount()
   );
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string>('');
+  const [broadcastStatus, setBroadcastStatus] = useState<{
+    text: string;
+    tone: 'success' | 'info' | 'error';
+  } | null>(null);
   const [activeFloatingNotification, setActiveFloatingNotification] =
     useState<InAppAlertNotification | null>(null);
   const [activePopupNotification, setActivePopupNotification] =
     useState<InAppAlertNotification | null>(null);
   const [openChatSignal, setOpenChatSignal] = useState<number>(0);
 
+  const broadcastStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<BlobPart[]>([]);
   const recordedMimeTypeRef = useRef<string>('audio/webm');
@@ -2414,6 +2419,7 @@ export default function App() {
       return;
     }
     if (!globalConfig.announcementActive || !globalConfig.announcementMessage.trim()) {
+      lastAdminAnnouncementSigRef.current = '';
       return;
     }
     const cleanTitle = globalConfig.announcementTitle.trim() || 'Info Safar Tracking';
@@ -4255,17 +4261,27 @@ export default function App() {
     ]);
   };
 
+  const showBroadcastStatus = useCallback(
+    (text: string, tone: 'success' | 'info' | 'error' = 'success') => {
+      setBroadcastStatus({ text, tone });
+      if (broadcastStatusTimerRef.current) {
+        clearTimeout(broadcastStatusTimerRef.current);
+      }
+      broadcastStatusTimerRef.current = setTimeout(() => {
+        setBroadcastStatus((prev) => (prev?.text === text ? null : prev));
+      }, 4500);
+    },
+    []
+  );
+
   const handleSendPriorityBroadcast = async (title: string, message: string) => {
     if (!activeRoom) return;
-    if (!planEntitlements.canUsePriorityBroadcast) {
-      openUpgradeModal(
-        'Pengumuman Prioritas Darurat/Grup tersedia pada paket Member Bulanan & Tahunan.'
-      );
+    const cleanTitle = title.trim() || 'Pengumuman Prioritas';
+    const cleanMessage = message.trim();
+    if (!cleanMessage) {
+      showBroadcastStatus('Isi pesan broadcast tidak boleh kosong.', 'error');
       return;
     }
-    const cleanTitle = title.trim();
-    const cleanMessage = message.trim();
-    if (!cleanTitle || !cleanMessage) return;
 
     const self = activeRoom.members.find((m) => m.isCurrentUser);
     const id = `brd-${Date.now()}`;
@@ -4276,7 +4292,12 @@ export default function App() {
       self?.vehicleDetail ?? vehicleProfile.vehicleDetail ?? 'Pembimbing Rombongan';
     const senderAvatarPreset = self?.avatarPreset ?? vehicleProfile.avatarPreset;
 
-    // Optimistic local state update so UI reflects immediately even when offline
+    // Prevent self-alert popup modal on the sender's own screen while keeping the top banner visible
+    lastAlertedBroadcastIdRef.current = id;
+    setDismissedBroadcastId((prev) => (prev === id ? '' : prev));
+
+    // Optimistic local state update so UI reflects immediately
+    const previousBroadcast = activeRoom.priorityBroadcast;
     setActiveRoom((prev) =>
       prev
         ? {
@@ -4310,16 +4331,44 @@ export default function App() {
           payload,
         });
         setOfflineQueueCount(count);
+        showBroadcastStatus(
+          'Offline: broadcast masuk antrean & dikirim otomatis saat sinyal pulih.',
+          'info'
+        );
         return;
       }
       try {
         await sendPriorityRoomBroadcast(activeRoom.roomId, payload);
-      } catch {
+        showBroadcastStatus(
+          'Pengumuman broadcast terkirim ke seluruh jamaah.',
+          'success'
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err || '');
+        const lower = errMsg.toLowerCase();
+        const isPermDenied =
+          lower.includes('permission') ||
+          lower.includes('insufficient') ||
+          lower.includes('unauthenticated');
+        if (isPermDenied) {
+          setActiveRoom((prev) =>
+            prev ? { ...prev, priorityBroadcast: previousBroadcast } : prev
+          );
+          showBroadcastStatus(
+            'Gagal mengirim broadcast: hanya Mutawwif/Co-Mutawwif/Admin yang berhak mengirim.',
+            'error'
+          );
+          return;
+        }
         const count = enqueuePriorityBroadcast({
           roomId: activeRoom.roomId,
           payload,
         });
         setOfflineQueueCount(count);
+        showBroadcastStatus(
+          'Sinyal lemah: broadcast masuk antrean & akan dikirim ulang otomatis.',
+          'info'
+        );
       }
       return;
     }
@@ -4339,6 +4388,7 @@ export default function App() {
         senderAvatarPhotoUrl: self?.avatarPhotoUrl ?? vehicleProfile.avatarPhotoUrl,
       },
     ]);
+    showBroadcastStatus('Pengumuman broadcast aktif di layar rombongan.', 'success');
   };
 
   const handleClearPriorityBroadcast = async () => {
@@ -4359,7 +4409,13 @@ export default function App() {
         : prev
     );
     if (activeRoom.isSyncedRoom && authUser) {
-      clearPriorityRoomBroadcast(activeRoom.roomId).catch(() => {});
+      clearPriorityRoomBroadcast(activeRoom.roomId)
+        .then(() => {
+          showBroadcastStatus('Pengumuman broadcast telah ditutup.', 'info');
+        })
+        .catch(() => {
+          showBroadcastStatus('Gagal menutup broadcast di server.', 'error');
+        });
     }
   };
 
@@ -6427,6 +6483,19 @@ export default function App() {
                         onDismissBroadcast={(id) => setDismissedBroadcastId(id)}
                         onSendPriorityBroadcast={handleSendPriorityBroadcast}
                         onClearPriorityBroadcast={handleClearPriorityBroadcast}
+                        broadcastStatus={broadcastStatus}
+                        globalAnnouncement={
+                          globalConfig.announcementActive &&
+                          globalConfig.announcementMessage.trim()
+                            ? {
+                                active: true,
+                                title:
+                                  globalConfig.announcementTitle.trim() ||
+                                  'Info Safar Tracking',
+                                message: globalConfig.announcementMessage.trim(),
+                              }
+                            : undefined
+                        }
                         missingPilgrimAlert={missingPilgrimAlert}
                         isMissingPilgrimSimActive={isMissingPilgrimSimActive}
                         onToggleMissingPilgrimSim={handleToggleMissingPilgrimSim}

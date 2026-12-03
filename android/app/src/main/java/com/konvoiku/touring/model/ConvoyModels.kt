@@ -107,7 +107,7 @@ object SubscriptionPlanCatalog {
         maxDestinationStops = 1,
         canUseRadioTransmitter = false,
         canUseVoiceNotes = false,
-        canUsePriorityBroadcast = false,
+        canUsePriorityBroadcast = true,
         canUseCoLeaderFailover = false,
         canUseFamilyMonitor = false,
         aiDailyQuota = 5,

@@ -186,14 +186,23 @@ export function AdminBackendView({
     );
   }, [users, userSearch]);
 
-  const handleSaveGlobalConfig = async () => {
+  const handleSaveGlobalConfig = async (overrideDraft?: GlobalAppConfig) => {
     if (!authUser || !isVerifiedAdmin) return;
+    const targetConfig = overrideDraft ?? configDraft;
+    if (targetConfig.announcementActive && !targetConfig.announcementMessage.trim()) {
+      setConfigFeedback(
+        'Isi pesan broadcast global tidak boleh kosong saat Pengumuman Global diaktifkan.'
+      );
+      return;
+    }
     setIsSavingConfig(true);
     setConfigFeedback(null);
     try {
-      await saveGlobalAppConfig(authUser.uid, configDraft);
+      await saveGlobalAppConfig(authUser.uid, targetConfig);
       setConfigFeedback(
-        'Pengaturan backend berhasil disimpan & diterapkan ke seluruh pengguna Safar Tracking.'
+        targetConfig.announcementActive
+          ? 'Broadcast pengumuman global AKTIF & langsung disiarkan ke seluruh pengguna Safar Tracking.'
+          : 'Pengaturan backend berhasil disimpan & diterapkan ke seluruh pengguna Safar Tracking.'
       );
     } catch (err) {
       setConfigFeedback(
@@ -1121,11 +1130,22 @@ export function AdminBackendView({
                 {/* Broadcast Pengumuman */}
                 <div className="rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Megaphone className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D]" />
-                      <h2 className="text-sm font-bold">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Megaphone className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0" />
+                      <h2 className="text-sm font-bold truncate">
                         Banner Pengumuman Global
                       </h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                          globalConfig.announcementActive && globalConfig.announcementMessage.trim()
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-neutral-100 text-neutral-600 dark:bg-[#133025] dark:text-[#9CC2AE]'
+                        }`}
+                      >
+                        {globalConfig.announcementActive && globalConfig.announcementMessage.trim()
+                          ? 'Aktif Live'
+                          : 'Nonaktif'}
+                      </span>
                     </div>
                     <input
                       type="checkbox"
@@ -1176,6 +1196,44 @@ export function AdminBackendView({
                       placeholder="Tulis pengumuman perjalanan umroh untuk seluruh jamaah & mutawwif..."
                       className="w-full px-3 py-2.5 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none focus:border-[#047857] resize-none"
                     />
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={isSavingConfig || !configDraft.announcementMessage.trim()}
+                      onClick={() => {
+                        const nextCfg: GlobalAppConfig = {
+                          ...configDraft,
+                          announcementActive: true,
+                          announcementTitle:
+                            configDraft.announcementTitle.trim() || 'Info Safar Tracking',
+                        };
+                        setConfigDraft(nextCfg);
+                        void handleSaveGlobalConfig(nextCfg);
+                      }}
+                      className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#B45309] hover:bg-[#92400E] disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                      <span>Siarkan Broadcast Global</span>
+                    </button>
+                    {globalConfig.announcementActive && (
+                      <button
+                        type="button"
+                        disabled={isSavingConfig}
+                        onClick={() => {
+                          const nextCfg: GlobalAppConfig = {
+                            ...configDraft,
+                            announcementActive: false,
+                          };
+                          setConfigDraft(nextCfg);
+                          void handleSaveGlobalConfig(nextCfg);
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs font-semibold text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#F4F8F5] dark:hover:bg-[#133025] cursor-pointer"
+                      >
+                        Nonaktifkan
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1303,7 +1361,7 @@ export function AdminBackendView({
                   <button
                     type="button"
                     disabled={isSavingConfig}
-                    onClick={handleSaveGlobalConfig}
+                    onClick={() => void handleSaveGlobalConfig()}
                     className="w-full min-h-[50px] px-4 py-3 rounded-[14px] bg-[#047857] hover:bg-[#065F46] active:scale-[0.98] disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-all"
                   >
                     {isSavingConfig ? (

@@ -191,6 +191,8 @@ interface LiveTrackingMapViewProps {
   onDismissBroadcast?: (id: string) => void;
   onSendPriorityBroadcast?: (title: string, message: string) => void;
   onClearPriorityBroadcast?: () => void;
+  broadcastStatus?: { text: string; tone: 'success' | 'info' | 'error' } | null;
+  globalAnnouncement?: { active: boolean; title: string; message: string };
   missingPilgrimAlert?: MissingPilgrimAlertState;
   isMissingPilgrimSimActive?: boolean;
   onToggleMissingPilgrimSim?: () => void;
@@ -456,6 +458,8 @@ export function LiveTrackingMapView({
   onDismissBroadcast,
   onSendPriorityBroadcast,
   onClearPriorityBroadcast,
+  broadcastStatus = null,
+  globalAnnouncement,
   missingPilgrimAlert,
   isMissingPilgrimSimActive = false,
   onToggleMissingPilgrimSim,
@@ -507,6 +511,7 @@ export function LiveTrackingMapView({
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [dismissedGlobalSig, setDismissedGlobalSig] = useState('');
   const [chatText, setChatText] = useState('');
   const [dismissedSosKey, setDismissedSosKey] = useState('');
   const [sosFlashSecondsLeft, setSosFlashSecondsLeft] = useState(10);
@@ -1378,6 +1383,39 @@ export function LiveTrackingMapView({
         </div>
       )}
 
+      {/* Admin Global Announcement Banner (when active & not dismissed in this view) */}
+      {globalAnnouncement?.active &&
+        globalAnnouncement.message &&
+        `${globalAnnouncement.title}|${globalAnnouncement.message}` !==
+          dismissedGlobalSig && (
+          <div
+            role="status"
+            className="shrink-0 bg-[#064E3B] text-white px-3.5 py-2 flex items-start gap-2.5 border-b border-[#10B981]/40"
+          >
+            <BellRing className="w-4 h-4 shrink-0 mt-0.5 text-[#FCD34D]" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-bold leading-snug text-[#FCD34D] truncate">
+                {globalAnnouncement.title}
+              </p>
+              <p className="text-[11px] text-white/95 leading-snug line-clamp-2">
+                {globalAnnouncement.message}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setDismissedGlobalSig(
+                  `${globalAnnouncement.title}|${globalAnnouncement.message}`
+                )
+              }
+              aria-label="Tutup pengumuman global"
+              className="p-1 rounded-lg hover:bg-white/15 text-white/85 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
       {/* Priority Broadcast Banner (Visible to all jamaah until dismissed or cleared) */}
       {activeRoom?.priorityBroadcast?.isActive &&
         activeRoom.priorityBroadcast.id !== dismissedBroadcastId && (
@@ -1711,28 +1749,13 @@ export function LiveTrackingMapView({
                 <button
                   type="button"
                   onClick={() => {
-                    if (planEntitlements && !planEntitlements.canUsePriorityBroadcast) {
-                      setShowSideInfoDrawer(false);
-                      onOpenUpgradeModal?.(
-                        'Pengumuman Broadcast Prioritas tersedia untuk Member Bulanan & Tahunan.'
-                      );
-                      return;
-                    }
                     setShowSideInfoDrawer(false);
                     setShowBroadcastModal(true);
                   }}
                   className="w-full min-h-[38px] px-3 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  {planEntitlements && !planEntitlements.canUsePriorityBroadcast ? (
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {planEntitlements && !planEntitlements.canUsePriorityBroadcast
-                      ? 'Broadcast Prioritas (Member)'
-                      : 'Broadcast Pengumuman Prioritas'}
-                  </span>
+                  <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                  <span>Broadcast Pengumuman Prioritas</span>
                 </button>
               )}
             </div>
@@ -2220,6 +2243,20 @@ export function LiveTrackingMapView({
 
         {/* Bottom-Right Floating Radio Transmitter/Receiver + Emergency & Voice PTT Row */}
         <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5">
+          {!showChatSheet && broadcastStatus && (
+            <div
+              className={`max-w-[245px] px-2.5 py-1.5 rounded-xl border text-[10px] font-semibold shadow-md ${
+                broadcastStatus.tone === 'success'
+                  ? 'bg-[#ECFDF5] dark:bg-[#064E3B] border-[#A7F3D0] dark:border-[#059669] text-[#047857] dark:text-[#6EE7B7]'
+                  : broadcastStatus.tone === 'error'
+                    ? 'bg-[#FEF2F2] dark:bg-[#450A0A] border-[#FECACA] dark:border-[#991B1B] text-[#B91C1C] dark:text-[#FCA5A5]'
+                    : 'bg-[#FFFBEB] dark:bg-[#451A03] border-[#FDE68A] dark:border-[#92400E] text-[#92400E] dark:text-[#FCD34D]'
+              }`}
+            >
+              {broadcastStatus.text}
+            </div>
+          )}
+
           {!showChatSheet && (radioState?.radioStatusMessage || voiceStatusMessage) && (
             <div className="max-w-[235px] px-2.5 py-1.5 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A] border border-[#FECACA] dark:border-[#991B1B] text-[#B91C1C] dark:text-[#FCA5A5] text-[10px] font-medium shadow-md">
               {radioState?.radioStatusMessage || voiceStatusMessage}
@@ -2370,6 +2407,19 @@ export function LiveTrackingMapView({
           })()}
 
           <div className="flex items-center gap-1.5">
+            {isEffectiveLeader && onSendPriorityBroadcast && (
+              <button
+                type="button"
+                onClick={() => setShowBroadcastModal(true)}
+                aria-label="Kirim Pesan Broadcast Prioritas"
+                title="Broadcast Pengumuman Prioritas"
+                className="min-h-[42px] px-2.5 rounded-[14px] bg-[#D97706] hover:bg-[#B45309] active:scale-[0.97] text-white shadow-lg flex items-center justify-center gap-1 text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+              >
+                <Megaphone className="w-4 h-4 shrink-0" />
+                <span>Broadcast</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -2674,23 +2724,12 @@ export function LiveTrackingMapView({
                   <button
                     type="button"
                     onClick={() => {
-                      if (planEntitlements && !planEntitlements.canUsePriorityBroadcast) {
-                        setShowChatSheet(false);
-                        onOpenUpgradeModal?.(
-                          'Pengumuman Broadcast Prioritas tersedia untuk Member Bulanan & Tahunan.'
-                        );
-                        return;
-                      }
                       setShowChatSheet(false);
                       setShowBroadcastModal(true);
                     }}
                     className="px-2.5 py-1.5 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    {planEntitlements && !planEntitlements.canUsePriorityBroadcast ? (
-                      <Lock className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <Megaphone className="w-3.5 h-3.5 shrink-0" />
-                    )}
+                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
                     <span>Broadcast</span>
                   </button>
                 )}
@@ -3960,9 +3999,12 @@ export function LiveTrackingMapView({
               </button>
               <button
                 type="button"
-                disabled={!broadcastTitle.trim() || !broadcastMessage.trim()}
+                disabled={!broadcastMessage.trim()}
                 onClick={() => {
-                  onSendPriorityBroadcast(broadcastTitle, broadcastMessage);
+                  onSendPriorityBroadcast(
+                    broadcastTitle.trim() || 'Pengumuman Prioritas',
+                    broadcastMessage
+                  );
                   setBroadcastTitle('');
                   setBroadcastMessage('');
                   setShowBroadcastModal(false);
