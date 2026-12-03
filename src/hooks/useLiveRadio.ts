@@ -108,9 +108,48 @@ export interface LiveRadioHookState {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = 1600; // 100 ms @ 16 kHz = 3200 bytes PCM16 LE
+const CHUNK_SAMPLES = 1600; // 100 ms @ 16 kHz = 1600 bytes u-law (50% of PCM16)
 const SPEECH_RMS_THRESHOLD = 0.012;
-const SPEECH_HOLD_MS = 480;
+const SPEECH_HOLD_MS = 650;
+const PING_INTERVAL_MS = 45_000;
+const BASE_RECONNECT_MS = 2_500;
+const MAX_RECONNECT_MS = 30_000;
+
+const ULAW_BIAS = 0x84;
+const ULAW_CLIP = 32635;
+
+const ULAW_TO_FLOAT32 = (() => {
+  const table = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const u = ~i & 0xff;
+    const sign = u & 0x80;
+    const exponent = (u >> 4) & 0x07;
+    const mantissa = u & 0x0f;
+    let sample = ((mantissa << 3) + ULAW_BIAS) << exponent;
+    sample -= ULAW_BIAS;
+    const signed = sign !== 0 ? -sample : sample;
+    table[i] = signed / 32768;
+  }
+  return table;
+})();
+
+function linearToUlawByte(sample: number): number {
+  let s = sample | 0;
+  let sign = (s >> 8) & 0x80;
+  if (sign !== 0) s = -s;
+  if (s > ULAW_CLIP) s = ULAW_CLIP;
+  s += ULAW_BIAS;
+  let exponent = 7;
+  for (
+    let expMask = 0x4000;
+    (s & expMask) === 0 && exponent > 0;
+    exponent--, expMask >>= 1
+  ) {
+    // Find highest bit
+  }
+  const mantissa = (s >> (exponent + 3)) & 0x0f;
+  return ~(sign | (exponent << 4) | mantissa) & 0xff;
+}
 
 function downsampleToInt16(input: Float32Array, inputRate: number): Int16Array {
   if (inputRate === TARGET_SAMPLE_RATE) {
@@ -158,6 +197,7 @@ export function useLiveRadio({
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
   const pingTimerRef = useRef<number | null>(null);
   const audioActivityTimerRef = useRef<number | null>(null);
   const txSpeakingTimerRef = useRef<number | null>(null);
@@ -264,11 +304,12 @@ export function useLiveRadio({
         userName: userNameRef.current,
         role: roleRef.current,
         enabled: isRadioOnRef.current,
+        codec: 'ulaw16',
       })
     );
   }, []);
 
-  const playIncomingPcmFrame = useCallback((buffer: ArrayBuffer) => {
+  const playIncomingAudioFrame = useCallback((buffer: ArrayBuffer) => {
     if (!isRadioOnRef.current || roleRef.current !== 'receiver') return;
     const ctx = rxAudioCtxRef.current;
     if (!ctx) return;
@@ -276,18 +317,17 @@ export function useLiveRadio({
       void ctx.resume();
     }
 
-    const usableBytes = buffer.byteLength - (buffer.byteLength % 2);
-    if (usableBytes <= 0) return;
+    const u8 = new Uint8Array(buffer);
+    if (u8.length === 0) return;
 
-    const int16 = new Int16Array(buffer, 0, usableBytes / 2);
-    const float32 = new Float32Array(int16.length);
+    const float32 = new Float32Array(u8.length);
     let sumSq = 0;
-    for (let i = 0; i < int16.length; i++) {
-      const val = int16[i] / 32768;
+    for (let i = 0; i < u8.length; i++) {
+      const val = ULAW_TO_FLOAT32[u8[i]];
       float32[i] = val;
       sumSq += val * val;
     }
-    const rms = int16.length > 0 ? Math.sqrt(sumSq / int16.length) : 0;
+    const rms = Math.sqrt(sumSq / u8.length);
 
     const audioBuffer = ctx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
     audioBuffer.copyToChannel(float32, 0);
@@ -384,6 +424,7 @@ export function useLiveRadio({
           ws.close();
           return;
         }
+        reconnectAttemptRef.current = 0;
         setIsConnected(true);
         sendJoinFrame(ws);
         if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
@@ -391,13 +432,13 @@ export function useLiveRadio({
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'radio:ping' }));
           }
-        }, 20_000);
+        }, PING_INTERVAL_MS);
       };
 
       ws.onmessage = (event) => {
         if (disposed) return;
         if (event.data instanceof ArrayBuffer) {
-          playIncomingPcmFrame(event.data);
+          playIncomingAudioFrame(event.data);
           return;
         }
         if (typeof event.data === 'string') {
@@ -436,7 +477,13 @@ export function useLiveRadio({
           pingTimerRef.current = null;
         }
         if (!disposed) {
-          reconnectTimerRef.current = window.setTimeout(connect, 2500);
+          const attempt = reconnectAttemptRef.current;
+          const delay = Math.min(
+            MAX_RECONNECT_MS,
+            BASE_RECONNECT_MS * Math.pow(2, attempt)
+          );
+          reconnectAttemptRef.current = Math.min(attempt + 1, 5);
+          reconnectTimerRef.current = window.setTimeout(connect, delay);
         }
       };
 
@@ -445,10 +492,12 @@ export function useLiveRadio({
       };
     };
 
+    reconnectAttemptRef.current = 0;
     connect();
 
     return () => {
       disposed = true;
+      reconnectAttemptRef.current = 0;
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -468,7 +517,7 @@ export function useLiveRadio({
       stopTransmitterAudio();
       stopReceiverAudio();
     };
-  }, [playIncomingPcmFrame, resolvedWsUrl, roomId, sendJoinFrame, serverUrl, stopReceiverAudio, stopTransmitterAudio, storedServerUrl]);
+  }, [playIncomingAudioFrame, resolvedWsUrl, roomId, sendJoinFrame, serverUrl, stopReceiverAudio, stopTransmitterAudio, storedServerUrl]);
 
   // Re-sync display name / role if updated while connected
   useEffect(() => {
@@ -534,6 +583,7 @@ export function useLiveRadio({
       } else if (txSpeakingRef.current && !txSpeakingTimerRef.current) {
         txSpeakingTimerRef.current = window.setTimeout(() => {
           txSpeakingTimerRef.current = null;
+          txSampleBufferRef.current = [];
           if (txSpeakingRef.current) {
             txSpeakingRef.current = false;
             setIsTransmitterSpeaking(false);
@@ -545,15 +595,25 @@ export function useLiveRadio({
         }, SPEECH_HOLD_MS);
       }
 
+      // DTX silence suppression: transmit zero audio bytes during silence
+      if (!txSpeakingRef.current) {
+        txSampleBufferRef.current = [];
+        return;
+      }
+
       const pcm = downsampleToInt16(input, ctx.sampleRate);
       const buf = txSampleBufferRef.current;
       for (let i = 0; i < pcm.length; i++) {
         buf.push(pcm[i]);
       }
       while (buf.length >= CHUNK_SAMPLES) {
-        const chunk = new Int16Array(buf.splice(0, CHUNK_SAMPLES));
+        const chunkSamples = buf.splice(0, CHUNK_SAMPLES);
+        const ulawChunk = new Uint8Array(CHUNK_SAMPLES);
+        for (let i = 0; i < CHUNK_SAMPLES; i++) {
+          ulawChunk[i] = linearToUlawByte(chunkSamples[i]);
+        }
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(chunk.buffer);
+          ws.send(ulawChunk.buffer);
         }
       }
     };

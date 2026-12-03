@@ -120,6 +120,7 @@ interface ConvoyMapControllerProps {
   vehicleType: VehicleType;
   routePref: RoutePreference;
   routeKey: string;
+  hasSyncedRoute: boolean;
   canPingRouting: boolean;
   showTraffic: boolean;
   activeNavMode: boolean;
@@ -144,6 +145,7 @@ function ConvoyMapController({
   vehicleType,
   routePref,
   routeKey,
+  hasSyncedRoute,
   canPingRouting,
   showTraffic,
   activeNavMode,
@@ -163,6 +165,9 @@ function ConvoyMapController({
   const onRouteComputedRef = useRef(onRouteComputed);
   onRouteComputedRef.current = onRouteComputed;
   const lastFittedWaypointsKeyRef = useRef<string>('');
+  const lastComputedRouteKeyRef = useRef<string>('');
+  const showTrafficRef = useRef(showTraffic);
+  showTrafficRef.current = showTraffic;
   const [routePath, setRoutePath] = useState<LatLngPoint[]>([]);
 
   // Live Google Maps TrafficLayer
@@ -176,7 +181,7 @@ function ConvoyMapController({
     };
   }, [map, mapsLib, showTraffic]);
 
-  // Compute Routes API geometry when leader pings or route changes
+  // Compute Routes API geometry only when endpoints/options change and no snapped route is synced yet
   useEffect(() => {
     const fallbackPts = waypoints.map((w) => ({
       lat: w.latitude,
@@ -185,6 +190,10 @@ function ConvoyMapController({
     setRoutePath(fallbackPts);
 
     if (!routesLib || waypoints.length < 2 || !canPingRouting) return;
+    if (hasSyncedRoute || lastComputedRouteKeyRef.current === routeKey) {
+      lastComputedRouteKeyRef.current = routeKey;
+      return;
+    }
 
     const hasMultiStops = Boolean(destinationStops && destinationStops.length >= 2);
     const routingInput = hasMultiStops
@@ -195,15 +204,19 @@ function ConvoyMapController({
             longitude: s.longitude,
           })),
         ]
-      : waypoints;
+      : [waypoints[0], waypoints[waypoints.length - 1]];
 
     let cancelled = false;
+    lastComputedRouteKeyRef.current = routeKey;
     computeGoogleRoute(
       routesLib,
       routingInput,
       vehicleType,
       routePref,
-      hasMultiStops
+      {
+        useStopovers: hasMultiStops,
+        trafficAware: showTrafficRef.current && routePref === 'fastest',
+      }
     ).then(
       (result) => {
         if (cancelled || !result || result.path.length < 2) return;
@@ -222,7 +235,7 @@ function ConvoyMapController({
     return () => {
       cancelled = true;
     };
-  }, [routesLib, routeKey, canPingRouting]);
+  }, [routesLib, routeKey, hasSyncedRoute, canPingRouting]);
 
   // Render crisp dual-stroke route polyline
   useEffect(() => {
@@ -370,7 +383,7 @@ export function LiveGoogleConvoyMap({
   onRouteComputed,
 }: LiveGoogleConvoyMapProps) {
   const [mapType, setMapType] = useState<'roadmap' | 'hybrid'>('roadmap');
-  const [showTraffic, setShowTraffic] = useState(true);
+  const [showTraffic, setShowTraffic] = useState(false);
   const [isAutoFollowing, setIsAutoFollowing] = useState(true);
   const [followTrigger, setFollowTrigger] = useState(0);
   const [fitAllTrigger, setFitAllTrigger] = useState(1);
@@ -454,9 +467,17 @@ export function LiveGoogleConvoyMap({
     .join('>');
 
   const routePref: RoutePreference = routeConfig.routePreference ?? 'fastest';
-  const routeKey = `${routePref}|${vehicleType}|${stopsSig}|${waypoints
-    .map((w) => `${w.latitude.toFixed(4)},${w.longitude.toFixed(4)}`)
-    .join('|')}`;
+  const startWp = waypoints[0];
+  const endWp =
+    destinationStops.length > 0
+      ? destinationStops[destinationStops.length - 1]
+      : waypoints[waypoints.length - 1];
+  const hasSyncedRoute =
+    waypoints.length > 2 &&
+    Boolean(routeConfig.routeInstructions && routeConfig.routeInstructions.length > 0);
+  const routeKey = `${routePref}|${vehicleType}|${stopsSig}|${
+    startWp ? `${startWp.latitude.toFixed(4)},${startWp.longitude.toFixed(4)}` : ''
+  }|${endWp ? `${endWp.latitude.toFixed(4)},${endWp.longitude.toFixed(4)}` : ''}`;
 
   const handleMapClick = (ev: MapMouseEvent) => {
     if (!isPickingDestination && !isPickingCheckpoint) return;
@@ -490,6 +511,7 @@ export function LiveGoogleConvoyMap({
           vehicleType={vehicleType}
           routePref={routePref}
           routeKey={routeKey}
+          hasSyncedRoute={hasSyncedRoute}
           canPingRouting={canPingRouting}
           showTraffic={showTraffic}
           activeNavMode={activeNavMode}

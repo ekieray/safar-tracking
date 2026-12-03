@@ -609,9 +609,11 @@ export async function joinSyncedRoom(params: {
 
   let resolvedRole: UserRole = 'MEMBER';
   let failureReason: string | null = null;
+  let txStep = 'tx.room.get';
 
   try {
     await runTransaction(db, async (tx) => {
+      txStep = 'tx.room.get';
       const roomSnap = await tx.get(roomRef);
       if (!roomSnap.exists()) {
         failureReason = `Grup ${roomId} tidak ditemukan. Pastikan kode rombongan dari Mutawwif benar.`;
@@ -631,6 +633,7 @@ export async function joinSyncedRoom(params: {
 
       const isLeader = roomData?.leaderUid === uid;
       resolvedRole = isLeader ? 'TOUR_LEADER' : 'MEMBER';
+      txStep = 'tx.member.get';
       const existingMember = await tx.get(memberRef);
 
       if (!existingMember.exists()) {
@@ -644,6 +647,7 @@ export async function joinSyncedRoom(params: {
           return;
         }
 
+        txStep = 'tx.member.create';
         tx.set(memberRef, {
           uid,
           roomId,
@@ -673,12 +677,14 @@ export async function joinSyncedRoom(params: {
         });
 
         if (!isLeader && typeof roomData?.memberCount === 'number') {
+          txStep = 'tx.room.updateMemberCount';
           tx.update(roomRef, {
             memberCount: currentCount + 1,
             updatedAt: serverTimestamp(),
           });
         }
       } else {
+        txStep = 'tx.member.update';
         tx.update(memberRef, {
           fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
           vehicleType: profile.vehicleType,
@@ -696,7 +702,7 @@ export async function joinSyncedRoom(params: {
       }
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, roomPath);
+    handleFirestoreError(error, OperationType.WRITE, `${roomPath} (${txStep})`);
   }
 
   if (failureReason) {
@@ -1263,7 +1269,6 @@ export async function syncCoLeaderAssignment(
   roomId: string,
   coLeaderUid: string
 ): Promise<void> {
-  const path = `rooms/${roomId}`;
   try {
     await updateDoc(doc(db, 'rooms', roomId), {
       coLeaderUid: coLeaderUid.slice(0, 128),
@@ -1740,7 +1745,6 @@ function sanitizePublicWebBaseUrl(raw: unknown): string {
 export function subscribeToGlobalAppConfig(
   callback: (config: GlobalAppConfig) => void
 ): () => void {
-  const path = 'app_config/global';
   return onSnapshot(
     doc(db, 'app_config', 'global'),
     (snap) => {

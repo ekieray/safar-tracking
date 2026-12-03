@@ -29,6 +29,8 @@ service cloud.firestore {
 
     function isAdminEmail() {
       return isSignedIn() &&
+        ('email' in request.auth.token) &&
+        ('email_verified' in request.auth.token) &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() == 'ekie.ray@gmail.com' &&
         request.auth.token.email_verified == true;
@@ -45,6 +47,8 @@ service cloud.firestore {
 
     function isRegisteredTourLeader() {
       return isSignedIn() &&
+        ('email' in request.auth.token) &&
+        ('email_verified' in request.auth.token) &&
         request.auth.token.email is string &&
         request.auth.token.email_verified == true &&
         exists(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower())) &&
@@ -101,25 +105,23 @@ service cloud.firestore {
       return isSignedIn() && roomExists(roomId) && roomDoc(roomId).leaderUid == request.auth.uid;
     }
 
-    function isCoMutawwif(roomId) {
-      return isSignedIn() &&
-        roomExists(roomId) &&
-        ('coMutawwifUids' in roomDoc(roomId)) &&
-        roomDoc(roomId).coMutawwifUids is list &&
-        request.auth.uid in roomDoc(roomId).coMutawwifUids;
+    function isEffectiveLeaderInRoom(room, uid) {
+      return room.leaderUid == uid ||
+        (
+          ('coMutawwifUids' in room) &&
+          room.coMutawwifUids is list &&
+          uid in room.coMutawwifUids
+        ) ||
+        (
+          ('actingLeaderUid' in room) &&
+          room.actingLeaderUid is string &&
+          room.actingLeaderUid.size() >= 1 &&
+          room.actingLeaderUid == uid
+        );
     }
 
     function isEffectiveRoomLeader(roomId) {
-      return isRoomLeader(roomId) ||
-        isCoMutawwif(roomId) ||
-        (
-          isSignedIn() &&
-          roomExists(roomId) &&
-          ('actingLeaderUid' in roomDoc(roomId)) &&
-          roomDoc(roomId).actingLeaderUid is string &&
-          roomDoc(roomId).actingLeaderUid.size() >= 1 &&
-          roomDoc(roomId).actingLeaderUid == request.auth.uid
-        );
+      return isSignedIn() && roomExists(roomId) && isEffectiveLeaderInRoom(roomDoc(roomId), request.auth.uid);
     }
 
     function isRoomMember(roomId) {
@@ -135,6 +137,29 @@ service cloud.firestore {
         !('expiresAtMs' in roomDoc(roomId)) ||
         roomDoc(roomId).expiresAtMs == 0 ||
         request.time.toMillis() < roomDoc(roomId).expiresAtMs
+      );
+    }
+
+    function canJoinRoomWithDoc(room, uid, data) {
+      return room.status == 'ACTIVE' && (
+        (
+          room.leaderUid == uid &&
+          data.role == 'TOUR_LEADER'
+        ) ||
+        (
+          room.leaderUid != uid &&
+          data.role == 'MEMBER' &&
+          data.isSweeper == false &&
+          (!('expiresAtMs' in room) || !(room.expiresAtMs is number) || room.expiresAtMs == 0 || request.time.toMillis() < room.expiresAtMs) &&
+          (
+            !('maxMembersAllowed' in room) ||
+            !(room.maxMembersAllowed is number) ||
+            room.maxMembersAllowed <= 0 ||
+            !('memberCount' in room) ||
+            !(room.memberCount is number) ||
+            room.memberCount < room.maxMembersAllowed
+          )
+        )
       );
     }
 
@@ -339,9 +364,9 @@ service cloud.firestore {
       (!('coLeaderUid' in data) || (data.coLeaderUid is string && data.coLeaderUid.size() <= 128)) &&
       (!('actingLeaderUid' in data) || (data.actingLeaderUid is string && data.actingLeaderUid.size() <= 128)) &&
       (!('leaderTroubleActive' in data) || data.leaderTroubleActive is bool) &&
-      (!('leaderTroubleReason' in data) || (data.leaderTroubleReason is string && data.leaderTroubleReason.size() <= 80)) &&
+      (!('leaderTroubleReason' in data) || (data.leaderTroubleReason is string && data.leaderTroubleReason.size() <= 200)) &&
       data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 120 &&
-      data.destinationAddress is string && data.destinationAddress.size() >= 1 && data.destinationAddress.size() <= 240 &&
+      data.destinationAddress is string && data.destinationAddress.size() <= 240 &&
       (!('destinationStops' in data) || (
         data.destinationStops is list &&
         data.destinationStops.size() <= 12 &&
@@ -376,10 +401,10 @@ service cloud.firestore {
       data.sosTriggeredAtLabel is string && data.sosTriggeredAtLabel.size() <= 32 &&
       (!('priorityBroadcastActive' in data) || data.priorityBroadcastActive is bool) &&
       (!('priorityBroadcastId' in data) || (data.priorityBroadcastId is string && data.priorityBroadcastId.size() <= 64)) &&
-      (!('priorityBroadcastTitle' in data) || (data.priorityBroadcastTitle is string && data.priorityBroadcastTitle.size() <= 80)) &&
-      (!('priorityBroadcastMessage' in data) || (data.priorityBroadcastMessage is string && data.priorityBroadcastMessage.size() <= 280)) &&
+      (!('priorityBroadcastTitle' in data) || (data.priorityBroadcastTitle is string && data.priorityBroadcastTitle.size() <= 120)) &&
+      (!('priorityBroadcastMessage' in data) || (data.priorityBroadcastMessage is string && data.priorityBroadcastMessage.size() <= 500)) &&
       (!('priorityBroadcastSenderName' in data) || (data.priorityBroadcastSenderName is string && data.priorityBroadcastSenderName.size() <= 80)) &&
-      (!('priorityBroadcastAtLabel' in data) || (data.priorityBroadcastAtLabel is string && data.priorityBroadcastAtLabel.size() <= 16)) &&
+      (!('priorityBroadcastAtLabel' in data) || (data.priorityBroadcastAtLabel is string && data.priorityBroadcastAtLabel.size() <= 32)) &&
       (!('ownerPlanTier' in data) || data.ownerPlanTier in ['FREE', 'MONTHLY', 'ANNUAL']) &&
       (!('maxMembersAllowed' in data) || (data.maxMembersAllowed is number && data.maxMembersAllowed >= 1 && data.maxMembersAllowed <= 500)) &&
       (!('memberCount' in data) || (data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 500)) &&
@@ -597,7 +622,7 @@ service cloud.firestore {
       data.textContent is string && data.textContent.size() >= 1 && data.textContent.size() <= 500 &&
       data.voiceDurationSec is number &&
       (!('voiceAudioDataUrl' in data) || (data.voiceAudioDataUrl is string && data.voiceAudioDataUrl.size() <= 350000)) &&
-      data.timestampLabel is string && data.timestampLabel.size() >= 1 && data.timestampLabel.size() <= 16 &&
+      data.timestampLabel is string && data.timestampLabel.size() >= 1 && data.timestampLabel.size() <= 32 &&
       data.createdAt is timestamp;
     }
 
@@ -1218,18 +1243,17 @@ service cloud.firestore {
           )
         );
       allow update: if isSignedIn() && isValidRoomId(roomId) &&
-        isValidConvoyRoom(incoming(), roomId) &&
         incoming().roomId == existing().roomId &&
         incoming().leaderUid == existing().leaderUid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
           (
             existing().status == 'ACTIVE' &&
             (
               (
                 existing().leaderUid == request.auth.uid &&
+                isValidConvoyRoom(incoming(), roomId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'coMutawwifUids',
                   'coLeaderUid',
@@ -1286,6 +1310,7 @@ service cloud.firestore {
                     existing().actingLeaderUid == request.auth.uid
                   )
                 ) &&
+                isValidConvoyRoom(incoming(), roomId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'coLeaderUid',
                   'actingLeaderUid',
@@ -1326,48 +1351,60 @@ service cloud.firestore {
                 ])
               ) ||
               (
-                isRoomMember(roomId) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                incoming().status == 'FINISHED' &&
                 ('expiresAtMs' in existing()) &&
+                (existing().expiresAtMs is number) &&
                 existing().expiresAtMs > 0 &&
                 request.time.toMillis() >= existing().expiresAtMs &&
-                incoming().status == 'FINISHED' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                isRoomMember(roomId)
               ) ||
               (
-                !isRoomMember(roomId) &&
-                (!('expiresAtMs' in existing()) || existing().expiresAtMs == 0 || request.time.toMillis() < existing().expiresAtMs) &&
-                ('memberCount' in existing()) &&
-                ('maxMembersAllowed' in existing()) &&
-                incoming().memberCount == existing().memberCount + 1 &&
-                incoming().memberCount <= existing().maxMembersAllowed &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
-                existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
-              ) ||
-              (
-                isRoomMember(roomId) &&
-                ('memberCount' in existing()) &&
-                incoming().memberCount == existing().memberCount - 1 &&
+                incoming().memberCount is number &&
                 incoming().memberCount >= 1 &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
-                !existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
+                incoming().memberCount <= 500 &&
+                (!('expiresAtMs' in existing()) || !(existing().expiresAtMs is number) || existing().expiresAtMs == 0 || request.time.toMillis() < existing().expiresAtMs) &&
+                (
+                  (!('memberCount' in existing()) && incoming().memberCount >= 1 && incoming().memberCount <= 2) ||
+                  (('memberCount' in existing()) && (existing().memberCount is number) && incoming().memberCount == existing().memberCount + 1)
+                ) &&
+                (!('maxMembersAllowed' in existing()) || !(existing().maxMembersAllowed is number) || existing().maxMembersAllowed <= 0 || incoming().memberCount <= existing().maxMembersAllowed) &&
+                existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)) &&
+                (
+                  !isRoomMember(roomId) ||
+                  getAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)).data.joinedAt == request.time
+                )
               ) ||
               (
-                isRoomMember(roomId) &&
-                (!('leaderTroubleActive' in existing()) || existing().leaderTroubleActive == false) &&
-                ('coLeaderUid' in existing()) &&
-                existing().coLeaderUid is string &&
-                existing().coLeaderUid.size() >= 1 &&
-                incoming().actingLeaderUid == existing().coLeaderUid &&
-                incoming().leaderTroubleActive == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+                incoming().memberCount is number &&
+                incoming().memberCount >= 1 &&
+                incoming().memberCount <= 500 &&
+                ('memberCount' in existing()) &&
+                (existing().memberCount is number) &&
+                incoming().memberCount == existing().memberCount - 1 &&
+                isRoomMember(roomId)
+              ) ||
+              (
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'actingLeaderUid',
                   'leaderTroubleActive',
                   'leaderTroubleReason',
                   'updatedAt'
-                ])
+                ]) &&
+                (!('leaderTroubleActive' in existing()) || existing().leaderTroubleActive == false) &&
+                ('coLeaderUid' in existing()) &&
+                existing().coLeaderUid is string &&
+                existing().coLeaderUid.size() >= 1 &&
+                incoming().actingLeaderUid is string &&
+                incoming().actingLeaderUid == existing().coLeaderUid &&
+                incoming().leaderTroubleActive == true &&
+                incoming().leaderTroubleReason is string &&
+                incoming().leaderTroubleReason.size() <= 200 &&
+                isRoomMember(roomId)
               ) ||
               (
-                isRoomMember(roomId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'sosActive',
                   'sosSenderUid',
@@ -1379,13 +1416,22 @@ service cloud.firestore {
                   'sosTriggeredAtLabel',
                   'updatedAt'
                 ]) &&
+                incoming().sosActive is bool &&
+                incoming().sosSenderUid is string && incoming().sosSenderUid.size() <= 128 &&
+                incoming().sosSenderName is string && incoming().sosSenderName.size() <= 80 &&
+                incoming().sosSenderVehicle is string && incoming().sosSenderVehicle.size() <= 80 &&
+                incoming().sosLat is number && incoming().sosLng is number &&
+                incoming().sosLocationText is string && incoming().sosLocationText.size() <= 160 &&
+                incoming().sosTriggeredAtLabel is string && incoming().sosTriggeredAtLabel.size() <= 32 &&
                 (
                   (incoming().sosActive == true && incoming().sosSenderUid == request.auth.uid) ||
                   (incoming().sosActive == false)
-                )
+                ) &&
+                isRoomMember(roomId)
               )
             )
-          )
+          ) ||
+          (isAdmin() && isValidConvoyRoom(incoming(), roomId))
         );
       allow delete: if isValidRoomId(roomId) && isAdmin();
 
@@ -1398,46 +1444,28 @@ service cloud.firestore {
           hasActiveFamilyGrantFor(roomId, memberId)
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isRoomMember(roomId) ||
-          isRoomLeader(roomId) ||
-          isAdmin()
+          isAdmin() ||
+          (
+            resource.data.roomId == roomId &&
+            (isRoomMember(roomId) || isRoomLeader(roomId))
+          )
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          isRoomActive(roomId) &&
           request.auth.uid == memberId &&
           isValidRoomMember(incoming(), roomId, memberId) &&
           incoming().joinedAt == request.time &&
           incoming().updatedAt == request.time &&
-          isRoomLeader(roomId) &&
-          incoming().role == 'TOUR_LEADER';
-        allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          isRoomActive(roomId) &&
-          request.auth.uid == memberId &&
-          isValidRoomMember(incoming(), roomId, memberId) &&
-          incoming().joinedAt == request.time &&
-          incoming().updatedAt == request.time &&
-          !isRoomLeader(roomId) &&
-          incoming().role == 'MEMBER' &&
-          incoming().isSweeper == false &&
-          isRoomNotExpired(roomId) &&
-          (
-            !('maxMembersAllowed' in roomDoc(roomId)) ||
-            !('memberCount' in roomDoc(roomId)) ||
-            (
-              getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.memberCount <= roomDoc(roomId).maxMembersAllowed &&
-              getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.memberCount == roomDoc(roomId).memberCount + 1
-            )
-          );
+          roomExists(roomId) &&
+          canJoinRoomWithDoc(roomDoc(roomId), request.auth.uid, incoming());
         allow update: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          isRoomActive(roomId) &&
           isValidRoomMember(incoming(), roomId, memberId) &&
           incoming().uid == existing().uid &&
           incoming().roomId == existing().roomId &&
           incoming().role == existing().role &&
           incoming().joinedAt == existing().joinedAt &&
           incoming().updatedAt == request.time &&
+          isRoomActive(roomId) &&
           (
-            isAdmin() ||
             (
               request.auth.uid == memberId &&
               incoming().isSweeper == existing().isSweeper &&
@@ -1462,9 +1490,10 @@ service cloud.firestore {
               ])
             ) ||
             (
-              isEffectiveRoomLeader(roomId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['isSweeper', 'updatedAt'])
-            )
+              incoming().diff(existing()).affectedKeys().hasOnly(['isSweeper', 'updatedAt']) &&
+              isEffectiveRoomLeader(roomId)
+            ) ||
+            isAdmin()
           );
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           (request.auth.uid == memberId || isRoomLeader(roomId) || isAdmin());
@@ -1474,10 +1503,10 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) && (roomExists(roomId) || isAdmin());
         allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) &&
-          isRoomActive(roomId) &&
-          (isEffectiveRoomLeader(roomId) || isAdmin()) &&
           isValidRoomCheckpoint(incoming(), roomId) &&
-          incoming().createdAt == request.time;
+          incoming().createdAt == request.time &&
+          isRoomActive(roomId) &&
+          (isEffectiveRoomLeader(roomId) || isAdmin());
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) &&
           (isEffectiveRoomLeader(roomId) || isAdmin());
       }
@@ -1486,16 +1515,14 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) && (roomExists(roomId) || isAdmin());
         allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
-          isRoomActive(roomId) &&
-          (isEffectiveRoomLeader(roomId) || isAdmin()) &&
           isValidRoomActivity(incoming(), roomId, activityId) &&
           incoming().createdByUid == request.auth.uid &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
+          incoming().updatedAt == request.time &&
           isRoomActive(roomId) &&
+          (isEffectiveRoomLeader(roomId) || isAdmin());
+        allow update: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
           isValidRoomActivity(incoming(), roomId, activityId) &&
-          (isEffectiveRoomLeader(roomId) || isAdmin()) &&
           incoming().id == existing().id &&
           incoming().roomId == existing().roomId &&
           incoming().createdByUid == existing().createdByUid &&
@@ -1507,7 +1534,9 @@ service cloud.firestore {
             'locationNote',
             'orderIndex',
             'updatedAt'
-          ]);
+          ]) &&
+          isRoomActive(roomId) &&
+          (isEffectiveRoomLeader(roomId) || isAdmin());
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
           isRoomActive(roomId) &&
           (isEffectiveRoomLeader(roomId) || isAdmin());
@@ -1522,21 +1551,20 @@ service cloud.firestore {
           hasActiveFamilyGrantFor(roomId, memberId)
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isRoomMember(roomId) ||
-          isRoomLeader(roomId) ||
-          isAdmin()
+          isAdmin() ||
+          (
+            resource.data.roomId == roomId &&
+            (isRoomMember(roomId) || isRoomLeader(roomId))
+          )
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          isRoomActive(roomId) &&
           request.auth.uid == memberId &&
-          (isRoomMember(roomId) || isEffectiveRoomLeader(roomId) || isAdmin()) &&
           isValidRoomActivityProgress(incoming(), roomId, memberId) &&
-          incoming().updatedAt == request.time;
-        allow update: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
+          incoming().updatedAt == request.time &&
           isRoomActive(roomId) &&
+          (isRoomMember(roomId) || isEffectiveRoomLeader(roomId) || isAdmin());
+        allow update: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           isValidRoomActivityProgress(incoming(), roomId, memberId) &&
-          (request.auth.uid == memberId || isAdmin()) &&
-          (isRoomMember(roomId) || isEffectiveRoomLeader(roomId) || isAdmin()) &&
           incoming().uid == existing().uid &&
           incoming().roomId == existing().roomId &&
           incoming().updatedAt == request.time &&
@@ -1545,7 +1573,10 @@ service cloud.firestore {
             'completedActivityIds',
             'completedRecords',
             'updatedAt'
-          ]);
+          ]) &&
+          isRoomActive(roomId) &&
+          (request.auth.uid == memberId || isAdmin()) &&
+          (isRoomMember(roomId) || isEffectiveRoomLeader(roomId) || isAdmin());
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           (request.auth.uid == memberId || isEffectiveRoomLeader(roomId) || isAdmin());
       }
@@ -1557,16 +1588,18 @@ service cloud.firestore {
           isAdmin()
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isRoomMember(roomId) ||
-          isRoomLeader(roomId) ||
-          isAdmin()
+          isAdmin() ||
+          (
+            resource.data.roomId == roomId &&
+            (isRoomMember(roomId) || isRoomLeader(roomId))
+          )
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) &&
+          isValidRoomMessage(incoming(), roomId) &&
+          incoming().createdAt == request.time &&
           isRoomActive(roomId) &&
           (isRoomMember(roomId) || isRoomLeader(roomId) || isAdmin()) &&
-          isValidRoomMessage(incoming(), roomId) &&
-          (incoming().type != 'BROADCAST' || isEffectiveRoomLeader(roomId) || isAdmin()) &&
-          incoming().createdAt == request.time;
+          (incoming().type != 'BROADCAST' || isEffectiveRoomLeader(roomId) || isAdmin());
       }
     }
   }

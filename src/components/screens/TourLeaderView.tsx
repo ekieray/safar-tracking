@@ -240,25 +240,27 @@ function StepRouteController({
     longitude: s.longitude,
   }));
   const hasMultiStops = destinationStops.length >= 2;
+  const finalEndpoint = stopCoords[stopCoords.length - 1] ?? waypoints[waypoints.length - 1];
   const routingPoints: Array<{ latitude: number; longitude: number }> =
-    startPt && stopCoords.length >= 1
+    startPt && finalEndpoint
       ? hasMultiStops
         ? manualViaPoints.length > 0
           ? [
               startPt,
               ...stopCoords.slice(0, -1),
               ...manualViaPoints,
-              stopCoords[stopCoords.length - 1],
+              finalEndpoint,
             ]
           : [startPt, ...stopCoords]
         : manualViaPoints.length > 0
-          ? [startPt, ...manualViaPoints, stopCoords[stopCoords.length - 1]]
-          : waypoints
+          ? [startPt, ...manualViaPoints, finalEndpoint]
+          : [startPt, finalEndpoint]
       : waypoints;
 
   const previewKey = `${routePreference}|${vehicleType}|${hasMultiStops ? 'multi' : 'single'}|${routingPoints
     .map((pt) => `${pt.latitude.toFixed(4)},${pt.longitude.toFixed(4)}`)
     .join('|')}`;
+  const lastComputedPreviewKeyRef = useRef<string>('');
 
   useEffect(() => {
     setLinePath(
@@ -281,13 +283,16 @@ function StepRouteController({
     }
 
     if (!routesLib || routingPoints.length < 2) return;
+    if (lastComputedPreviewKeyRef.current === previewKey) return;
+    lastComputedPreviewKeyRef.current = previewKey;
+
     let cancelled = false;
     computeGoogleRoute(
       routesLib,
       routingPoints,
       vehicleType,
       routePreference,
-      hasMultiStops
+      { useStopovers: hasMultiStops, trafficAware: false }
     ).then((result) => {
       if (cancelled || !result || result.path.length < 2) return;
       setLinePath(result.path);
@@ -571,7 +576,7 @@ export function TourLeaderView({
 
   useEffect(() => {
     const trimmed = originSearchQuery.trim();
-    if (!placesLib || trimmed.length < 2) {
+    if (!placesLib || trimmed.length < 3) {
       setOriginSearchResults([]);
       setIsSearchingOrigin(false);
       return;
@@ -594,7 +599,7 @@ export function TourLeaderView({
       } finally {
         if (!cancelled) setIsSearchingOrigin(false);
       }
-    }, 320);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -603,7 +608,7 @@ export function TourLeaderView({
 
   useEffect(() => {
     const trimmed = destSearchQuery.trim();
-    if (!placesLib || trimmed.length < 2) {
+    if (!placesLib || trimmed.length < 3) {
       setDestSearchResults([]);
       setIsSearchingDest(false);
       return;
@@ -626,7 +631,7 @@ export function TourLeaderView({
       } finally {
         if (!cancelled) setIsSearchingDest(false);
       }
-    }, 320);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -635,7 +640,7 @@ export function TourLeaderView({
 
   useEffect(() => {
     const trimmed = addPointSearchQuery.trim();
-    if (!placesLib || trimmed.length < 2) {
+    if (!placesLib || trimmed.length < 3) {
       setAddPointSearchResults([]);
       setIsSearchingAddPoint(false);
       return;
@@ -658,7 +663,7 @@ export function TourLeaderView({
       } finally {
         if (!cancelled) setIsSearchingAddPoint(false);
       }
-    }, 320);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

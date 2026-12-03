@@ -45,7 +45,31 @@ object TomTomApiService {
     private val apiKey: String
         get() = BuildConfig.TOMTOM_API_KEY.trim()
 
-    private val tileCache = LruCache<String, Bitmap>(64)
+    private data class TimedCacheEntry<T>(
+        val expiresAtMs: Long,
+        val value: T
+    )
+
+    private const val ROUTE_CACHE_TTL_MS = 15 * 60_000L
+    private const val SEARCH_CACHE_TTL_MS = 5 * 60_000L
+    private const val REVERSE_CACHE_TTL_MS = 30 * 60_000L
+
+    private val tileCache = LruCache<String, Bitmap>(160)
+    private val routeCache = LruCache<String, TimedCacheEntry<TomTomRouteResult>>(32)
+    private val searchCache = LruCache<String, TimedCacheEntry<List<TomTomPlaceResult>>>(48)
+    private val reverseCache = LruCache<String, TimedCacheEntry<TomTomReverseResult>>(100)
+
+    private inline fun <T> readTimedCache(
+        cache: LruCache<String, TimedCacheEntry<T>>,
+        key: String
+    ): T? {
+        val entry = cache.get(key) ?: return null
+        if (System.currentTimeMillis() > entry.expiresAtMs) {
+            cache.remove(key)
+            return null
+        }
+        return entry.value
+    }
 
     suspend fun fetchMapTileBitmap(
         layer: String,
@@ -88,7 +112,8 @@ object TomTomApiService {
     suspend fun calculateRoute(
         waypoints: List<RoutePoint>,
         travelMode: String = "motorcycle",
-        routePreference: RoutePreference = RoutePreference.FASTEST
+        routePreference: RoutePreference = RoutePreference.FASTEST,
+        useTraffic: Boolean = false
     ): TomTomRouteResult? = withContext(Dispatchers.IO) {
         if (waypoints.size < 2 || apiKey.isBlank()) return@withContext null
 
@@ -106,15 +131,25 @@ object TomTomApiService {
             }
         }
 
+        val routeTypeParam = if (routePreference == RoutePreference.SHORTEST) "shortest" else "fastest"
+        val avoidParam = if (routePreference == RoutePreference.NO_TOLL) "&avoid=tollRoads" else ""
+        val trafficFlag = if (useTraffic && routePreference == RoutePreference.FASTEST) "true" else "false"
+        val cacheKey = buildString {
+            append(travelMode).append('|').append(routeTypeParam).append('|')
+            append(avoidParam).append('|').append(trafficFlag).append('|')
+            sampled.joinTo(this, ";") {
+                String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)
+            }
+        }
+        readTimedCache(routeCache, cacheKey)?.let { return@withContext it }
+
         val pointsParam = sampled.joinToString(":") {
             String.format(Locale.US, "%.6f,%.6f", it.latitude, it.longitude)
         }
 
-        val routeTypeParam = if (routePreference == RoutePreference.SHORTEST) "shortest" else "fastest"
-        val avoidParam = if (routePreference == RoutePreference.NO_TOLL) "&avoid=tollRoads" else ""
         val url = "https://api.tomtom.com/routing/1/calculateRoute/${
             URLEncoder.encode(pointsParam, "UTF-8")
-        }/json?key=${URLEncoder.encode(apiKey, "UTF-8")}&traffic=true&travelMode=$travelMode&routeType=$routeTypeParam&instructionsType=text&language=id-ID$avoidParam"
+        }/json?key=${URLEncoder.encode(apiKey, "UTF-8")}&traffic=$trafficFlag&travelMode=$travelMode&routeType=$routeTypeParam&instructionsType=text&language=id-ID$avoidParam"
 
         runCatching {
             val body = httpGet(url) ?: return@runCatching null
@@ -179,18 +214,26 @@ object TomTomApiService {
                 trafficDelaySeconds = trafficDelaySeconds,
                 path = path,
                 instructions = parsedInstructions
-            )
+            ).also { result ->
+                routeCache.put(
+                    cacheKey,
+                    TimedCacheEntry(System.currentTimeMillis() + ROUTE_CACHE_TTL_MS, result)
+                )
+            }
         }.getOrNull()
     }
 
     suspend fun searchPlaces(query: String): List<TomTomPlaceResult> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        if (trimmed.length < 2 || apiKey.isBlank()) return@withContext emptyList()
+        if (trimmed.length < 3 || apiKey.isBlank()) return@withContext emptyList()
+
+        val cacheKey = trimmed.lowercase(Locale.US)
+        readTimedCache(searchCache, cacheKey)?.let { return@withContext it }
 
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
         val url = "https://api.tomtom.com/search/2/search/$encoded.json?key=${
             URLEncoder.encode(apiKey, "UTF-8")
-        }&countrySet=ID&limit=6&language=id-ID"
+        }&countrySet=SA,ID&limit=6&language=id-ID"
 
         runCatching {
             val body = httpGet(url) ?: return@runCatching emptyList()
@@ -225,6 +268,13 @@ object TomTomApiService {
                         )
                     )
                 }
+            }.also { list ->
+                if (list.isNotEmpty()) {
+                    searchCache.put(
+                        cacheKey,
+                        TimedCacheEntry(System.currentTimeMillis() + SEARCH_CACHE_TTL_MS, list)
+                    )
+                }
             }
         }.getOrDefault(emptyList())
     }
@@ -236,6 +286,9 @@ object TomTomApiService {
                 address = String.format(Locale.US, "Koordinat GPS %.5f, %.5f", lat, lng)
             )
             if (apiKey.isBlank()) return@withContext fallback
+
+            val cacheKey = String.format(Locale.US, "%.4f,%.4f", lat, lng)
+            readTimedCache(reverseCache, cacheKey)?.let { return@withContext it }
 
             val coord = String.format(Locale.US, "%.6f,%.6f", lat, lng)
             val url = "https://api.tomtom.com/search/2/reverseGeocode/$coord.json?key=${
@@ -259,7 +312,12 @@ object TomTomApiService {
                     .ifBlank { fallback.name }
                 val address = addr.optString("freeformAddress", "")
                     .ifBlank { String.format(Locale.US, "%s · %.4f, %.4f", name, lat, lng) }
-                TomTomReverseResult(name = name, address = address)
+                TomTomReverseResult(name = name, address = address).also { resolved ->
+                    reverseCache.put(
+                        cacheKey,
+                        TimedCacheEntry(System.currentTimeMillis() + REVERSE_CACHE_TTL_MS, resolved)
+                    )
+                }
             }.getOrDefault(fallback)
         }
 

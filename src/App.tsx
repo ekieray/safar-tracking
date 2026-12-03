@@ -1015,8 +1015,6 @@ export default function App() {
   const [voiceStatusMessage, setVoiceStatusMessage] = useState<string | null>(null);
 
   const [isPickingDestinationOnMap, setIsPickingDestinationOnMap] = useState(false);
-  const [isPickingCheckpointOnMap, setIsPickingCheckpointOnMap] = useState(false);
-  const [pendingCheckpointName, setPendingCheckpointName] = useState('');
   const [isOffRouteSimActive, setIsOffRouteSimActive] = useState(false);
   const [isStragglerSimActive, setIsStragglerSimActive] = useState(false);
   const [isLeaderTroubleSimActive, setIsLeaderTroubleSimActive] = useState(false);
@@ -5065,66 +5063,6 @@ export default function App() {
   );
 
   // --- Rest Area Checkpoint Handlers ---
-  const handleStartPickCheckpoint = (name: string) => {
-    setIsPickingDestinationOnMap(false);
-    setPendingCheckpointName(name.trim());
-    setIsPickingCheckpointOnMap(true);
-  };
-
-  const handleCancelPickCheckpoint = () => {
-    setIsPickingCheckpointOnMap(false);
-    setPendingCheckpointName('');
-  };
-
-  const handleConfirmAddCheckpointLatLng = (
-    name: string,
-    lat: number,
-    lng: number
-  ) => {
-    const finalName = name.trim() || 'Pos Kumpul / Miqat';
-    const newCheckpoint: RestCheckpoint = {
-      id: `cp-${Date.now()}`,
-      name: finalName,
-      xFraction: 0.5,
-      yFraction: 0.5,
-      latitude: lat,
-      longitude: lng,
-    };
-    setRouteConfig((prev) => ({
-      ...prev,
-      checkpoints: [...prev.checkpoints, newCheckpoint],
-    }));
-    setIsPickingCheckpointOnMap(false);
-    setPendingCheckpointName('');
-
-    if (activeRoom?.isSyncedRoom && authUser) {
-      addRoomCheckpoint(activeRoom.roomId, authUser.uid, newCheckpoint);
-      sendRoomMessage(activeRoom.roomId, {
-        id: `cp-msg-${Date.now()}`,
-        senderUid: authUser.uid,
-        senderName: 'Mutawwif',
-        senderVehicle: '',
-        senderAvatarPreset: 'RIDER_CAPTAIN',
-        type: 'SYSTEM',
-        textContent: `Pos kumpul/istirahat baru dibagikan ke seluruh rombongan: ${finalName}.`,
-      });
-      return;
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `cp-msg-${Date.now()}`,
-        senderId: 'system',
-        senderName: 'Mutawwif',
-        senderVehicle: '',
-        type: 'SYSTEM',
-        textContent: `Pos kumpul/istirahat baru dibagikan ke seluruh rombongan: ${finalName}.`,
-        timestampLabel: currentClock(),
-      },
-    ]);
-  };
-
   const handleAddCheckpointFromStepper = (
     name: string,
     xFraction: number,
@@ -5713,8 +5651,6 @@ export default function App() {
       triggeredAtLabel: '',
     });
     setIsPickingDestinationOnMap(false);
-    setIsPickingCheckpointOnMap(false);
-    setPendingCheckpointName('');
     setIsOffRouteSimActive(false);
     setIsStragglerSimActive(false);
     setTripHistory(DEFAULT_TRIP_HISTORY);
@@ -6410,8 +6346,6 @@ export default function App() {
                         playingMessageId={playingMessageId}
                         voiceStatusMessage={voiceStatusMessage}
                         isPickingDestinationOnMap={isPickingDestinationOnMap}
-                        isPickingCheckpointOnMap={isPickingCheckpointOnMap}
-                        pendingCheckpointName={pendingCheckpointName}
                         isOffRouteSimActive={isOffRouteSimActive}
                         isStragglerSimActive={isStragglerSimActive}
                         isLeaderTroubleSimActive={isLeaderTroubleSimActive}
@@ -6443,17 +6377,7 @@ export default function App() {
                             addressLabel
                           )
                         }
-                        onTogglePickMode={(enabled) => {
-                          if (enabled) {
-                            setIsPickingCheckpointOnMap(false);
-                            setPendingCheckpointName('');
-                          }
-                          setIsPickingDestinationOnMap(enabled);
-                        }}
-                        onStartPickCheckpoint={handleStartPickCheckpoint}
-                        onCancelPickCheckpoint={handleCancelPickCheckpoint}
-                        onConfirmAddCheckpointLatLng={handleConfirmAddCheckpointLatLng}
-                        onRemoveCheckpoint={handleRemoveCheckpoint}
+                        onTogglePickMode={setIsPickingDestinationOnMap}
                         onUpdateMaxStragglerDistance={handleUpdateMaxStraggler}
                         onUpdateOffRouteTolerance={handleUpdateOffRouteTolerance}
                         onToggleSoundAlert={handleToggleSoundAlert}

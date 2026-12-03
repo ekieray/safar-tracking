@@ -190,7 +190,7 @@ export function GoogleRoutePickerModal({
   // Debounced Google Places API (New) AutocompleteSuggestion search
   useEffect(() => {
     const trimmed = searchQuery.trim();
-    if (!placesLib || trimmed.length < 2) {
+    if (!placesLib || trimmed.length < 3) {
       setSearchResults([]);
       setIsSearching(false);
       return;
@@ -212,7 +212,7 @@ export function GoogleRoutePickerModal({
         .finally(() => {
           if (!cancelled) setIsSearching(false);
         });
-    }, 320);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

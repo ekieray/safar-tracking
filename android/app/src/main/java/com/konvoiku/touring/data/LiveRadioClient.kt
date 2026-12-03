@@ -39,11 +39,25 @@ class LiveRadioClient(
 ) {
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private const val CHUNK_BYTES = 3_200 // 1600 samples * 2 bytes (100ms)
-        private const val PING_INTERVAL_SEC = 20L
-        private const val RECONNECT_DELAY_MS = 2_500L
-        private const val RECEIVER_IDLE_MS = 480L
+        private const val CHUNK_BYTES = 3_200 // 1600 samples * 2 bytes (100ms capture)
+        private const val BASE_RECONNECT_DELAY_MS = 2_500L
+        private const val MAX_RECONNECT_DELAY_MS = 30_000L
+        private const val RECEIVER_IDLE_MS = 650L
         private const val SPEECH_RMS_THRESHOLD = 380.0
+        private const val ULAW_BIAS = 0x84
+        private const val ULAW_CLIP = 32635
+
+        private val ULAW_DECODE_TABLE = ShortArray(256).apply {
+            for (i in 0 until 256) {
+                val u = i.inv() and 0xFF
+                val sign = u and 0x80
+                val exponent = (u shr 4) and 0x07
+                val mantissa = u and 0x0F
+                var sample = ((mantissa shl 3) + ULAW_BIAS) shl exponent
+                sample -= ULAW_BIAS
+                this[i] = (if (sign != 0) -sample else sample).toShort()
+            }
+        }
     }
 
     private val stateLock = Any()
@@ -54,7 +68,7 @@ class LiveRadioClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -69,7 +83,7 @@ class LiveRadioClient(
     private var currentState = RadioUiState()
     private var webSocket: WebSocket? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
-    private var pingFuture: ScheduledFuture<*>? = null
+    private var reconnectAttempts: Int = 0
     private var rxIdleFuture: ScheduledFuture<*>? = null
 
     private val isTxRunning = AtomicBoolean(false)
@@ -299,6 +313,7 @@ class LiveRadioClient(
                 }
                 synchronized(stateLock) {
                     if (this@LiveRadioClient.webSocket !== webSocket) return
+                    reconnectAttempts = 0
                     currentState = currentState.copy(
                         isConnected = true,
                         statusMessage = null
@@ -306,7 +321,6 @@ class LiveRadioClient(
                     emitStateLocked()
                 }
                 sendJoinFrame()
-                startPingLoop(webSocket)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -349,9 +363,9 @@ class LiveRadioClient(
                     shouldPlay = currentState.isRadioOn && !isTransmitter
                 }
                 if (!shouldPlay) return
-                val pcm = bytes.toByteArray()
-                if (pcm.isEmpty()) return
-                playIncomingPcmChunk(pcm)
+                val payload = bytes.toByteArray()
+                if (payload.isEmpty()) return
+                playIncomingUlawChunk(payload)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -385,8 +399,6 @@ class LiveRadioClient(
         synchronized(stateLock) {
             if (webSocket !== closedSocket) return
             webSocket = null
-            pingFuture?.cancel(false)
-            pingFuture = null
             currentState = currentState.copy(
                 isConnected = false,
                 isReceivingAudio = false,
@@ -410,6 +422,12 @@ class LiveRadioClient(
     private fun scheduleReconnect() {
         reconnectFuture?.cancel(false)
         if (isReleased) return
+        val delayMs: Long
+        synchronized(stateLock) {
+            val shift = reconnectAttempts.coerceAtMost(4)
+            delayMs = (BASE_RECONNECT_DELAY_MS shl shift).coerceAtMost(MAX_RECONNECT_DELAY_MS)
+            reconnectAttempts = (reconnectAttempts + 1).coerceAtMost(5)
+        }
         reconnectFuture = runCatching {
             scheduler.schedule({
                 if (!isReleased) {
@@ -418,31 +436,17 @@ class LiveRadioClient(
                         connectSocket()
                     }
                 }
-            }, RECONNECT_DELAY_MS, TimeUnit.MILLISECONDS)
-        }.getOrNull()
-    }
-
-    private fun startPingLoop(targetSocket: WebSocket) {
-        pingFuture?.cancel(false)
-        if (isReleased) return
-        pingFuture = runCatching {
-            scheduler.scheduleWithFixedDelay({
-                val active = synchronized(stateLock) { webSocket === targetSocket && !isReleased }
-                if (active) {
-                    targetSocket.send("""{"type":"radio:ping"}""")
-                }
-            }, PING_INTERVAL_SEC, PING_INTERVAL_SEC, TimeUnit.SECONDS)
+            }, delayMs, TimeUnit.MILLISECONDS)
         }.getOrNull()
     }
 
     private fun disconnectSocket() {
         reconnectFuture?.cancel(false)
         reconnectFuture = null
-        pingFuture?.cancel(false)
-        pingFuture = null
 
         val socketToClose: WebSocket?
         synchronized(stateLock) {
+            reconnectAttempts = 0
             socketToClose = webSocket
             webSocket = null
             currentState = currentState.copy(
@@ -472,6 +476,7 @@ class LiveRadioClient(
                 put("userName", userName)
                 put("role", if (isTransmitter) "transmitter" else "receiver")
                 put("enabled", currentState.isRadioOn)
+                put("codec", "ulaw16")
             }.toString()
         }
         socket?.send(payload)
@@ -578,6 +583,7 @@ class LiveRadioClient(
 
         val thread = Thread {
             val chunk = ByteArray(CHUNK_BYTES)
+            val ulawBuf = ByteArray(CHUNK_BYTES / 2)
             var txSpeakingActive = false
             var lastSpeechMs = 0L
             runCatching { recorder.startRecording() }.onFailure {
@@ -616,8 +622,13 @@ class LiveRadioClient(
                         }
                         sendSpeakingFrame(false)
                     }
-                    val socket = synchronized(stateLock) { webSocket }
-                    socket?.send(chunk.toByteString(0, evenBytes))
+                    // DTX silence suppression + G.711 u-law 8-bit compression (50% payload)
+                    if (txSpeakingActive) {
+                        val sampleCount = evenBytes / 2
+                        encodePcm16ToUlaw(chunk, sampleCount, ulawBuf)
+                        val socket = synchronized(stateLock) { webSocket }
+                        socket?.send(ulawBuf.toByteString(0, sampleCount))
+                    }
                 }
             }
             if (txSpeakingActive) {
@@ -728,9 +739,40 @@ class LiveRadioClient(
         }
     }
 
-    private fun playIncomingPcmChunk(pcm: ByteArray) {
-        val evenLen = pcm.size - (pcm.size % 2)
-        if (evenLen <= 0) return
+    private fun encodePcm16ToUlaw(pcm: ByteArray, sampleCount: Int, outUlaw: ByteArray) {
+        for (i in 0 until sampleCount) {
+            val lo = pcm[i * 2].toInt() and 0xFF
+            val hi = pcm[i * 2 + 1].toInt()
+            var sample = (hi shl 8) or lo
+            val sign = (sample shr 8) and 0x80
+            if (sign != 0) sample = -sample
+            if (sample > ULAW_CLIP) sample = ULAW_CLIP
+            sample += ULAW_BIAS
+            var exponent = 7
+            var expMask = 0x4000
+            while ((sample and expMask) == 0 && exponent > 0) {
+                exponent--
+                expMask = expMask shr 1
+            }
+            val mantissa = (sample shr (exponent + 3)) and 0x0F
+            outUlaw[i] = (sign or (exponent shl 4) or mantissa).inv().toByte()
+        }
+    }
+
+    private fun decodeUlawToPcm16(ulaw: ByteArray): ByteArray {
+        val pcm = ByteArray(ulaw.size * 2)
+        for (i in ulaw.indices) {
+            val sample = ULAW_DECODE_TABLE[ulaw[i].toInt() and 0xFF].toInt()
+            pcm[i * 2] = (sample and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
+        return pcm
+    }
+
+    private fun playIncomingUlawChunk(ulaw: ByteArray) {
+        if (ulaw.isEmpty()) return
+        val pcm = decodeUlawToPcm16(ulaw)
+        val evenLen = pcm.size
         val track = audioTrack ?: return
 
         val rms = computePcm16Rms(pcm, evenLen)

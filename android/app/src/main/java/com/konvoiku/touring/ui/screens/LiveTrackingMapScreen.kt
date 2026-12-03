@@ -594,7 +594,8 @@ fun LiveTrackingMapScreen(
     }
 
     LaunchedEffect(routeEndpointsKey, canPingTomTomRouting) {
-        if (canPingTomTomRouting && routeConfig.waypoints.size >= 2) {
+        val alreadySnapped = routeConfig.waypoints.size > 2 && routeConfig.routeInstructions.isNotEmpty()
+        if (canPingTomTomRouting && routeConfig.waypoints.size >= 2 && !alreadySnapped) {
             val travelMode = if (currentUser?.vehicleType == VehicleType.MOBIL) "car" else "motorcycle"
             val res = TomTomApiService.calculateRoute(
                 waypoints = routeConfig.waypoints,

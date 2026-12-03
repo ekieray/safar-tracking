@@ -55,14 +55,85 @@ export function notifyQuotaIfTriggered(error: unknown): boolean {
   return false;
 }
 
+export interface GoogleRouteOptions {
+  useStopovers?: boolean;
+  trafficAware?: boolean;
+}
+
+interface CacheEntry<T> {
+  expiresAt: number;
+  value: T;
+}
+
+const ROUTE_CACHE_TTL_MS = 15 * 60_000;
+const ROUTE_CACHE_MAX = 40;
+const AUTOCOMPLETE_CACHE_TTL_MS = 5 * 60_000;
+const AUTOCOMPLETE_CACHE_MAX = 60;
+const REVERSE_CACHE_TTL_MS = 30 * 60_000;
+const REVERSE_CACHE_MAX = 150;
+
+const routeCache = new Map<string, CacheEntry<GoogleRouteResult>>();
+const inFlightRoutes = new Map<string, Promise<GoogleRouteResult | null>>();
+const autocompleteCache = new Map<string, CacheEntry<GooglePlaceSuggestion[]>>();
+const reverseGeocodeCache = new Map<
+  string,
+  CacheEntry<{ name: string; address: string }>
+>();
+const inFlightReverseGeocode = new Map<
+  string,
+  Promise<{ name: string; address: string }>
+>();
+
+function readBoundedCache<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string
+): T | null {
+  const hit = cache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit.value;
+}
+
+function writeBoundedCache<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  maxEntries: number
+): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, { expiresAt: Date.now() + ttlMs, value });
+  while (cache.size > maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
 export async function computeGoogleRoute(
   routesLib: google.maps.RoutesLibrary | null,
   waypoints: Array<{ latitude: number; longitude: number }>,
   vehicleType: VehicleType = 'MOTOR',
   routePreference: RoutePreference = 'fastest',
-  useStopovers = false
+  optionsOrStopovers: boolean | GoogleRouteOptions = false
 ): Promise<GoogleRouteResult | null> {
   if (!routesLib || waypoints.length < 2) return null;
+
+  const opts: GoogleRouteOptions =
+    typeof optionsOrStopovers === 'boolean'
+      ? { useStopovers: optionsOrStopovers, trafficAware: false }
+      : optionsOrStopovers;
+  const useStopovers = Boolean(opts.useStopovers);
+  const useTrafficAware =
+    Boolean(opts.trafficAware) && routePreference === 'fastest';
 
   // Keep intermediate waypoints concise (max 12 points when multi-stop destinations, otherwise 8)
   const cap = useStopovers ? 12 : 8;
@@ -82,6 +153,20 @@ export async function computeGoogleRoute(
           waypoints[waypoints.length - 1],
         ];
 
+  const cacheKey = `${routePreference}|${vehicleType}|${useStopovers ? '1' : '0'}|${useTrafficAware ? '1' : '0'}|${sampled
+    .map((p) => `${p.latitude.toFixed(4)},${p.longitude.toFixed(4)}`)
+    .join(';')}`;
+
+  const cached = readBoundedCache(routeCache, cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const existingPromise = inFlightRoutes.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   const origin = { lat: sampled[0].latitude, lng: sampled[0].longitude };
   const destination = {
     lat: sampled[sampled.length - 1].latitude,
@@ -100,9 +185,9 @@ export async function computeGoogleRoute(
       origin,
       destination,
       travelMode: useTwoWheeler ? 'TWO_WHEELER' : 'DRIVING',
-      routingPreference:
-        routePreference === 'shortest' ? 'TRAFFIC_UNAWARE' : 'TRAFFIC_AWARE',
-      fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
+      // Default to TRAFFIC_UNAWARE (Routes Essentials tier, 2x higher free cap than TRAFFIC_AWARE Pro)
+      routingPreference: useTrafficAware ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE',
+      fields: ['path', 'distanceMeters', 'durationMillis', 'legs'],
       language: 'id',
       region: 'SA',
       internalUsageAttributionIds: [GMP_ATTRIBUTION_ID],
@@ -120,61 +205,78 @@ export async function computeGoogleRoute(
     return req;
   };
 
-  let routesResponse: {
-    routes?: google.maps.routes.Route[];
-  } | null = null;
-  try {
-    routesResponse = await routesLib.Route.computeRoutes(
-      buildRequest(vehicleType === 'MOTOR', true)
-    );
-  } catch (err) {
-    if (notifyQuotaIfTriggered(err)) return null;
+  const requestPromise = (async (): Promise<GoogleRouteResult | null> => {
+    let routesResponse: {
+      routes?: google.maps.routes.Route[];
+    } | null = null;
     try {
       routesResponse = await routesLib.Route.computeRoutes(
-        buildRequest(false, false)
+        buildRequest(vehicleType === 'MOTOR', true)
       );
-    } catch (fallbackErr) {
-      notifyQuotaIfTriggered(fallbackErr);
-      return null;
-    }
-  }
-
-  const route = routesResponse?.routes?.[0];
-  if (!route) return null;
-
-  const path: LatLngPoint[] = (route.path ?? [])
-    .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng))
-    .map((pt) => ({ lat: pt.lat, lng: pt.lng }));
-
-  if (path.length === 0) return null;
-
-  const instructions: RouteInstruction[] = [];
-  let offsetMeters = 0;
-  for (const leg of route.legs ?? []) {
-    for (const step of leg.steps ?? []) {
-      const msg = (step.instructions || '').trim();
-      const loc = step.startLocation;
-      if (msg && loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) {
-        instructions.push({
-          latitude: loc.lat,
-          longitude: loc.lng,
-          routeOffsetInMeters: offsetMeters,
-          maneuver: String(step.maneuver || 'STRAIGHT'),
-          message: msg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
-        });
+    } catch (err) {
+      if (notifyQuotaIfTriggered(err)) return null;
+      try {
+        routesResponse = await routesLib.Route.computeRoutes(
+          buildRequest(false, false)
+        );
+      } catch (fallbackErr) {
+        notifyQuotaIfTriggered(fallbackErr);
+        return null;
       }
-      offsetMeters += Math.max(0, Math.round(Number(step.distanceMeters ?? 0)));
+    }
+
+    const route = routesResponse?.routes?.[0];
+    if (!route) return null;
+
+    const path: LatLngPoint[] = (route.path ?? [])
+      .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng))
+      .map((pt) => ({ lat: pt.lat, lng: pt.lng }));
+
+    if (path.length === 0) return null;
+
+    const instructions: RouteInstruction[] = [];
+    let offsetMeters = 0;
+    for (const leg of route.legs ?? []) {
+      for (const step of leg.steps ?? []) {
+        const msg = (step.instructions || '').trim();
+        const loc = step.startLocation;
+        if (msg && loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) {
+          instructions.push({
+            latitude: loc.lat,
+            longitude: loc.lng,
+            routeOffsetInMeters: offsetMeters,
+            maneuver: String(step.maneuver || 'STRAIGHT'),
+            message: msg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
+          });
+        }
+        offsetMeters += Math.max(0, Math.round(Number(step.distanceMeters ?? 0)));
+        if (instructions.length >= 60) break;
+      }
       if (instructions.length >= 60) break;
     }
-    if (instructions.length >= 60) break;
-  }
 
-  return {
-    distanceMeters: Math.max(0, Number(route.distanceMeters ?? 0)),
-    durationMillis: Math.max(0, Number(route.durationMillis ?? 0)),
-    path,
-    instructions,
-  };
+    const result: GoogleRouteResult = {
+      distanceMeters: Math.max(0, Number(route.distanceMeters ?? 0)),
+      durationMillis: Math.max(0, Number(route.durationMillis ?? 0)),
+      path,
+      instructions,
+    };
+    writeBoundedCache(
+      routeCache,
+      cacheKey,
+      result,
+      ROUTE_CACHE_TTL_MS,
+      ROUTE_CACHE_MAX
+    );
+    return result;
+  })();
+
+  inFlightRoutes.set(cacheKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightRoutes.delete(cacheKey);
+  }
 }
 
 export async function searchGoogleAutocompleteSuggestions(
@@ -183,7 +285,13 @@ export async function searchGoogleAutocompleteSuggestions(
   sessionToken?: google.maps.places.AutocompleteSessionToken
 ): Promise<GooglePlaceSuggestion[]> {
   const trimmed = query.trim();
-  if (!placesLib || trimmed.length < 2) return [];
+  if (!placesLib || trimmed.length < 3) return [];
+
+  const cacheKey = trimmed.toLowerCase();
+  const cached = readBoundedCache(autocompleteCache, cacheKey);
+  if (cached) {
+    return cached;
+  }
 
   try {
     const request: google.maps.places.AutocompleteRequest = {
@@ -200,7 +308,7 @@ export async function searchGoogleAutocompleteSuggestions(
     const { suggestions } =
       await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions(request);
 
-    return (suggestions ?? [])
+    const mapped = (suggestions ?? [])
       .map((s) => s.placePrediction)
       .filter((pred): pred is google.maps.places.PlacePrediction => Boolean(pred))
       .slice(0, 6)
@@ -210,6 +318,16 @@ export async function searchGoogleAutocompleteSuggestions(
         address: pred.secondaryText?.text || pred.text.text || '',
         prediction: pred,
       }));
+    if (mapped.length > 0) {
+      writeBoundedCache(
+        autocompleteCache,
+        cacheKey,
+        mapped,
+        AUTOCOMPLETE_CACHE_TTL_MS,
+        AUTOCOMPLETE_CACHE_MAX
+      );
+    }
+    return mapped;
   } catch (err) {
     notifyQuotaIfTriggered(err);
     return [];
@@ -222,7 +340,7 @@ export async function selectGooglePlacePrediction(
   try {
     const place = suggestion.prediction.toPlace();
     await place.fetchFields({
-      fields: ['displayName', 'formattedAddress', 'location', 'viewport'],
+      fields: ['displayName', 'formattedAddress', 'location'],
     });
     const loc = place.location;
     if (!loc) return null;
@@ -249,30 +367,62 @@ export async function reverseGeocodeGoogle(
 ): Promise<{ name: string; address: string }> {
   const fallbackName = `Titik Peta (${lat.toFixed(3)}, ${lng.toFixed(3)})`;
   const fallbackAddress = `Koordinat GPS ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+
+  const cached = readBoundedCache(reverseGeocodeCache, cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const existing = inFlightReverseGeocode.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const requestPromise = (async () => {
+    try {
+      const res = await fetch(
+        `/api/maps/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
+      );
+      if (res.status === 429) {
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        return { name: fallbackName, address: fallbackAddress };
+      }
+      if (!res.ok) {
+        return { name: fallbackName, address: fallbackAddress };
+      }
+      const data = (await res.json()) as {
+        quotaExceeded?: boolean;
+        name?: string;
+        address?: string;
+      };
+      if (data.quotaExceeded) {
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        return { name: fallbackName, address: fallbackAddress };
+      }
+      const resolved = {
+        name: data.name || fallbackName,
+        address: data.address || fallbackAddress,
+      };
+      if (data.name && data.address) {
+        writeBoundedCache(
+          reverseGeocodeCache,
+          cacheKey,
+          resolved,
+          REVERSE_CACHE_TTL_MS,
+          REVERSE_CACHE_MAX
+        );
+      }
+      return resolved;
+    } catch {
+      return { name: fallbackName, address: fallbackAddress };
+    }
+  })();
+
+  inFlightReverseGeocode.set(cacheKey, requestPromise);
   try {
-    const res = await fetch(
-      `/api/maps/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
-    );
-    if (res.status === 429) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      return { name: fallbackName, address: fallbackAddress };
-    }
-    if (!res.ok) {
-      return { name: fallbackName, address: fallbackAddress };
-    }
-    const data = (await res.json()) as {
-      quotaExceeded?: boolean;
-      name?: string;
-      address?: string;
-    };
-    if (data.quotaExceeded) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-    }
-    return {
-      name: data.name || fallbackName,
-      address: data.address || fallbackAddress,
-    };
-  } catch {
-    return { name: fallbackName, address: fallbackAddress };
+    return await requestPromise;
+  } finally {
+    inFlightReverseGeocode.delete(cacheKey);
   }
 }

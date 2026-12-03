@@ -397,7 +397,18 @@ async function startServer() {
     }
   });
 
-  // Server-side Google Geocoding API proxy for reverse geocoding map clicks
+  // Server-side Google Geocoding API proxy for reverse geocoding map clicks (with LRU+TTL cache)
+  const REVERSE_CACHE_TTL_MS = 30 * 60_000;
+  const REVERSE_CACHE_MAX = 500;
+  const reverseGeoCache = new Map<
+    string,
+    { expiresAt: number; name: string; address: string }
+  >();
+  const inFlightReverseGeo = new Map<
+    string,
+    Promise<{ status: number; body: Record<string, unknown> }>
+  >();
+
   app.get('/api/maps/reverse', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
     if (isRateLimited(`maps_reverse:${clientIp}`, 60, 60_000)) {
@@ -413,9 +424,33 @@ async function startServer() {
 
     const fallbackName = `Titik Peta (${lat.toFixed(3)}, ${lng.toFixed(3)})`;
     const fallbackAddress = `Koordinat GPS ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+
+    const cached = reverseGeoCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() <= cached.expiresAt) {
+        reverseGeoCache.delete(cacheKey);
+        reverseGeoCache.set(cacheKey, cached);
+        res.setHeader('Cache-Control', 'public, max-age=1800');
+        res.json({ name: cached.name, address: cached.address });
+        return;
+      }
+      reverseGeoCache.delete(cacheKey);
+    }
+
     const apiKey = getGoogleMapsApiKey();
     if (!apiKey) {
       res.json({ name: fallbackName, address: fallbackAddress });
+      return;
+    }
+
+    const existingPromise = inFlightReverseGeo.get(cacheKey);
+    if (existingPromise) {
+      const outcome = await existingPromise;
+      if (outcome.status === 200) {
+        res.setHeader('Cache-Control', 'public, max-age=1800');
+      }
+      res.status(outcome.status).json(outcome.body);
       return;
     }
 
@@ -423,68 +458,107 @@ async function startServer() {
       `${lat},${lng}`
     )}&language=id&key=${encodeURIComponent(apiKey)}`;
 
-    try {
-      const upstream = await fetch(url);
-      if (upstream.status === 429) {
-        res.status(429).json({
-          quotaExceeded: true,
-          name: fallbackName,
-          address: fallbackAddress,
-        });
-        return;
-      }
+    const lookupPromise = (async (): Promise<{
+      status: number;
+      body: Record<string, unknown>;
+    }> => {
+      try {
+        const upstream = await fetch(url);
+        if (upstream.status === 429) {
+          return {
+            status: 429,
+            body: {
+              quotaExceeded: true,
+              name: fallbackName,
+              address: fallbackAddress,
+            },
+          };
+        }
 
-      const data = (await upstream.json()) as {
-        status?: string;
-        results?: Array<{
-          formatted_address?: string;
-          address_components?: Array<{
-            long_name?: string;
-            short_name?: string;
-            types?: string[];
+        const data = (await upstream.json()) as {
+          status?: string;
+          results?: Array<{
+            formatted_address?: string;
+            address_components?: Array<{
+              long_name?: string;
+              short_name?: string;
+              types?: string[];
+            }>;
           }>;
-        }>;
-      };
+        };
 
-      if (
-        data.status === 'OVER_QUERY_LIMIT' ||
-        data.status === 'RESOURCE_EXHAUSTED'
-      ) {
-        res.status(429).json({
-          quotaExceeded: true,
-          name: fallbackName,
-          address: fallbackAddress,
+        if (
+          data.status === 'OVER_QUERY_LIMIT' ||
+          data.status === 'RESOURCE_EXHAUSTED'
+        ) {
+          return {
+            status: 429,
+            body: {
+              quotaExceeded: true,
+              name: fallbackName,
+              address: fallbackAddress,
+            },
+          };
+        }
+
+        const first = data.results?.[0];
+        if (!upstream.ok || !first) {
+          return {
+            status: 200,
+            body: { name: fallbackName, address: fallbackAddress },
+          };
+        }
+
+        const components = first.address_components ?? [];
+        const findComponent = (types: string[]) =>
+          components.find((c) =>
+            types.some((t) => Array.isArray(c.types) && c.types.includes(t))
+          )?.long_name;
+
+        const street = findComponent(['route', 'premise', 'point_of_interest']);
+        const area = findComponent([
+          'sublocality_level_1',
+          'sublocality',
+          'locality',
+          'administrative_area_level_2',
+        ]);
+        const name = [street, area].filter(Boolean).join(', ') || fallbackName;
+        const address =
+          first.formatted_address ||
+          `${name} · ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+
+        if (reverseGeoCache.has(cacheKey)) {
+          reverseGeoCache.delete(cacheKey);
+        }
+        reverseGeoCache.set(cacheKey, {
+          expiresAt: Date.now() + REVERSE_CACHE_TTL_MS,
+          name,
+          address,
         });
-        return;
+        while (reverseGeoCache.size > REVERSE_CACHE_MAX) {
+          const oldest = reverseGeoCache.keys().next().value;
+          if (oldest === undefined) break;
+          reverseGeoCache.delete(oldest);
+        }
+
+        return { status: 200, body: { name, address } };
+      } catch {
+        return {
+          status: 200,
+          body: { name: fallbackName, address: fallbackAddress },
+        };
       }
+    })();
 
-      const first = data.results?.[0];
-      if (!upstream.ok || !first) {
-        res.json({ name: fallbackName, address: fallbackAddress });
-        return;
+    inFlightReverseGeo.set(cacheKey, lookupPromise);
+    try {
+      const outcome = await lookupPromise;
+      if (outcome.status === 200) {
+        res.setHeader('Cache-Control', 'public, max-age=1800');
       }
-
-      const components = first.address_components ?? [];
-      const findComponent = (types: string[]) =>
-        components.find((c) =>
-          types.some((t) => Array.isArray(c.types) && c.types.includes(t))
-        )?.long_name;
-
-      const street = findComponent(['route', 'premise', 'point_of_interest']);
-      const area = findComponent([
-        'sublocality_level_1',
-        'sublocality',
-        'locality',
-        'administrative_area_level_2',
-      ]);
-      const name = [street, area].filter(Boolean).join(', ') || fallbackName;
-      const address =
-        first.formatted_address ||
-        `${name} · ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-
-      res.json({ name, address });
-    } catch {
-      res.json({ name: fallbackName, address: fallbackAddress });
+      res.status(outcome.status).json(outcome.body);
+    } finally {
+      inFlightReverseGeo.delete(cacheKey);
     }
   });
 
@@ -765,17 +839,63 @@ async function startServer() {
 
   // Ephemeral Walkie-Talkie / Radio Relay (/ws/radio) — no audio stored or persisted
   type RadioRole = 'transmitter' | 'receiver';
+  type RadioCodec = 'pcm16' | 'ulaw16';
   interface RadioPeer {
     ws: WebSocket;
     roomId: string;
     clientId: string;
     userName: string;
     role: RadioRole;
+    codec: RadioCodec;
     transmitting: boolean;
     speaking: boolean;
     receiverEnabled: boolean;
     isAlive: boolean;
   }
+
+  const ULAW_BIAS = 0x84;
+  const ULAW_CLIP = 32635;
+  const ULAW_DECODE_TABLE = new Int16Array(256);
+  for (let i = 0; i < 256; i++) {
+    const u = ~i & 0xff;
+    const sign = u & 0x80;
+    const exponent = (u >> 4) & 0x07;
+    const mantissa = u & 0x0f;
+    let sample = ((mantissa << 3) + ULAW_BIAS) << exponent;
+    sample -= ULAW_BIAS;
+    ULAW_DECODE_TABLE[i] = sign !== 0 ? -sample : sample;
+  }
+
+  const ulawToPcm16Buffer = (ulawBuf: Buffer): Buffer => {
+    const pcm = Buffer.allocUnsafe(ulawBuf.length * 2);
+    for (let i = 0; i < ulawBuf.length; i++) {
+      pcm.writeInt16LE(ULAW_DECODE_TABLE[ulawBuf[i]], i * 2);
+    }
+    return pcm;
+  };
+
+  const pcm16ToUlawBuffer = (pcmBuf: Buffer): Buffer => {
+    const sampleCount = Math.floor(pcmBuf.length / 2);
+    const ulaw = Buffer.allocUnsafe(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+      let sample = pcmBuf.readInt16LE(i * 2);
+      const sign = (sample >> 8) & 0x80;
+      if (sign !== 0) sample = -sample;
+      if (sample > ULAW_CLIP) sample = ULAW_CLIP;
+      sample += ULAW_BIAS;
+      let exponent = 7;
+      for (
+        let expMask = 0x4000;
+        (sample & expMask) === 0 && exponent > 0;
+        exponent--, expMask >>= 1
+      ) {
+        // Locate exponent bit
+      }
+      const mantissa = (sample >> (exponent + 3)) & 0x0f;
+      ulaw[i] = ~(sign | (exponent << 4) | mantissa) & 0xff;
+    }
+    return ulaw;
+  };
 
   const radioRooms = new Map<string, Set<RadioPeer>>();
   const radioWss = new WebSocketServer({
@@ -864,6 +984,9 @@ async function startServer() {
     });
 
     ws.on('message', (data, isBinary) => {
+      if (currentPeer) {
+        currentPeer.isAlive = true;
+      }
       if (isBinary) {
         if (
           !currentPeer ||
@@ -883,6 +1006,12 @@ async function startServer() {
         }
         const peers = radioRooms.get(currentPeer.roomId);
         if (!peers) return;
+
+        let lazyUlawBuf: Buffer | null =
+          currentPeer.codec === 'ulaw16' ? buf : null;
+        let lazyPcm16Buf: Buffer | null =
+          currentPeer.codec === 'pcm16' ? buf : null;
+
         for (const target of peers) {
           if (
             target !== currentPeer &&
@@ -890,7 +1019,21 @@ async function startServer() {
             target.receiverEnabled &&
             target.ws.readyState === WebSocket.OPEN
           ) {
-            target.ws.send(buf, { binary: true });
+            if (target.codec === 'ulaw16') {
+              if (!lazyUlawBuf) {
+                lazyUlawBuf = pcm16ToUlawBuffer(buf);
+              }
+              if (lazyUlawBuf.length > 0) {
+                target.ws.send(lazyUlawBuf, { binary: true });
+              }
+            } else {
+              if (!lazyPcm16Buf) {
+                lazyPcm16Buf = ulawToPcm16Buffer(buf);
+              }
+              if (lazyPcm16Buf.length > 0) {
+                target.ws.send(lazyPcm16Buf, { binary: true });
+              }
+            }
           }
         }
         return;
@@ -930,6 +1073,7 @@ async function startServer() {
         }
         const role: RadioRole =
           msg.role === 'transmitter' ? 'transmitter' : 'receiver';
+        const codec: RadioCodec = msg.codec === 'ulaw16' ? 'ulaw16' : 'pcm16';
         const clientId =
           typeof msg.clientId === 'string'
             ? msg.clientId.trim().slice(0, 64)
@@ -952,6 +1096,7 @@ async function startServer() {
             clientId,
             userName,
             role,
+            codec,
             transmitting: role === 'transmitter' && enabled,
             speaking: false,
             receiverEnabled: role === 'receiver' && enabled,
@@ -965,6 +1110,7 @@ async function startServer() {
           peers.add(currentPeer);
         } else {
           currentPeer.role = role;
+          currentPeer.codec = codec;
           currentPeer.userName = userName;
           currentPeer.clientId = clientId;
           currentPeer.transmitting = role === 'transmitter' && enabled;
@@ -1041,9 +1187,11 @@ async function startServer() {
 
   const radioHeartbeat = setInterval(() => {
     for (const [roomId, peers] of radioRooms.entries()) {
+      let peerRemoved = false;
       for (const peer of peers) {
         if (peer.ws.readyState !== WebSocket.OPEN || !peer.isAlive) {
           peers.delete(peer);
+          peerRemoved = true;
           try {
             peer.ws.terminate();
           } catch {
@@ -1056,15 +1204,16 @@ async function startServer() {
           peer.ws.ping();
         } catch {
           peers.delete(peer);
+          peerRemoved = true;
         }
       }
       if (peers.size === 0) {
         radioRooms.delete(roomId);
-      } else {
+      } else if (peerRemoved) {
         broadcastRadioRoomState(roomId);
       }
     }
-  }, 25_000);
+  }, 45_000);
 
   server.on('close', () => {
     clearInterval(radioHeartbeat);

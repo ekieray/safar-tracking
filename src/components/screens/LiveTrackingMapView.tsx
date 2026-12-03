@@ -114,8 +114,6 @@ interface LiveTrackingMapViewProps {
   playingMessageId: string | null;
   voiceStatusMessage?: string | null;
   isPickingDestinationOnMap: boolean;
-  isPickingCheckpointOnMap: boolean;
-  pendingCheckpointName: string;
   isOffRouteSimActive: boolean;
   isStragglerSimActive: boolean;
   isLeaderTroubleSimActive: boolean;
@@ -144,14 +142,6 @@ interface LiveTrackingMapViewProps {
     addressLabel?: string
   ) => void;
   onTogglePickMode: (enabled: boolean) => void;
-  onStartPickCheckpoint: (name: string) => void;
-  onCancelPickCheckpoint: () => void;
-  onConfirmAddCheckpointLatLng: (
-    name: string,
-    lat: number,
-    lng: number
-  ) => void;
-  onRemoveCheckpoint: (checkpointId: string) => void;
   onUpdateMaxStragglerDistance: (meters: number) => void;
   onUpdateOffRouteTolerance: (meters: number) => void;
   onToggleSoundAlert: () => void;
@@ -406,8 +396,6 @@ export function LiveTrackingMapView({
   playingMessageId,
   voiceStatusMessage,
   isPickingDestinationOnMap,
-  isPickingCheckpointOnMap,
-  pendingCheckpointName,
   isOffRouteSimActive,
   isStragglerSimActive,
   isLeaderTroubleSimActive,
@@ -426,10 +414,6 @@ export function LiveTrackingMapView({
   onSelectPreset,
   onPickDestinationLatLng,
   onTogglePickMode,
-  onStartPickCheckpoint,
-  onCancelPickCheckpoint,
-  onConfirmAddCheckpointLatLng,
-  onRemoveCheckpoint,
   onUpdateMaxStragglerDistance,
   onUpdateOffRouteTolerance,
   onToggleSoundAlert,
@@ -570,7 +554,7 @@ export function LiveTrackingMapView({
   useEffect(() => {
     if (!showLeaderSettings || !placesLib) return;
     const trimmed = destSearchQuery.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < 3) {
       setDestSearchResults([]);
       setIsSearchingDest(false);
       return;
@@ -593,7 +577,7 @@ export function LiveTrackingMapView({
       } finally {
         if (!cancelled) setIsSearchingDest(false);
       }
-    }, 320);
+    }, 550);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
