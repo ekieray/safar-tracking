@@ -114,7 +114,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -136,11 +135,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -5517,106 +5514,6 @@ private fun MessengerChatBubble(
                         displayName = message.senderName,
                         size = 30.dp,
                         borderColor = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConvoyMapMarker(
-    member: ConvoyMember,
-    isSelected: Boolean,
-    isOffRoute: Boolean,
-    isStraggler: Boolean,
-    isSosBeacon: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sosPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isSosBeacon) 1.65f else 1f,
-        animationSpec = infiniteRepeatable(animation = tween(650), repeatMode = RepeatMode.Reverse),
-        label = "pulseScale"
-    )
-
-    val labelBg = when {
-        isSosBeacon -> Color(0xFF991B1B)
-        isOffRoute -> Color(0xFFDC2626)
-        isStraggler -> Color(0xFFB45309)
-        isSelected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surface
-    }
-    val labelText = if (isSosBeacon || isOffRoute || isStraggler || isSelected) Color.White else MaterialTheme.colorScheme.onSurface
-    val pinBackground = when {
-        isSosBeacon || isOffRoute -> Color(0xFFDC2626)
-        member.isCurrentUser -> MaterialTheme.colorScheme.secondary
-        member.role == UserRole.TOUR_LEADER -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surface
-    }
-    val pinIconTint = if (isSosBeacon || isOffRoute || member.isCurrentUser || member.role == UserRole.TOUR_LEADER) Color.White else MaterialTheme.colorScheme.onSurface
-
-    Column(
-        modifier = modifier
-            .width(192.dp)
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = labelBg,
-            border = BorderStroke(1.dp, if (isSosBeacon || isSelected || isOffRoute || isStraggler) labelBg else MaterialTheme.colorScheme.outline),
-            shadowElevation = 4.dp
-        ) {
-            val prefix = if (isSosBeacon) "SOS · " else if (member.isSweeper) "Sweeper · " else ""
-            Text(
-                text = prefix + if (member.isCurrentUser) "${member.markerTitle} (Anda)" else member.markerTitle,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                color = labelText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(3.dp))
-
-        // Circular Avatar perched right above the Vehicle Marker Icon
-        ConvoyAvatar(
-            preset = member.avatarPreset,
-            photoUri = member.avatarPhotoUri,
-            displayName = member.fullName,
-            size = 28.dp,
-            borderColor = if (isSosBeacon || isOffRoute) Color(0xFFDC2626) else Color.White,
-            borderWidth = 2.dp
-        )
-
-        Spacer(modifier = Modifier.height(2.dp))
-
-        Box(contentAlignment = Alignment.Center) {
-            if (isSosBeacon) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .scale(pulseScale)
-                        .background(Color(0xFFDC2626).copy(alpha = 0.35f), CircleShape)
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = pinBackground,
-                border = BorderStroke(2.dp, Color.White),
-                shadowElevation = 6.dp,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isSosBeacon) Icons.Rounded.Sos else if (member.vehicleType == VehicleType.MOBIL) Icons.Rounded.DirectionsBus else Icons.Rounded.DirectionsWalk,
-                        contentDescription = member.markerTitle,
-                        tint = pinIconTint,
-                        modifier = Modifier.size(17.dp)
                     )
                 }
             }

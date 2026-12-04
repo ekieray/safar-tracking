@@ -68,6 +68,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -392,14 +393,6 @@ class FirestoreConvoyRepository {
         )
         val configuredClean = configuredPublicUrl?.let { normalizeHttpBaseUrl(it) }
         return resolution.baseUrl.ifBlank { configuredClean ?: PUBLIC_BASE_URL }
-    }
-
-    suspend fun resolveActiveGoogleBridgeUrl(
-        customBaseUrl: String? = null,
-        configuredPublicUrl: String? = null
-    ): String {
-        val base = resolveActiveWebBaseUrl(customBaseUrl, configuredPublicUrl)
-        return "$base/?mobile_auth=google"
     }
 
     fun observeAuthState(onChanged: (FirebaseUser?) -> Unit): () -> Unit {
@@ -901,26 +894,6 @@ class FirestoreConvoyRepository {
         }
     }
 
-    suspend fun createSyncedRoom(
-        roomId: String,
-        roomTitle: String,
-        roomPassword: String = "",
-        leaderUid: String,
-        profile: VehicleProfile,
-        routeConfig: ConvoyRouteConfig,
-        initialLat: Double,
-        initialLng: Double
-    ): Boolean = createSyncedRoomResult(
-        roomId = roomId,
-        roomTitle = roomTitle,
-        roomPassword = roomPassword,
-        leaderUid = leaderUid,
-        profile = profile,
-        routeConfig = routeConfig,
-        initialLat = initialLat,
-        initialLng = initialLng
-    ).isSuccess
-
     suspend fun joinSyncedRoom(
         roomId: String,
         uid: String,
@@ -1372,35 +1345,6 @@ class FirestoreConvoyRepository {
             }
 
         return { regs.forEach { it.remove() } }
-    }
-
-    fun publishTelemetry(
-        roomId: String,
-        uid: String,
-        latitude: Double,
-        longitude: Double,
-        speedKmh: Int,
-        heading: Int,
-        accuracyMeters: Int,
-        routeProgress: Float
-    ) {
-        val db = getFirestore() ?: return
-        val cleanRoomId = normalizeRoomId(roomId)
-        db.collection("rooms").document(cleanRoomId)
-            .collection("members").document(uid)
-            .update(
-                mapOf(
-                    "latitude" to latitude.coerceIn(-90.0, 90.0),
-                    "longitude" to longitude.coerceIn(-180.0, 180.0),
-                    "speedKmh" to speedKmh.coerceIn(0, 350),
-                    "heading" to heading.coerceIn(0, 360),
-                    "accuracyMeters" to accuracyMeters.coerceIn(0, 500_000),
-                    "routeProgress" to routeProgress.toDouble().coerceIn(0.0, 1.0),
-                    "lastLocationText" to "GPS Live (±${accuracyMeters}m)",
-                    "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
     }
 
     fun updateRouteConfig(roomId: String, config: ConvoyRouteConfig) {
@@ -2997,18 +2941,12 @@ class FirestoreConvoyRepository {
             .find(upper)?.value?.take(32)
     }
 
+    private val secureRandom = SecureRandom()
+
     fun generateFamilyInviteCode(): String {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val suffix = (1..6).map { alphabet[(Math.random() * alphabet.length).toInt().coerceIn(0, alphabet.lastIndex)] }.joinToString("")
+        val suffix = (1..6).map { alphabet[secureRandom.nextInt(alphabet.length)] }.joinToString("")
         return "FAM-$suffix"
-    }
-
-    fun buildFamilyInviteLinks(inviteCode: String, webBaseUrl: String = SHARED_BASE_URL): Pair<String, String> {
-        val safeCode = extractFamilyInviteCode(inviteCode) ?: inviteCode.trim().uppercase(Locale.ROOT)
-        val base = webBaseUrl.trim().trimEnd('/').ifBlank { SHARED_BASE_URL }
-        val webLink = "$base/?family=${Uri.encode(safeCode)}"
-        val deepLink = "safartracking://family/$safeCode"
-        return webLink to deepLink
     }
 
     private fun mapDocToFamilyLink(

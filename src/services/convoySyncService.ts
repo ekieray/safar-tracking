@@ -314,14 +314,34 @@ function sanitizeDestinationStops(
 
 const ROOM_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-export function generateRandomRoomPassword(length = 6): string {
-  const safeLen = Math.max(4, Math.min(16, Math.round(length)));
+function randomAlphabetString(alphabet: string, length: number): string {
+  const safeLen = Math.max(1, Math.round(length));
+  const charCount = alphabet.length;
+  const maxUnbiased = Math.floor(0x100000000 / charCount) * charCount;
   let out = '';
+
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(safeLen * 2);
+    while (out.length < safeLen) {
+      crypto.getRandomValues(buf);
+      for (let i = 0; i < buf.length && out.length < safeLen; i += 1) {
+        if (buf[i] < maxUnbiased) {
+          out += alphabet[buf[i] % charCount];
+        }
+      }
+    }
+    return out;
+  }
+
   for (let i = 0; i < safeLen; i += 1) {
-    const idx = Math.floor(Math.random() * ROOM_PASSWORD_ALPHABET.length);
-    out += ROOM_PASSWORD_ALPHABET[idx];
+    out += alphabet[Math.floor(Math.random() * charCount)];
   }
   return out;
+}
+
+export function generateRandomRoomPassword(length = 6): string {
+  const safeLen = Math.max(4, Math.min(16, Math.round(length)));
+  return randomAlphabetString(ROOM_PASSWORD_ALPHABET, safeLen);
 }
 
 export async function createSyncedRoom(params: {
@@ -2689,12 +2709,7 @@ export function extractFamilyInviteCode(rawInput: string): string | null {
 }
 
 export function generateFamilyInviteCode(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  for (let i = 0; i < 6; i += 1) {
-    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return `FAM-${suffix}`;
+  return `FAM-${randomAlphabetString(ROOM_PASSWORD_ALPHABET, 6)}`;
 }
 
 export function buildFamilyInviteLinks(inviteCode: string): {

@@ -65,7 +65,6 @@ import com.konvoiku.touring.model.MissingPilgrimAlertState
 import com.konvoiku.touring.model.OffRouteAlertState
 import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.PriorityBroadcast
-import com.konvoiku.touring.model.RadioUiState
 import com.konvoiku.touring.model.RestCheckpoint
 import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
@@ -100,6 +99,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,7 +107,6 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 class ConvoyViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -1972,15 +1971,6 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-    }
-
-    fun clearRoomSetupError() {
-        _uiState.update { it.copy(roomSetupError = null) }
-    }
-
-    fun buildWebRoomShareLink(roomId: String): String {
-        val base = _uiState.value.activeWebBaseUrl.trimEnd('/')
-        return "$base/?room=${Uri.encode(roomId.trim().uppercase(Locale.ROOT))}"
     }
 
     fun signInWithFacebook(activity: Activity?, onSuccess: () -> Unit = {}) {
@@ -4626,19 +4616,6 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         syncMembersToUpdatedRoute()
     }
 
-    fun setCustomDestinationPoint(
-        xFraction: Float,
-        yFraction: Float,
-        placeName: String? = null,
-        addressLabel: String? = null
-    ) {
-        val clampedX = xFraction.coerceIn(0.08f, 0.92f)
-        val clampedY = yFraction.coerceIn(0.08f, 0.90f)
-        val lat = 21.4000 + (1f - clampedY) * 0.06
-        val lng = 39.8000 + clampedX * 0.06
-        setCustomDestinationLatLng(lat, lng, placeName, addressLabel)
-    }
-
     fun setPickingDestinationMode(enabled: Boolean) {
         _uiState.update {
             it.copy(
@@ -6940,15 +6917,17 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val secureRandom = SecureRandom()
+
     private fun generateUniqueRoomId(): String {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val suffix = (1..4).map { chars[Random.nextInt(chars.length)] }.joinToString("")
+        val suffix = (1..4).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
         return "UMR-$suffix"
     }
 
     private fun generateRandomRoomPassword(length: Int = 6): String {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val safeLen = length.coerceIn(4, 16)
-        return (1..safeLen).map { chars[Random.nextInt(chars.length)] }.joinToString("")
+        return (1..safeLen).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
     }
 }

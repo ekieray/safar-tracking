@@ -3,8 +3,6 @@ package com.konvoiku.touring.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +36,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -90,7 +87,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.konvoiku.touring.R
-import com.konvoiku.touring.data.FirestoreConvoyRepository
 import com.konvoiku.touring.model.AuthProviderType
 import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.ui.components.TouringDashboardCanvasBackdrop

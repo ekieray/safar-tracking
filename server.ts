@@ -38,6 +38,15 @@ function escapeHtmlLiteral(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function safeScriptJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -390,9 +399,10 @@ async function startServer() {
         });
         return;
       }
+      console.error('[Gemini Chat Error]', msg);
       res.status(500).json({
         ok: false,
-        error: `Gagal menghubungi asisten Gemini: ${msg}`,
+        error: 'Gagal menghubungi asisten Gemini. Silakan coba beberapa saat lagi.',
       });
     }
   });
@@ -615,11 +625,10 @@ async function startServer() {
     const clientSecret = process.env.INSTAGRAM_CLIENT_SECRET?.trim();
     const baseUrl = resolveBaseUrl(req);
     const redirectUri = `${baseUrl}/auth/callback`;
-    const safeTargetOrigin = JSON.stringify(baseUrl);
 
     if (oauthError || !code) {
       const errMsg = oauthError || 'Kode otorisasi Instagram tidak ditemukan.';
-      const safeJson = JSON.stringify({
+      const safeJson = safeScriptJson({
         type: 'OAUTH_AUTH_ERROR',
         provider: 'instagram',
         error: errMsg,
@@ -632,7 +641,7 @@ async function startServer() {
             <p>${escapeHtmlLiteral(errMsg)}</p>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${safeJson}, ${safeTargetOrigin});
+                window.opener.postMessage(${safeJson}, window.location.origin);
                 setTimeout(() => window.close(), 1200);
               }
             </script>
@@ -643,7 +652,7 @@ async function startServer() {
     }
 
     if (!clientId || !clientSecret) {
-      const safeJson = JSON.stringify({
+      const safeJson = safeScriptJson({
         type: 'OAUTH_AUTH_ERROR',
         provider: 'instagram',
         error: 'INSTAGRAM_CLIENT_ID / INSTAGRAM_CLIENT_SECRET belum dikonfigurasi.',
@@ -655,7 +664,7 @@ async function startServer() {
             <h3>Konfigurasi Server Belum Lengkap</h3>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${safeJson}, ${safeTargetOrigin});
+                window.opener.postMessage(${safeJson}, window.location.origin);
                 setTimeout(() => window.close(), 1200);
               }
             </script>
@@ -723,7 +732,7 @@ async function startServer() {
             <p>Menyinkronkan akun @${escapeHtmlLiteral(username)} ke Safar Tracking...</p>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${JSON.stringify(payload)}, ${safeTargetOrigin});
+                window.opener.postMessage(${safeScriptJson(payload)}, window.location.origin);
                 window.close();
               } else {
                 window.location.href = '/';
@@ -745,11 +754,11 @@ async function startServer() {
             <p>${escapeHtmlLiteral(message)}</p>
             <script>
               if (window.opener) {
-                window.opener.postMessage(${JSON.stringify({
+                window.opener.postMessage(${safeScriptJson({
                   type: 'OAUTH_AUTH_ERROR',
                   provider: 'instagram',
                   error: message,
-                })}, ${safeTargetOrigin});
+                })}, window.location.origin);
                 setTimeout(() => window.close(), 1500);
               }
             </script>
@@ -766,14 +775,24 @@ async function startServer() {
   try {
     const rawCfg = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
     const parsedCfg = JSON.parse(rawCfg) as { authDomain?: string };
-    if (parsedCfg.authDomain && parsedCfg.authDomain.trim()) {
-      firebaseAuthDomain = parsedCfg.authDomain.trim();
+    const candidate = parsedCfg.authDomain?.trim() || '';
+    if (/^[a-zA-Z0-9.-]+$/.test(candidate) && candidate.includes('.')) {
+      firebaseAuthDomain = candidate;
     }
   } catch {
     // Keep default Safar Tracking authDomain
   }
   app.all(['/__/auth/*', '/__/firebase/*'], async (req: Request, res: Response) => {
-    const targetUrl = `https://${firebaseAuthDomain}${req.originalUrl}`;
+    const rawPath = req.originalUrl || '';
+    if (
+      (!rawPath.startsWith('/__/auth/') && !rawPath.startsWith('/__/firebase/')) ||
+      rawPath.includes('..') ||
+      rawPath.includes('@')
+    ) {
+      res.status(400).json({ ok: false, error: 'Path proxy Firebase tidak valid.' });
+      return;
+    }
+    const targetUrl = `https://${firebaseAuthDomain}${rawPath}`;
     try {
       const headers: Record<string, string> = {};
       const accept = req.get('accept');
@@ -782,12 +801,14 @@ async function startServer() {
       if (contentType) headers['content-type'] = contentType;
 
       const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+      const isJsonBody = Boolean(contentType && contentType.toLowerCase().includes('application/json'));
       const upstream = await fetch(targetUrl, {
         method: req.method,
         headers,
-        body: hasBody && req.body && Object.keys(req.body).length > 0
-          ? JSON.stringify(req.body)
-          : undefined,
+        body:
+          hasBody && isJsonBody && req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0
+            ? JSON.stringify(req.body)
+            : undefined,
         redirect: 'manual',
       });
 

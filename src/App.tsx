@@ -60,7 +60,6 @@ import {
   signOutFirebase,
   signUpWithEmail,
   subscribeToAuthState,
-  testFirestoreConnection,
 } from './firebase';
 import { useBackgroundKeepAlive } from './hooks/useBackgroundKeepAlive';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
@@ -705,8 +704,16 @@ function landmarkForProgress(progress: number): string {
 function generateUniqueRoomId(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
-  for (let i = 0; i < 4; i++) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const values = new Uint32Array(4);
+    crypto.getRandomValues(values);
+    for (let i = 0; i < 4; i++) {
+      suffix += chars[values[i] % chars.length];
+    }
+  } else {
+    for (let i = 0; i < 4; i++) {
+      suffix += chars[Math.floor(Math.random() * chars.length)];
+    }
   }
   return `UMR-${suffix}`;
 }
@@ -1192,12 +1199,7 @@ export default function App() {
   // Listen for Instagram 3P OAuth popup callback messages
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
-      const origin = event.origin || '';
-      if (
-        !origin.endsWith('.run.app') &&
-        !origin.includes('localhost') &&
-        origin !== window.location.origin
-      ) {
+      if (event.origin !== window.location.origin) {
         return;
       }
 
@@ -1268,9 +1270,8 @@ export default function App() {
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, []);
 
-  // Test Firestore connection + Subscribe to Firebase Auth
+  // Subscribe to Firebase Auth
   useEffect(() => {
-    testFirestoreConnection();
     const unsubAuth = subscribeToAuthState(async (user) => {
       try {
         setAuthUser(user);

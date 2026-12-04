@@ -471,6 +471,14 @@ export function projectAheadPoint(
   };
 }
 
+export function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) {
+    const km = meters / 1000;
+    return km % 1 === 0 ? `${km.toFixed(0)} km` : `${km.toFixed(1)} km`;
+  }
+  return `${Math.round(meters)} m`;
+}
+
 function formatNavMetersLabel(meters: number): string {
   if (meters >= 1000) {
     return `${(meters / 1000).toFixed(1)} km`;

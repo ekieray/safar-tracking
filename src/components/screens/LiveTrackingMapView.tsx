@@ -97,7 +97,7 @@ import {
   selectGooglePlacePrediction,
 } from '../../services/googleMapsService';
 import { buildFamilyInviteLinks, generateRandomRoomPassword } from '../../services/convoySyncService';
-import { LatLngPoint } from '../../utils/geo';
+import { formatDistanceLabel, LatLngPoint } from '../../utils/geo';
 
 interface LiveTrackingMapViewProps {
   activeRoom: TourRoom | null;
@@ -228,14 +228,6 @@ function getMarkerTitle(member: ConvoyMember): string {
       ? 'Bus Rombongan'
       : 'Jalan Kaki';
   return `${member.fullName} - ${detail}`;
-}
-
-function formatDistanceLabel(meters: number): string {
-  if (meters >= 1000) {
-    const km = meters / 1000;
-    return km % 1 === 0 ? `${km.toFixed(0)} km` : `${km.toFixed(1)} km`;
-  }
-  return `${meters} m`;
 }
 
 function formatClockHHmm(date: Date): string {

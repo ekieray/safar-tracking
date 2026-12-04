@@ -24,6 +24,7 @@ import {
   ManasikProgressState,
   ManasikStepCategory,
 } from '../types/convoy';
+import { formatDistanceLabel } from '../utils/geo';
 
 interface ManasikChecklistPanelProps {
   progress: ManasikProgressState;
@@ -54,13 +55,6 @@ const CATEGORY_LABEL: Record<ManasikStepCategory, string> = {
   WAJIB: 'Wajib',
   SUNNAH: 'Sunnah',
 };
-
-function formatDistanceText(meters: number): string {
-  if (meters >= 1000) {
-    return `${(meters / 1000).toFixed(1)} km`;
-  }
-  return `${meters} m`;
-}
 
 function currentClockLabel(): string {
   const now = new Date();
@@ -545,8 +539,8 @@ export function ManasikChecklistPanel({
                               }
                             >
                               {isNearLandmark
-                                ? `Di Area (${formatDistanceText(prox.distanceMeters)})`
-                                : `${formatDistanceText(prox.distanceMeters)} ke landmark`}
+                                ? `Di Area (${formatDistanceLabel(prox.distanceMeters)})`
+                                : `${formatDistanceLabel(prox.distanceMeters)} ke landmark`}
                             </span>
                           </>
                         )}
@@ -591,7 +585,7 @@ export function ManasikChecklistPanel({
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#047857] dark:text-[#6EE7B7]">
                       <MapPinCheck className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        Check-in di {checkInRecord.landmarkName} · {checkInRecord.checkedInAtLabel} ({formatDistanceText(checkInRecord.distanceMeters)})
+                        Check-in di {checkInRecord.landmarkName} · {checkInRecord.checkedInAtLabel} ({formatDistanceLabel(checkInRecord.distanceMeters)})
                       </span>
                     </div>
                   ) : (
@@ -612,7 +606,7 @@ export function ManasikChecklistPanel({
                           : isNearLandmark
                             ? 'Check-in Lokasi · Centang Otomatis'
                             : prox
-                              ? `Check-in Lokasi (${formatDistanceText(prox.distanceMeters)} > ${formatDistanceText(prox.landmark.radiusMeters)})`
+                              ? `Check-in Lokasi (${formatDistanceLabel(prox.distanceMeters)} > ${formatDistanceLabel(prox.landmark.radiusMeters)})`
                               : 'Check-in Lokasi (Menunggu GPS)'}
                       </span>
                     </button>
@@ -625,7 +619,7 @@ export function ManasikChecklistPanel({
                     <div className="flex items-start gap-1.5 text-[11px] font-medium text-[#047857] dark:text-[#6EE7B7]">
                       <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#B45309] dark:text-[#FCD34D]" />
                       <span>
-                        {step.locationHint} · Radius Check-in {formatDistanceText(step.landmark.radiusMeters)}
+                        {step.locationHint} · Radius Check-in {formatDistanceLabel(step.landmark.radiusMeters)}
                       </span>
                     </div>
 

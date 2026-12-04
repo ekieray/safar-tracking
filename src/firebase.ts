@@ -15,11 +15,7 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-} from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -87,22 +83,6 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
-}
-
-export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration.');
-      return false;
-    }
-    return true;
-  }
 }
 
 const REDIRECT_MODE_STORAGE_KEY = 'safartracking_pending_google_redirect';
@@ -260,10 +240,17 @@ export function isDeviceCloudGuestEmail(email?: string | null): boolean {
 }
 
 function generateRandomTokenPart(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '');
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '');
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
   }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  return Date.now().toString(36);
 }
 
 export async function ensureCloudSignedInUser(): Promise<User> {
