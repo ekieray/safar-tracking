@@ -45,7 +45,7 @@ import {
   Share2,
   Shield,
   Square,
-  UserMinus,
+  Trash2,
   Volume2,
   VolumeX,
   Wifi,
@@ -1261,7 +1261,7 @@ export function LiveTrackingMapView({
                       {(isEffectiveLeader || isRoomCreator) &&
                         member.role !== 'TOUR_LEADER' &&
                         member.id !== activeRoom?.leaderUid && (
-                          <div className="mt-1 flex flex-wrap items-center gap-3">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             {isEffectiveLeader && !member.isActingLeader && (
                               <button
                                 type="button"
@@ -1269,9 +1269,9 @@ export function LiveTrackingMapView({
                                   e.stopPropagation();
                                   onAssignSweeper(member.id);
                                 }}
-                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#ECFDF5] dark:bg-[#064E3B]/50 border border-[#A7F3D0] dark:border-[#065F46] text-[10px] font-semibold text-[#047857] dark:text-[#34D399] hover:bg-[#D1FAE5] dark:hover:bg-[#065F46]/60 transition-colors cursor-pointer whitespace-nowrap"
                               >
-                                <Shield className="w-3 h-3" />
+                                <Shield className="w-2.5 h-2.5 shrink-0" />
                                 <span>
                                   {member.isSweeper && !member.isAutoSweeper
                                     ? 'Pendamping Aktif'
@@ -1288,97 +1288,77 @@ export function LiveTrackingMapView({
                                   e.stopPropagation();
                                   onToggleCoMutawwif(member.id);
                                 }}
-                                className={`inline-flex items-center gap-1 text-[10px] font-semibold hover:underline cursor-pointer ${
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                   member.isCoMutawwif
-                                    ? 'text-[#0F766E] dark:text-[#5EEAD4]'
-                                    : 'text-[#B45309] dark:text-[#FBBF24]'
+                                    ? 'bg-[#F0FDFA] dark:bg-[#134E4A]/50 border-[#99F6E4] dark:border-[#0F766E] text-[#0F766E] dark:text-[#5EEAD4]'
+                                    : 'bg-[#FFFBEB] dark:bg-[#451A03]/50 border-[#FDE68A] dark:border-[#78350F] text-[#B45309] dark:text-[#FBBF24]'
                                 }`}
                               >
-                                <Crown className="w-3 h-3" />
+                                <Crown className="w-2.5 h-2.5 shrink-0" />
                                 <span>
                                   {member.isCoMutawwif
-                                    ? 'Co-Mutawwif Aktif (Cabut)'
-                                    : 'Jadikan Co-Mutawwif'}
+                                    ? 'Co-Mutawwif (Cabut)'
+                                    : '+ Co-Mutawwif'}
                                 </span>
                               </button>
-                            )}
-                            {isRoomCreator && onRemoveMember && !member.isCurrentUser && (
-                              confirmKickMemberId === member.id ? (
-                                <span
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="inline-flex items-center gap-1.5 text-[10px] font-semibold"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onRemoveMember(member.id);
-                                      setConfirmKickMemberId(null);
-                                      if (profilePopupMemberId === member.id) {
-                                        setProfilePopupMemberId(null);
-                                      }
-                                    }}
-                                    className="px-2 py-0.5 rounded-md bg-[#DC2626] text-white font-bold cursor-pointer"
-                                  >
-                                    Ya, Keluarkan
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmKickMemberId(null)}
-                                    className="px-1.5 py-0.5 rounded-md border border-[#CFE0D5] dark:border-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE] cursor-pointer"
-                                  >
-                                    Batal
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setConfirmKickMemberId(member.id);
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5] hover:underline cursor-pointer"
-                                >
-                                  <UserMinus className="w-3 h-3" />
-                                  <span>Keluarkan</span>
-                                </button>
-                              )
                             )}
                           </div>
                         )}
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`flex items-center justify-end gap-1 text-[11px] font-semibold ${condColor}`}
-                      >
-                        {member.conditionStatus === 'AMAN' && (
-                          <CheckCircle2 className="w-3 h-3" />
-                        )}
-                        {member.conditionStatus === 'ISTIRAHAT' && (
-                          <Landmark className="w-3 h-3" />
-                        )}
-                        {member.conditionStatus === 'MOGOK' && (
-                          <HeartPulse className="w-3 h-3" />
-                        )}
-                        {member.conditionStatus === 'SOS' && (
-                          <AlertTriangle className="w-3 h-3" />
-                        )}
-                        <span>{conditionLabel(member.conditionStatus)}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <div
+                          className={`flex items-center justify-end gap-1 text-[11px] font-semibold ${condColor}`}
+                        >
+                          {member.conditionStatus === 'AMAN' && (
+                            <CheckCircle2 className="w-3 h-3" />
+                          )}
+                          {member.conditionStatus === 'ISTIRAHAT' && (
+                            <Landmark className="w-3 h-3" />
+                          )}
+                          {member.conditionStatus === 'MOGOK' && (
+                            <HeartPulse className="w-3 h-3" />
+                          )}
+                          {member.conditionStatus === 'SOS' && (
+                            <AlertTriangle className="w-3 h-3" />
+                          )}
+                          <span>{conditionLabel(member.conditionStatus)}</span>
+                        </div>
+                        {(() => {
+                          const memberEta = calculateDestinationEta(member, routeConfig);
+                          return (
+                            <>
+                              <p className="text-[10px] font-mono text-[#4D6659] dark:text-[#9CC2AE] tabular-nums">
+                                {member.mapPosition.speedKmh} km/j · ETA{' '}
+                                {memberEta.durationLabel}
+                              </p>
+                              <p className="text-[10px] font-mono text-[#047857] dark:text-[#34D399] tabular-nums">
+                                Sisa {memberEta.distanceLabel}
+                              </p>
+                            </>
+                          );
+                        })()}
                       </div>
-                      {(() => {
-                        const memberEta = calculateDestinationEta(member, routeConfig);
-                        return (
-                          <>
-                            <p className="text-[10px] font-mono text-[#4D6659] dark:text-[#9CC2AE] tabular-nums">
-                              {member.mapPosition.speedKmh} km/j · ETA{' '}
-                              {memberEta.durationLabel}
-                            </p>
-                            <p className="text-[10px] font-mono text-[#047857] dark:text-[#34D399] tabular-nums">
-                              Sisa {memberEta.distanceLabel}
-                            </p>
-                          </>
-                        );
-                      })()}
+
+                      {isRoomCreator &&
+                        onRemoveMember &&
+                        member.role !== 'TOUR_LEADER' &&
+                        member.id !== activeRoom?.leaderUid &&
+                        !member.isCurrentUser && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmKickMemberId(member.id);
+                            }}
+                            aria-label={`Keluarkan ${member.fullName}`}
+                            title={`Keluarkan ${member.fullName}`}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#FEF2F2] dark:bg-[#450A0A]/50 border border-[#FECACA] dark:border-[#991B1B]/70 text-[#DC2626] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/70 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                     </div>
                   </div>
                 );
@@ -2181,7 +2161,7 @@ export function LiveTrackingMapView({
                         {(isEffectiveLeader || isRoomCreator) &&
                           member.role !== 'TOUR_LEADER' &&
                           member.id !== activeRoom?.leaderUid && (
-                            <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
                               {isEffectiveLeader && !member.isActingLeader && (
                                 <button
                                   type="button"
@@ -2190,7 +2170,7 @@ export function LiveTrackingMapView({
                                     touchSideDrawer();
                                     onAssignSweeper(member.id);
                                   }}
-                                  className="text-[9px] font-semibold text-[#047857] dark:text-[#34D399] hover:underline cursor-pointer"
+                                  className="px-1.5 py-0.5 rounded bg-[#ECFDF5] dark:bg-[#064E3B]/50 border border-[#A7F3D0] dark:border-[#065F46] text-[9px] font-semibold text-[#047857] dark:text-[#34D399] hover:bg-[#D1FAE5] cursor-pointer whitespace-nowrap"
                                 >
                                   {member.isSweeper && !member.isAutoSweeper
                                     ? 'Pendamping Aktif'
@@ -2207,10 +2187,10 @@ export function LiveTrackingMapView({
                                     touchSideDrawer();
                                     onToggleCoMutawwif(member.id);
                                   }}
-                                  className={`text-[9px] font-semibold hover:underline cursor-pointer ${
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold cursor-pointer whitespace-nowrap ${
                                     member.isCoMutawwif
-                                      ? 'text-[#0F766E] dark:text-[#5EEAD4]'
-                                      : 'text-[#B45309] dark:text-[#FBBF24]'
+                                      ? 'bg-[#F0FDFA] dark:bg-[#134E4A]/50 border-[#99F6E4] dark:border-[#0F766E] text-[#0F766E] dark:text-[#5EEAD4]'
+                                      : 'bg-[#FFFBEB] dark:bg-[#451A03]/50 border-[#FDE68A] dark:border-[#78350F] text-[#B45309] dark:text-[#FBBF24]'
                                   }`}
                                 >
                                   {member.isCoMutawwif
@@ -2218,57 +2198,33 @@ export function LiveTrackingMapView({
                                     : '+ Co-Mutawwif'}
                                 </button>
                               )}
-                              {isRoomCreator && onRemoveMember && !member.isCurrentUser && (
-                                confirmKickMemberId === member.id ? (
-                                  <span
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex items-center gap-1 text-[9px] font-semibold"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        touchSideDrawer();
-                                        onRemoveMember(member.id);
-                                        setConfirmKickMemberId(null);
-                                        if (profilePopupMemberId === member.id) {
-                                          setProfilePopupMemberId(null);
-                                        }
-                                      }}
-                                      className="px-1.5 py-0.5 rounded bg-[#DC2626] text-white font-bold cursor-pointer"
-                                    >
-                                      Ya, Keluarkan
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        touchSideDrawer();
-                                        setConfirmKickMemberId(null);
-                                      }}
-                                      className="px-1 py-0.5 rounded border border-[#CFE0D5] dark:border-[#1B3B2E] text-[#4D6659] dark:text-[#9CC2AE] cursor-pointer"
-                                    >
-                                      Batal
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      touchSideDrawer();
-                                      setConfirmKickMemberId(member.id);
-                                    }}
-                                    className="text-[9px] font-semibold text-[#DC2626] dark:text-[#FCA5A5] hover:underline cursor-pointer"
-                                  >
-                                    Keluarkan
-                                  </button>
-                                )
-                              )}
                             </div>
                           )}
                       </div>
-                      <span className="text-[10px] font-mono tabular-nums text-[#4D6659] dark:text-[#9CC2AE] shrink-0">
-                        {member.mapPosition.speedKmh} km/j
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] font-mono tabular-nums text-[#4D6659] dark:text-[#9CC2AE]">
+                          {member.mapPosition.speedKmh} km/j
+                        </span>
+                        {isRoomCreator &&
+                          onRemoveMember &&
+                          member.role !== 'TOUR_LEADER' &&
+                          member.id !== activeRoom?.leaderUid &&
+                          !member.isCurrentUser && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                touchSideDrawer();
+                                setConfirmKickMemberId(member.id);
+                              }}
+                              aria-label={`Keluarkan ${member.fullName}`}
+                              title={`Keluarkan ${member.fullName}`}
+                              className="w-7 h-7 rounded-lg flex items-center justify-center bg-[#FEF2F2] dark:bg-[#450A0A]/50 border border-[#FECACA] dark:border-[#991B1B]/70 text-[#DC2626] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/70 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                      </div>
                     </div>
                   );
                 })}
@@ -4532,7 +4488,7 @@ export function LiveTrackingMapView({
                           }}
                           className="min-h-[36px] rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
                           <span>Ya, Keluarkan</span>
                         </button>
                       </div>
@@ -4543,7 +4499,7 @@ export function LiveTrackingMapView({
                       onClick={() => setConfirmKickMemberId(pm.id)}
                       className="w-full min-h-[38px] px-3 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/50 border border-[#FCA5A5] dark:border-[#991B1B] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/50 text-[#DC2626] dark:text-[#FCA5A5] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
                       <span>Keluarkan Jamaah dari Room</span>
                     </button>
                   )
@@ -4553,6 +4509,68 @@ export function LiveTrackingMapView({
           </div>
         );
       })()}
+
+      {/* Confirmation Modal for Removing Member via List / Side Drawer Recycle Bin Button */}
+      {confirmKickMemberId &&
+        !profilePopupMemberId &&
+        isRoomCreator &&
+        onRemoveMember &&
+        (() => {
+          const kickTarget = members.find((m) => m.id === confirmKickMemberId);
+          if (!kickTarget) return null;
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Konfirmasi Keluarkan Jamaah"
+              className="absolute inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+              onClick={() => setConfirmKickMemberId(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-[340px] rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3.5 shadow-2xl"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/60 border border-[#FECACA] dark:border-[#991B1B] text-[#DC2626] dark:text-[#FCA5A5] flex items-center justify-center shrink-0">
+                    <Trash2 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#ECFDF5]">
+                      Keluarkan Jamaah?
+                    </h3>
+                    <p className="text-xs text-[#4D6659] dark:text-[#9CC2AE] mt-1 leading-relaxed">
+                      Anda yakin ingin mengeluarkan{' '}
+                      <span className="font-semibold text-[#0B1F16] dark:text-[#ECFDF5]">
+                        {kickTarget.fullName}
+                      </span>{' '}
+                      dari rombongan ini?
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmKickMemberId(null)}
+                    className="min-h-[38px] rounded-xl border border-[#D8E6DD] dark:border-[#1B3B2E] bg-[#F4F8F5] dark:bg-[#091812] text-xs font-semibold text-[#0B1F16] dark:text-[#ECFDF5] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRemoveMember(kickTarget.id);
+                      setConfirmKickMemberId(null);
+                    }}
+                    className="min-h-[38px] rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ya, Keluarkan</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }

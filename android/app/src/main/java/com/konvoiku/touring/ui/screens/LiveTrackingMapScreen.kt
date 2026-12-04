@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Coffee
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.EditLocationAlt
@@ -83,7 +84,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radio
@@ -3000,65 +3000,95 @@ fun LiveTrackingMapScreen(
                                                     )
                                                     if ((isEffectiveLeader || isRoomCreator) && member.role != UserRole.TOUR_LEADER && member.id != activeRoom?.leaderUid) {
                                                         Row(
-                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                             verticalAlignment = Alignment.CenterVertically,
-                                                            modifier = Modifier.padding(top = 4.dp)
+                                                            modifier = Modifier.padding(top = 5.dp)
                                                         ) {
                                                             if (isEffectiveLeader && !member.isActingLeader) {
-                                                                Text(
-                                                                    text = when {
-                                                                        member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
-                                                                        member.isAutoSweeper -> "Tetapkan Sweeper"
-                                                                        else -> "Jadikan Sweeper"
+                                                                Surface(
+                                                                    onClick = {
+                                                                        touchSideDrawer()
+                                                                        onAssignSweeper(member.id)
                                                                     },
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = MaterialTheme.colorScheme.primary,
-                                                                    modifier = Modifier
-                                                                        .padding(vertical = 2.dp)
-                                                                        .clickable {
-                                                                            touchSideDrawer()
-                                                                            onAssignSweeper(member.id)
-                                                                        }
-                                                                )
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    color = Color(0xFFECFDF5),
+                                                                    border = BorderStroke(1.dp, Color(0xFFA7F3D0))
+                                                                ) {
+                                                                    Text(
+                                                                        text = when {
+                                                                            member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
+                                                                            member.isAutoSweeper -> "Tetapkan Sweeper"
+                                                                            else -> "Jadikan Sweeper"
+                                                                        },
+                                                                        fontSize = 9.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = Color(0xFF047857),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                                                    )
+                                                                }
                                                             }
                                                             if (isRoomCreator) {
-                                                                Text(
-                                                                    text = if (member.isCoMutawwif) "Co-Mutawwif Aktif (Cabut)" else "+ Co-Mutawwif",
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857),
-                                                                    modifier = Modifier
-                                                                        .padding(vertical = 2.dp)
-                                                                        .clickable {
-                                                                            touchSideDrawer()
-                                                                            onToggleCoMutawwif(member.id)
-                                                                        }
-                                                                )
+                                                                Surface(
+                                                                    onClick = {
+                                                                        touchSideDrawer()
+                                                                        onToggleCoMutawwif(member.id)
+                                                                    },
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    color = if (member.isCoMutawwif) Color(0xFFF0FDFA) else Color(0xFFFFFBEB),
+                                                                    border = BorderStroke(
+                                                                        1.dp,
+                                                                        if (member.isCoMutawwif) Color(0xFF99F6E4) else Color(0xFFFDE68A)
+                                                                    ),
+                                                                    modifier = Modifier.weight(1f, fill = false)
+                                                                ) {
+                                                                    Text(
+                                                                        text = if (member.isCoMutawwif) "Cabut Co-Mtw" else "+ Co-Mtw",
+                                                                        fontSize = 9.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFFB45309),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                                                    )
+                                                                }
                                                             }
-                                                            if (isRoomCreator && !member.isCurrentUser) {
-                                                                Text(
-                                                                    text = "Keluarkan",
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = Color(0xFFDC2626),
-                                                                    modifier = Modifier
-                                                                        .padding(vertical = 2.dp)
-                                                                        .clickable {
-                                                                            touchSideDrawer()
-                                                                            pendingKickMember = member
-                                                                        }
+                                                        }
+                                                    }
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${member.mapPosition.speedKmh} km/j",
+                                                        fontSize = 10.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (isRoomCreator && member.role != UserRole.TOUR_LEADER && member.id != activeRoom?.leaderUid && !member.isCurrentUser) {
+                                                        Surface(
+                                                            onClick = {
+                                                                touchSideDrawer()
+                                                                pendingKickMember = member
+                                                            },
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = Color(0xFFFEF2F2),
+                                                            border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                                    contentDescription = "Keluarkan ${member.fullName}",
+                                                                    tint = Color(0xFFDC2626),
+                                                                    modifier = Modifier.size(15.dp)
                                                                 )
                                                             }
                                                         }
                                                     }
                                                 }
-                                                Text(
-                                                    text = "${member.mapPosition.speedKmh} km/j",
-                                                    fontSize = 10.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
                                             }
                                         }
                                     }
@@ -4602,7 +4632,7 @@ fun LiveTrackingMapScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                         ) {
-                            Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Keluarkan Jamaah dari Room", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
@@ -5083,63 +5113,71 @@ private fun ParticipantExpandedRow(
                 )
                 if ((viewerIsLeader || isRoomCreator) && member.role != UserRole.TOUR_LEADER && member.id != roomLeaderUid) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 6.dp)
                     ) {
                         if (viewerIsLeader && !member.isActingLeader) {
-                            TextButton(
+                            Surface(
                                 onClick = onAssignSweeper,
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.height(26.dp)
+                                shape = RoundedCornerShape(7.dp),
+                                color = Color(0xFFECFDF5),
+                                border = BorderStroke(1.dp, Color(0xFFA7F3D0))
                             ) {
-                                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(12.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = when {
-                                        member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
-                                        member.isAutoSweeper -> "Tetapkan Sweeper"
-                                        else -> "Jadikan Sweeper"
-                                    },
-                                    fontSize = 11.sp
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = Color(0xFF047857),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            member.isSweeper && !member.isAutoSweeper -> "Sweeper Aktif"
+                                            member.isAutoSweeper -> "Tetapkan Sweeper"
+                                            else -> "Jadikan Sweeper"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF047857),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                         if (isRoomCreator) {
-                            TextButton(
+                            Surface(
                                 onClick = onToggleCoMutawwif,
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.height(26.dp)
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (member.isCoMutawwif) Color(0xFFF0FDFA) else Color(0xFFFFFBEB),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (member.isCoMutawwif) Color(0xFF99F6E4) else Color(0xFFFDE68A)
+                                )
                             ) {
-                                Icon(
-                                    Icons.Rounded.Verified,
-                                    contentDescription = null,
-                                    tint = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (member.isCoMutawwif) "Co-Mutawwif (Cabut)" else "+ Co-Mutawwif",
-                                    fontSize = 11.sp,
-                                    color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFF047857)
-                                )
-                            }
-                            if (!member.isCurrentUser) {
-                                TextButton(
-                                    onClick = onRemoveMember,
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.height(26.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        Icons.Rounded.PersonRemove,
+                                        Icons.Rounded.Verified,
                                         contentDescription = null,
-                                        tint = Color(0xFFDC2626),
-                                        modifier = Modifier.size(12.dp)
+                                        tint = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFFB45309),
+                                        modifier = Modifier.size(11.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Keluarkan",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFFDC2626)
+                                        text = if (member.isCoMutawwif) "Co-Mutawwif (Cabut)" else "+ Co-Mutawwif",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (member.isCoMutawwif) Color(0xFF0F766E) else Color(0xFFB45309),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -5175,6 +5213,25 @@ private fun ParticipantExpandedRow(
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+
+            if (isRoomCreator && member.role != UserRole.TOUR_LEADER && member.id != roomLeaderUid && !member.isCurrentUser) {
+                Surface(
+                    onClick = onRemoveMember,
+                    shape = RoundedCornerShape(9.dp),
+                    color = Color(0xFFFEF2F2),
+                    border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Keluarkan ${member.fullName}",
+                            tint = Color(0xFFDC2626),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
             }
         }
     }
