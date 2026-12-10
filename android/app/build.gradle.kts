@@ -90,6 +90,8 @@ android {
 
         buildConfigField("String", "TOMTOM_API_KEY", "\"$escapedTomtomApiKey\"")
 
+        resourceConfigurations += listOf("id", "in", "en")
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -155,10 +157,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-
-    androidResources {
-        localeFilters += listOf("id", "in", "en")
     }
 
     packaging {
