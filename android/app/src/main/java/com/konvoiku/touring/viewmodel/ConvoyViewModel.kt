@@ -5276,8 +5276,14 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         ) {
             val uid = syncRepo.currentUid()
             if (uid != null && (uid == resolvedLeaderId || uid == effectiveActingUid)) {
-                lastSyncedCoLeaderUid = coLeaderResult.coLeaderUid
-                syncRepo.updateCoLeaderUid(room.roomId, coLeaderResult.coLeaderUid)
+                val targetCoLeaderUid = coLeaderResult.coLeaderUid
+                lastSyncedCoLeaderUid = targetCoLeaderUid
+                viewModelScope.launch {
+                    val ok = syncRepo.updateCoLeaderUid(room.roomId, targetCoLeaderUid)
+                    if (!ok && lastSyncedCoLeaderUid == targetCoLeaderUid) {
+                        lastSyncedCoLeaderUid = ""
+                    }
+                }
             }
         }
 
