@@ -13,6 +13,7 @@ import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
 import com.konvoiku.touring.model.AdminRoomOverview
@@ -825,14 +826,30 @@ class FirestoreConvoyRepository {
                 "lastRoomId" to cleanRoomId,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            val passwordHash = computeRoomPasswordHash(cleanPassword)
+            val joinMetaRef = db.collection("room_join_meta").document(cleanRoomId)
+            val joinMetaData = hashMapOf<String, Any>(
+                "roomId" to cleanRoomId,
+                "leaderUid" to effectiveLeaderUid,
+                "status" to "ACTIVE",
+                "ownerPlanTier" to effectiveTier.id,
+                "maxMembersAllowed" to entitlements.maxMembersPerRoom,
+                "expiresAtMs" to expiresAtMs,
+                "requiresPassword" to passwordHash.isNotEmpty(),
+                "passwordHash" to passwordHash,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             val diagMeta =
                 "roomId=$cleanRoomId | uid=$effectiveLeaderUid | email=$leaderEmail | verified=${refreshedUser.isEmailVerified} | admin=$isAdmin | tier=${effectiveTier.id} | usageExists=${usageSnap?.exists() == true} | usageCount=$currentMonthCount | stops=${stopsPayload.size} | instr=${compactInstructions.size} | poly=${encoded.length} | pref=${routeConfig.routePreference.id} | keys=${roomData.keys.size}"
             if (isAdmin) {
+                val adminBatch = db.batch()
+                adminBatch.set(db.collection("rooms").document(cleanRoomId), roomData)
+                adminBatch.set(joinMetaRef, joinMetaData)
                 try {
-                    db.collection("rooms").document(cleanRoomId).set(roomData).await()
+                    adminBatch.commit().await()
                 } catch (roomErr: Throwable) {
                     throw IllegalStateException(
-                        "[Step: rooms.set | $diagMeta] ${roomErr.localizedMessage ?: roomErr.message}",
+                        "[Step: rooms+joinMeta batch | $diagMeta] ${roomErr.localizedMessage ?: roomErr.message}",
                         roomErr
                     )
                 }
@@ -842,12 +859,13 @@ class FirestoreConvoyRepository {
             } else {
                 val batch = db.batch()
                 batch.set(db.collection("rooms").document(cleanRoomId), roomData)
+                batch.set(joinMetaRef, joinMetaData)
                 batch.set(usageRef, usageData)
                 try {
                     batch.commit().await()
                 } catch (batchErr: Throwable) {
                     throw IllegalStateException(
-                        "[Step: rooms+usage batch | $diagMeta] ${batchErr.localizedMessage ?: batchErr.message}",
+                        "[Step: rooms+joinMeta+usage batch | $diagMeta] ${batchErr.localizedMessage ?: batchErr.message}",
                         batchErr
                     )
                 }
@@ -907,9 +925,16 @@ class FirestoreConvoyRepository {
         return runCatching {
             val roomRef = db.collection("rooms").document(cleanRoomId)
             val memberRef = roomRef.collection("members").document(uid)
+            val joinMetaRef = db.collection("room_join_meta").document(cleanRoomId)
 
-            db.runTransaction { tx ->
-                val snap = tx.get(roomRef)
+            val existingMember = runCatching {
+                memberRef.get(Source.SERVER).await()
+            }.getOrElse { memberRef.get().await() }
+
+            if (existingMember.exists()) {
+                val snap = runCatching {
+                    roomRef.get(Source.SERVER).await()
+                }.getOrElse { roomRef.get().await() }
                 if (!snap.exists()) {
                     throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan di server.")
                 }
@@ -922,93 +947,156 @@ class FirestoreConvoyRepository {
                     throw IllegalStateException("Masa aktif Room $cleanRoomId (12 jam Layanan Gratis) sudah berakhir.")
                 }
                 val leaderUid = snap.getString("leaderUid").orEmpty()
-                val role = if (leaderUid == uid) UserRole.TOUR_LEADER else UserRole.MEMBER
-                val existingMember = tx.get(memberRef)
-
-                if (existingMember.exists()) {
-                    val existingRole = runCatching {
-                        UserRole.valueOf(existingMember.getString("role") ?: role.name)
-                    }.getOrDefault(role)
-                    tx.update(
-                        memberRef,
-                        mapOf(
-                            "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
-                            "vehicleType" to profile.vehicleType.name,
-                            "vehicleDetail" to profile.displayVehicleLabel.take(80),
-                            "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
-                            "avatarPreset" to profile.avatarPreset.name,
-                            "conditionStatus" to MemberConditionStatus.AMAN.name,
-                            "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                            "lastLocationText" to "GPS Aktif",
-                            "latitude" to initialLat,
-                            "longitude" to initialLng,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                val defaultRole = if (leaderUid == uid) UserRole.TOUR_LEADER else UserRole.MEMBER
+                val existingRole = runCatching {
+                    UserRole.valueOf(existingMember.getString("role") ?: defaultRole.name)
+                }.getOrDefault(defaultRole)
+                memberRef.update(
+                    mapOf(
+                        "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
+                        "vehicleType" to profile.vehicleType.name,
+                        "vehicleDetail" to profile.displayVehicleLabel.take(80),
+                        "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
+                        "avatarPreset" to profile.avatarPreset.name,
+                        "conditionStatus" to MemberConditionStatus.AMAN.name,
+                        "connectionStatus" to ConnectionStatus.CONNECTED.name,
+                        "lastLocationText" to "GPS Aktif",
+                        "latitude" to initialLat,
+                        "longitude" to initialLng,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    return@runTransaction existingRole
-                }
+                ).await()
+                return@runCatching existingRole
+            }
 
-                val expectedPassword = snap.getString("roomPassword").orEmpty().trim()
-                if (role != UserRole.TOUR_LEADER && expectedPassword.isNotEmpty()) {
+            // Non-member: do NOT read /rooms/{roomId} before joining; inspect non-PII room_join_meta instead.
+            val metaSnap = runCatching {
+                joinMetaRef.get(Source.SERVER).await()
+            }.getOrElse {
+                runCatching { joinMetaRef.get().await() }.getOrNull()
+            }
+
+            val metaLeaderUid = if (metaSnap != null && metaSnap.exists()) {
+                if (metaSnap.getString("status") == "FINISHED") {
+                    throw IllegalStateException("Perjalanan pada Room $cleanRoomId sudah berakhir.")
+                }
+                val expiresAtMs = metaSnap.getLong("expiresAtMs") ?: 0L
+                val nowMs = System.currentTimeMillis()
+                if (expiresAtMs > 0L && nowMs >= expiresAtMs) {
+                    throw IllegalStateException("Masa aktif Room $cleanRoomId (12 jam Layanan Gratis) sudah berakhir.")
+                }
+                val leaderFromMeta = metaSnap.getString("leaderUid").orEmpty()
+                val requiresPassword = metaSnap.getBoolean("requiresPassword") ?: false
+                val expectedHash = metaSnap.getString("passwordHash").orEmpty().trim()
+                if (leaderFromMeta != uid && requiresPassword && expectedHash.isNotEmpty()) {
                     val providedPassword = roomPassword.trim()
                     if (providedPassword.isEmpty()) {
                         throw IllegalArgumentException(
                             "Room $cleanRoomId dilindungi password. Masukkan password room dari pembuat room."
                         )
                     }
-                    if (providedPassword != expectedPassword) {
+                    if (computeRoomPasswordHash(providedPassword) != expectedHash) {
                         throw IllegalArgumentException(
                             "Password room tidak sesuai. Periksa kembali atau minta password terbaru dari pembuat room."
                         )
                     }
                 }
+                leaderFromMeta
+            } else {
+                ""
+            }
 
-                val maxMembersAllowed = (snap.getLong("maxMembersAllowed")
-                    ?: SubscriptionPlanCatalog.FREE_ROOM_MAX_MEMBERS.toLong()).toInt()
-                val currentMemberCount = (snap.getLong("memberCount") ?: 1L).toInt().coerceAtLeast(1)
-                if (role != UserRole.TOUR_LEADER && maxMembersAllowed > 0 && currentMemberCount >= maxMembersAllowed) {
-                    val ownerPlanTier = PlanTier.fromId(snap.getString("ownerPlanTier"))
-                    val upgradeHint = if (ownerPlanTier == PlanTier.FREE) {
-                        " Mutawwif/pembuat room dapat upgrade ke Member Bulanan (50 orang) atau Tahunan (250 orang)."
-                    } else ""
-                    throw IllegalStateException(
-                        "Room $cleanRoomId sudah penuh ($currentMemberCount/$maxMembersAllowed peserta).$upgradeHint"
-                    )
-                }
-
-                val memberData = hashMapOf(
-                    "uid" to uid,
-                    "roomId" to cleanRoomId,
-                    "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
-                    "vehicleType" to profile.vehicleType.name,
-                    "vehicleDetail" to profile.displayVehicleLabel.take(80),
-                    "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
-                    "role" to role.name,
-                    "isSweeper" to false,
-                    "avatarPreset" to profile.avatarPreset.name,
-                    "conditionStatus" to MemberConditionStatus.AMAN.name,
-                    "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                    "lastLocationText" to "GPS Aktif",
-                    "latitude" to initialLat,
-                    "longitude" to initialLng,
-                    "speedKmh" to 0,
-                    "heading" to 0,
-                    "accuracyMeters" to 20,
-                    "routeProgress" to 0.05,
-                    "xFraction" to 0.2,
-                    "yFraction" to 0.8,
-                    "joinedAt" to FieldValue.serverTimestamp(),
+            val role = if (metaLeaderUid == uid) UserRole.TOUR_LEADER else UserRole.MEMBER
+            val memberData = hashMapOf(
+                "uid" to uid,
+                "roomId" to cleanRoomId,
+                "fullName" to profile.fullName.trim().ifBlank { "Jamaah" }.take(80),
+                "vehicleType" to profile.vehicleType.name,
+                "vehicleDetail" to profile.displayVehicleLabel.take(80),
+                "licensePlate" to profile.licensePlate.ifBlank { "JAMAAH" }.take(24),
+                "role" to role.name,
+                "isSweeper" to false,
+                "avatarPreset" to profile.avatarPreset.name,
+                "conditionStatus" to MemberConditionStatus.AMAN.name,
+                "connectionStatus" to ConnectionStatus.CONNECTED.name,
+                "lastLocationText" to "GPS Aktif",
+                "latitude" to initialLat,
+                "longitude" to initialLng,
+                "speedKmh" to 0,
+                "heading" to 0,
+                "accuracyMeters" to 20,
+                "routeProgress" to 0.05,
+                "xFraction" to 0.2,
+                "yFraction" to 0.8,
+                "joinedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val batch = db.batch()
+            batch.set(memberRef, memberData)
+            batch.update(
+                roomRef,
+                mapOf(
+                    "memberCount" to FieldValue.increment(1L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                tx.set(memberRef, memberData)
-                tx.update(
-                    roomRef,
-                    mapOf(
-                        "memberCount" to (currentMemberCount + 1),
-                        "updatedAt" to FieldValue.serverTimestamp()
+            )
+            try {
+                batch.commit().await()
+            } catch (e: Throwable) {
+                val ffe = e as? FirebaseFirestoreException ?: (e.cause as? FirebaseFirestoreException)
+                if (ffe != null) {
+                    when (ffe.code) {
+                        FirebaseFirestoreException.Code.NOT_FOUND ->
+                            throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan di server.")
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                            throw IllegalStateException(
+                                "Tidak dapat bergabung ke Room $cleanRoomId. Pastikan ID room, password, kapasitas peserta, atau masa aktif room masih berlaku."
+                            )
+                        else -> {}
+                    }
+                }
+                throw e
+            }
+            role
+        }
+    }
+
+    suspend fun leaveSyncedRoom(roomId: String, uid: String): Result<Unit> {
+        val db = getFirestore()
+            ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanRoomId = normalizeRoomId(roomId)
+        val cleanUid = uid.trim()
+        if (cleanRoomId.isBlank() || cleanUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("ID Room atau UID tidak valid."))
+        }
+        return runCatching {
+            val roomRef = db.collection("rooms").document(cleanRoomId)
+            val memberRef = roomRef.collection("members").document(cleanUid)
+            db.runTransaction { tx ->
+                val rSnap = tx.get(roomRef)
+                val mSnap = tx.get(memberRef)
+                if (!rSnap.exists()) {
+                    throw IllegalArgumentException("Room $cleanRoomId tidak ditemukan.")
+                }
+                if (rSnap.getString("leaderUid") == cleanUid) {
+                    throw IllegalStateException(
+                        "Pembuat room tidak dapat keluar sebagai anggota. Gunakan tombol Selesai untuk mengakhiri safar."
                     )
-                )
-                role
+                }
+                if (mSnap.exists()) {
+                    tx.delete(memberRef)
+                    val currentCount = (rSnap.getLong("memberCount") ?: 1L).toInt()
+                    if (rSnap.getString("status") == "ACTIVE" && currentCount > 1) {
+                        tx.update(
+                            roomRef,
+                            mapOf(
+                                "memberCount" to (currentCount - 1),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                Unit
             }.await()
         }
     }
@@ -1037,40 +1125,80 @@ class FirestoreConvoyRepository {
             onRemovedFromRoom()
         }
 
+        var lastEncodedPolyline: String? = null
+        var lastOriginLat = Double.NaN
+        var lastOriginLng = Double.NaN
+        var lastDestLat = Double.NaN
+        var lastDestLng = Double.NaN
+        var lastWaypoints: List<com.konvoiku.touring.model.RoutePoint> = emptyList()
+        var lastRawInstructions: List<*>? = null
+        var lastParsedInstructions: List<RouteInstruction> = emptyList()
+
         regs += db.collection("rooms").document(cleanRoomId)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (hasSeenSelfInMembers && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        notifyRemovedOnce()
+                    }
+                    return@addSnapshotListener
+                }
                 if (snap == null || !snap.exists()) return@addSnapshotListener
                 knownLeaderUid = snap.getString("leaderUid") ?: knownLeaderUid
-                val decoded = GeoUtils.decodePolyline(snap.getString("encodedPolyline").orEmpty())
+                val rawEncoded = snap.getString("encodedPolyline").orEmpty()
                 val originLat = snap.getDouble("originLat") ?: 21.4180
                 val originLng = snap.getDouble("originLng") ?: 39.8275
                 val destLat = snap.getDouble("destLat") ?: 21.4225
                 val destLng = snap.getDouble("destLng") ?: 39.8262
-                val waypoints = if (decoded.size >= 2) {
-                    GeoUtils.toRoutePoints(decoded)
+                val waypoints = if (rawEncoded == lastEncodedPolyline &&
+                    originLat == lastOriginLat &&
+                    originLng == lastOriginLng &&
+                    destLat == lastDestLat &&
+                    destLng == lastDestLng &&
+                    lastWaypoints.isNotEmpty()
+                ) {
+                    lastWaypoints
                 } else {
-                    listOf(
-                        com.konvoiku.touring.model.RoutePoint(0.14f, 0.86f, originLat, originLng),
-                        com.konvoiku.touring.model.RoutePoint(0.86f, 0.14f, destLat, destLng)
-                    )
+                    val decoded = GeoUtils.decodePolyline(rawEncoded)
+                    val nextWp = if (decoded.size >= 2) {
+                        GeoUtils.toRoutePoints(decoded)
+                    } else {
+                        listOf(
+                            com.konvoiku.touring.model.RoutePoint(0.14f, 0.86f, originLat, originLng),
+                            com.konvoiku.touring.model.RoutePoint(0.86f, 0.14f, destLat, destLng)
+                        )
+                    }
+                    lastEncodedPolyline = rawEncoded
+                    lastOriginLat = originLat
+                    lastOriginLng = originLng
+                    lastDestLat = destLat
+                    lastDestLng = destLng
+                    lastWaypoints = nextWp
+                    nextWp
                 }
                 val rawInstList = snap.get("routeInstructions") as? List<*>
-                val parsedInstructions = rawInstList.orEmpty().mapNotNull { item ->
-                    val map = item as? Map<*, *> ?: return@mapNotNull null
-                    val lat = ((map["lat"] as? Number) ?: (map["latitude"] as? Number))
-                        ?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
-                    val lng = ((map["lng"] as? Number) ?: (map["longitude"] as? Number))
-                        ?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
-                    val offsetMeters = ((map["offsetMeters"] as? Number) ?: (map["routeOffsetInMeters"] as? Number))
-                        ?.toInt() ?: 0
-                    RouteInstruction(
-                        latitude = lat,
-                        longitude = lng,
-                        routeOffsetInMeters = offsetMeters,
-                        maneuver = (map["maneuver"] as? String)?.ifBlank { "STRAIGHT" } ?: "STRAIGHT",
-                        message = (map["message"] as? String).orEmpty(),
-                        street = (map["street"] as? String).orEmpty()
-                    )
+                val parsedInstructions = if (rawInstList == lastRawInstructions) {
+                    lastParsedInstructions
+                } else {
+                    val parsed = rawInstList.orEmpty().mapNotNull { item ->
+                        val map = item as? Map<*, *> ?: return@mapNotNull null
+                        val lat = ((map["lat"] as? Number) ?: (map["latitude"] as? Number))
+                            ?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                        val lng = ((map["lng"] as? Number) ?: (map["longitude"] as? Number))
+                            ?.toDouble()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                        val offsetMeters = ((map["offsetMeters"] as? Number) ?: (map["routeOffsetInMeters"] as? Number))
+                            ?.toInt() ?: 0
+                        RouteInstruction(
+                            latitude = lat,
+                            longitude = lng,
+                            routeOffsetInMeters = offsetMeters,
+                            maneuver = (map["maneuver"] as? String)?.ifBlank { "STRAIGHT" } ?: "STRAIGHT",
+                            message = (map["message"] as? String).orEmpty(),
+                            street = (map["street"] as? String).orEmpty()
+                        )
+                    }
+                    lastRawInstructions = rawInstList
+                    lastParsedInstructions = parsed
+                    parsed
                 }
                 val parsedDestName = snap.getString("destinationName") ?: "Masjidil Haram (Ka'bah)"
                 val parsedDestAddr = snap.getString("destinationAddress") ?: ""
@@ -1243,7 +1371,13 @@ class FirestoreConvoyRepository {
         regs += db.collection("rooms").document(cleanRoomId)
             .collection("checkpoints")
             .whereEqualTo("roomId", cleanRoomId)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (hasSeenSelfInMembers && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        notifyRemovedOnce()
+                    }
+                    return@addSnapshotListener
+                }
                 if (snap == null) return@addSnapshotListener
                 val cps = snap.documents.map { doc ->
                     RestCheckpoint(
@@ -1292,7 +1426,13 @@ class FirestoreConvoyRepository {
         regs += db.collection("rooms").document(cleanRoomId)
             .collection("activities")
             .whereEqualTo("roomId", cleanRoomId)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (hasSeenSelfInMembers && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        notifyRemovedOnce()
+                    }
+                    return@addSnapshotListener
+                }
                 if (snap == null) return@addSnapshotListener
                 val items = snap.documents.map { doc ->
                     RoomActivityItem(
@@ -1399,6 +1539,29 @@ class FirestoreConvoyRepository {
             updates["destLng"] = dest.longitude
         }
         db.collection("rooms").document(cleanRoomId).update(updates)
+    }
+
+    fun updateRouteSettings(
+        roomId: String,
+        offRouteToleranceMeters: Int? = null,
+        maxStragglerDistanceMeters: Int? = null,
+        soundAlertEnabled: Boolean? = null
+    ) {
+        val db = getFirestore() ?: return
+        val cleanRoomId = normalizeRoomId(roomId)
+        val updates = hashMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+        if (offRouteToleranceMeters != null) {
+            updates["offRouteToleranceMeters"] = offRouteToleranceMeters.coerceIn(10, 5000)
+        }
+        if (maxStragglerDistanceMeters != null) {
+            updates["maxStragglerDistanceMeters"] = maxStragglerDistanceMeters.coerceIn(100, 50000)
+        }
+        if (soundAlertEnabled != null) {
+            updates["soundAlertEnabled"] = soundAlertEnabled
+        }
+        if (updates.size > 1) {
+            db.collection("rooms").document(cleanRoomId).update(updates)
+        }
     }
 
     fun addCheckpoint(roomId: String, uid: String, cp: RestCheckpoint) {
@@ -1517,8 +1680,9 @@ class FirestoreConvoyRepository {
 
     suspend fun finishRoomIfLeader(roomId: String, uid: String) {
         val db = getFirestore() ?: return
+        val cleanRoomId = normalizeRoomId(roomId)
         runCatching {
-            val roomRef = db.collection("rooms").document(roomId)
+            val roomRef = db.collection("rooms").document(cleanRoomId)
             val snap = roomRef.get().await()
             val isCreator = snap.exists() && snap.getString("leaderUid") == uid
             if (isCreator && snap.getString("status") != "FINISHED") {
@@ -1528,18 +1692,33 @@ class FirestoreConvoyRepository {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                runCatching {
+                    val metaRef = db.collection("room_join_meta").document(cleanRoomId)
+                    val metaSnap = metaRef.get().await()
+                    if (metaSnap.exists()) {
+                        metaRef.update(
+                            mapOf(
+                                "status" to "FINISHED",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
             }
         }
     }
 
-    fun updateCoLeaderUid(roomId: String, coLeaderUid: String) {
-        val db = getFirestore() ?: return
-        db.collection("rooms").document(roomId).update(
-            mapOf(
-                "coLeaderUid" to coLeaderUid.take(128),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        )
+    suspend fun updateCoLeaderUid(roomId: String, coLeaderUid: String): Boolean {
+        val db = getFirestore() ?: return false
+        return runCatching {
+            db.collection("rooms").document(normalizeRoomId(roomId)).update(
+                mapOf(
+                    "coLeaderUid" to coLeaderUid.take(128),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun toggleRoomCoMutawwif(
@@ -2380,13 +2559,25 @@ class FirestoreConvoyRepository {
     suspend fun adminSetRoomStatus(roomId: String, status: String): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanRoomId = normalizeRoomId(roomId)
         return runCatching {
-            db.collection("rooms").document(roomId).update(
+            db.collection("rooms").document(cleanRoomId).update(
                 mapOf(
                     "status" to status,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            runCatching {
+                val metaRef = db.collection("room_join_meta").document(cleanRoomId)
+                if (metaRef.get().await().exists()) {
+                    metaRef.update(
+                        mapOf(
+                            "status" to status,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Unit
         }
     }
@@ -2420,15 +2611,37 @@ class FirestoreConvoyRepository {
         if (cleanPassword.length < 4) {
             return Result.failure(IllegalArgumentException("Password room minimal 4 karakter."))
         }
+        val passwordHash = computeRoomPasswordHash(cleanPassword)
         return runCatching {
-            db.collection("rooms").document(cleanRoomId)
-                .update(
+            val roomRef = db.collection("rooms").document(cleanRoomId)
+            val metaRef = db.collection("room_join_meta").document(cleanRoomId)
+            val metaSnap = runCatching { metaRef.get().await() }.getOrNull()
+            if (metaSnap != null && metaSnap.exists()) {
+                val batch = db.batch()
+                batch.update(
+                    roomRef,
                     mapOf(
                         "roomPassword" to cleanPassword,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
-                .await()
+                batch.update(
+                    metaRef,
+                    mapOf(
+                        "requiresPassword" to passwordHash.isNotEmpty(),
+                        "passwordHash" to passwordHash,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+            } else {
+                roomRef.update(
+                    mapOf(
+                        "roomPassword" to cleanPassword,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             cleanPassword
         }
     }
@@ -2437,13 +2650,16 @@ class FirestoreConvoyRepository {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
         val cleanRoomId = normalizeRoomId(roomId)
+        val callerUid = getAuth()?.currentUser?.uid.orEmpty()
+        val callerIsAdmin = isVerifiedAdminSession()
         return runCatching {
             val roomRef = db.collection("rooms").document(cleanRoomId)
             val memberRef = roomRef.collection("members").document(memberUid)
             db.runTransaction { tx ->
                 val rSnap = tx.get(roomRef)
                 val mSnap = tx.get(memberRef)
-                if (rSnap.exists() && rSnap.getString("leaderUid") == memberUid) {
+                val leaderUid = rSnap.getString("leaderUid").orEmpty()
+                if (rSnap.exists() && leaderUid == memberUid) {
                     throw IllegalStateException("Pembuat room tidak dapat dikeluarkan.")
                 }
                 if (mSnap.exists()) {
@@ -2458,20 +2674,22 @@ class FirestoreConvoyRepository {
                             updates["memberCount"] = currentCount - 1
                             hasPatch = true
                         }
-                        val coMuts = (rSnap.get("coMutawwifUids") as? List<*>)
-                            ?.mapNotNull { it as? String }
-                            .orEmpty()
-                        if (memberUid in coMuts) {
-                            updates["coMutawwifUids"] = coMuts.filter { it != memberUid }
-                            hasPatch = true
-                        }
-                        if (rSnap.getString("coLeaderUid") == memberUid) {
-                            updates["coLeaderUid"] = ""
-                            hasPatch = true
-                        }
-                        if (rSnap.getString("actingLeaderUid") == memberUid) {
-                            updates["actingLeaderUid"] = ""
-                            hasPatch = true
+                        if (callerIsAdmin || (callerUid.isNotBlank() && leaderUid == callerUid)) {
+                            val coMuts = (rSnap.get("coMutawwifUids") as? List<*>)
+                                ?.mapNotNull { it as? String }
+                                .orEmpty()
+                            if (memberUid in coMuts) {
+                                updates["coMutawwifUids"] = coMuts.filter { it != memberUid }
+                                hasPatch = true
+                            }
+                            if (rSnap.getString("coLeaderUid") == memberUid) {
+                                updates["coLeaderUid"] = ""
+                                hasPatch = true
+                            }
+                            if (rSnap.getString("actingLeaderUid") == memberUid) {
+                                updates["actingLeaderUid"] = ""
+                                hasPatch = true
+                            }
                         }
                         if (hasPatch) {
                             tx.update(roomRef, updates)
@@ -2486,10 +2704,22 @@ class FirestoreConvoyRepository {
     suspend fun adminDeleteRoom(roomId: String): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
+        val cleanRoomId = normalizeRoomId(roomId)
         return runCatching {
-            db.collection("rooms").document(roomId).delete().await()
+            db.collection("rooms").document(cleanRoomId).delete().await()
+            runCatching {
+                db.collection("room_join_meta").document(cleanRoomId).delete().await()
+            }
             Unit
         }
+    }
+
+    private fun computeRoomPasswordHash(rawPassword: String): String {
+        val clean = rawPassword.trim().take(32)
+        if (clean.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(clean.toByteArray(StandardCharsets.UTF_8))
+        return digest.joinToString("") { b -> "%02x".format(b) }
     }
 
     fun isValidTourLeaderEmail(rawEmail: String): Boolean {

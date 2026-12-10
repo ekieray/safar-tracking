@@ -85,6 +85,7 @@ import {
   isAdminEmailAddress,
   isVerifiedAdminSession,
   joinSyncedRoom,
+  leaveSyncedRoom,
   loadActiveFamilyGrant,
   loadLocalSession,
   loadManasikProgressFromFirestore,
@@ -2046,6 +2047,7 @@ export default function App() {
         setRoomActivityProgress(progressMap);
       },
       onRemovedFromRoom: () => {
+        if (isVoluntaryLeavingRef.current) return;
         savePersistedSyncedRoom(null);
         setActiveRoom(null);
         setSelectedMemberId(null);
@@ -2105,7 +2107,7 @@ export default function App() {
         !room.leaderTroubleActive &&
         room.coLeaderUid &&
         origLeader?.id !== user.uid &&
-        (room.coLeaderUid === user.uid || staleMs > 130_000)
+        room.coLeaderUid === user.uid
       ) {
         const coLeader = room.members.find((m) => m.id === room.coLeaderUid);
         const reason =
@@ -3875,6 +3877,59 @@ export default function App() {
     commitRoomMembers(
       activeRoom.members.filter((m) => m.id !== memberId || m.isCurrentUser)
     );
+  };
+
+  const isVoluntaryLeavingRef = useRef(false);
+
+  const handleLeaveSyncedRoom = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    const room = activeRoomRef.current ?? activeRoom;
+    const user = authUserRef.current ?? authUser;
+    if (!room) {
+      navigateTo('role_selection', -1);
+      return { ok: true };
+    }
+    if (room.isSyncedRoom && user) {
+      isVoluntaryLeavingRef.current = true;
+      try {
+        await leaveSyncedRoom(room.roomId, user.uid);
+      } catch (err) {
+        isVoluntaryLeavingRef.current = false;
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal keluar dari room. Coba lagi.',
+        };
+      }
+    }
+    savePersistedSyncedRoom(null);
+    recordedTrackRef.current = [];
+    activeRoomRef.current = null;
+    setActiveRoom(null);
+    setSelectedMemberId(null);
+    setActiveUpgradeWarningMsg(null);
+    setRoomActivities([]);
+    setRoomActivityProgress({});
+    setIsOffRouteSimActive(false);
+    setIsStragglerSimActive(false);
+    setIsLeaderTroubleSimActive(false);
+    setSosState({
+      isActive: false,
+      senderId: '',
+      senderName: '',
+      senderVehicle: '',
+      latitude: 0,
+      longitude: 0,
+      locationText: '',
+      triggeredAtLabel: '',
+    });
+    isVoluntaryLeavingRef.current = false;
+    navigateTo('role_selection', -1);
+    return { ok: true };
   };
 
   const handleUpdateRoomPassword = async (
@@ -6528,6 +6583,7 @@ export default function App() {
                         onUpdateRoomPassword={handleUpdateRoomPassword}
                         onSwitchPreviewRole={setSelectedRole}
                         onFinishAndSaveTrip={handleFinishAndSaveTrip}
+                        onLeaveRoom={handleLeaveSyncedRoom}
                         onExitRoom={() => navigateTo('role_selection', -1)}
                         manasikProgress={manasikProgress}
                         isManasikCloudSynced={isManasikCloudSynced}

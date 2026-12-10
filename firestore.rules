@@ -938,6 +938,59 @@ service cloud.firestore {
         get(/databases/$(database)/documents/family_links/$(get(/databases/$(database)/documents/family_grants/$(request.auth.uid)).data.inviteCode)).data.active == true;
     }
 
+    function hasActiveFamilyGrantForRoom(roomId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/family_grants/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/family_grants/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/family_grants/$(request.auth.uid)).data.roomId == roomId &&
+        exists(/databases/$(database)/documents/family_links/$(get(/databases/$(database)/documents/family_grants/$(request.auth.uid)).data.inviteCode)) &&
+        get(/databases/$(database)/documents/family_links/$(get(/databases/$(database)/documents/family_grants/$(request.auth.uid)).data.inviteCode)).data.active == true;
+    }
+
+    function canReadRoom(roomId) {
+      return isSignedIn() && (
+        isAdmin() ||
+        isRoomLeader(roomId) ||
+        isEffectiveRoomLeader(roomId) ||
+        isRoomMember(roomId) ||
+        hasActiveFamilyGrantForRoom(roomId)
+      );
+    }
+
+    function isValidRoomJoinMeta(data, roomId) {
+      return data.keys().hasAll([
+        'roomId',
+        'leaderUid',
+        'status',
+        'ownerPlanTier',
+        'maxMembersAllowed',
+        'expiresAtMs',
+        'requiresPassword',
+        'passwordHash',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'roomId',
+        'leaderUid',
+        'status',
+        'ownerPlanTier',
+        'maxMembersAllowed',
+        'expiresAtMs',
+        'requiresPassword',
+        'passwordHash',
+        'updatedAt'
+      ]) &&
+      isValidRoomId(data.roomId) && data.roomId == roomId &&
+      data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128 &&
+      data.status in ['ACTIVE', 'FINISHED'] &&
+      data.ownerPlanTier in ['FREE', 'MONTHLY', 'ANNUAL'] &&
+      data.maxMembersAllowed is number && data.maxMembersAllowed >= 1 && data.maxMembersAllowed <= 500 &&
+      data.expiresAtMs is number && data.expiresAtMs >= 0 &&
+      data.requiresPassword is bool &&
+      data.passwordHash is string && (data.passwordHash == '' || isValidSha256Hex(data.passwordHash)) &&
+      data.updatedAt is timestamp;
+    }
+
     // Owner-Only Private User Profile (PII isolated, plus Admin Backend read)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -1200,9 +1253,27 @@ service cloud.firestore {
       allow delete: if isValidId(familyUid) && (isOwner(familyUid) || isAdmin());
     }
 
+    // Minimal non-PII pre-join room verification metadata
+    match /room_join_meta/{roomId} {
+      allow get: if isSignedIn() && isValidRoomId(roomId);
+      allow list: if isAdminEmail();
+      allow create: if isSignedIn() && isValidRoomId(roomId) &&
+        (isAdmin() || isRegisteredTourLeader() || isRoomLeader(roomId)) &&
+        isValidRoomJoinMeta(incoming(), roomId) &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidRoomId(roomId) &&
+        isValidRoomJoinMeta(incoming(), roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().leaderUid == existing().leaderUid &&
+        incoming().updatedAt == request.time &&
+        (existing().leaderUid == request.auth.uid || isAdmin());
+      allow delete: if isValidRoomId(roomId) && isAdmin();
+    }
+
     // Shared Convoy Rooms
     match /rooms/{roomId} {
-      allow get: if isSignedIn() && isValidRoomId(roomId);
+      allow get: if isSignedIn() && isValidRoomId(roomId) && canReadRoom(roomId);
       allow list: if isAdminEmail() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
         isAdmin() &&
@@ -1225,22 +1296,25 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/room_creation_usage/$(request.auth.uid + '_' + currentUtcMonthKey())).data.lastRoomId == roomId &&
         (
           (
-            incoming().ownerPlanTier == 'FREE' &&
-            incoming().maxMembersAllowed == 5 &&
-            incoming().memberCount == 1 &&
+            (!('ownerPlanTier' in incoming()) || incoming().ownerPlanTier == 'FREE') &&
+            ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed == 5 &&
+            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
+            ('expiresAtMs' in incoming()) &&
             incoming().expiresAtMs >= request.time.toMillis() + 32400000 &&
             incoming().expiresAtMs <= request.time.toMillis() + 54000000 &&
             (!('destinationStops' in incoming()) || incoming().destinationStops.size() <= 1)
           ) ||
           (
+            ('ownerPlanTier' in incoming()) &&
             incoming().ownerPlanTier == 'MONTHLY' &&
-            incoming().maxMembersAllowed <= 50 &&
-            incoming().memberCount == 1 &&
+            ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed <= 50 &&
+            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
             hasActivePaidSubscription(request.auth.uid)
           ) ||
           (
+            ('ownerPlanTier' in incoming()) &&
             incoming().ownerPlanTier == 'ANNUAL' &&
-            incoming().memberCount == 1 &&
+            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
             hasActiveAnnualSubscription(request.auth.uid)
           )
         );
@@ -1316,9 +1390,6 @@ service cloud.firestore {
                 isValidConvoyRoom(incoming(), roomId) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'coLeaderUid',
-                  'actingLeaderUid',
-                  'leaderTroubleActive',
-                  'leaderTroubleReason',
                   'destinationName',
                   'destinationAddress',
                   'destinationStops',
@@ -1373,11 +1444,9 @@ service cloud.firestore {
                   (('memberCount' in existing()) && (existing().memberCount is number) && incoming().memberCount == existing().memberCount + 1)
                 ) &&
                 (!('maxMembersAllowed' in existing()) || !(existing().maxMembersAllowed is number) || existing().maxMembersAllowed <= 0 || incoming().memberCount <= existing().maxMembersAllowed) &&
+                !isRoomMember(roomId) &&
                 existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)) &&
-                (
-                  !isRoomMember(roomId) ||
-                  getAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)).data.joinedAt == request.time
-                )
+                getAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)).data.joinedAt == request.time
               ) ||
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
@@ -1387,7 +1456,8 @@ service cloud.firestore {
                 ('memberCount' in existing()) &&
                 (existing().memberCount is number) &&
                 incoming().memberCount == existing().memberCount - 1 &&
-                isRoomMember(roomId)
+                isRoomMember(roomId) &&
+                !existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
               ) ||
               (
                 incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1405,7 +1475,11 @@ service cloud.firestore {
                 incoming().leaderTroubleActive == true &&
                 incoming().leaderTroubleReason is string &&
                 incoming().leaderTroubleReason.size() <= 200 &&
-                isRoomMember(roomId)
+                (
+                  existing().leaderUid == request.auth.uid ||
+                  existing().coLeaderUid == request.auth.uid ||
+                  isAdmin()
+                )
               ) ||
               (
                 incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1503,8 +1577,11 @@ service cloud.firestore {
       }
 
       match /checkpoints/{checkpointId} {
-        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) && (roomExists(roomId) || isAdmin());
-        allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) && canReadRoom(roomId);
+        allow list: if isSignedIn() && isValidRoomId(roomId) && (
+          isAdmin() ||
+          (resource.data.roomId == roomId && canReadRoom(roomId))
+        );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) &&
           isValidRoomCheckpoint(incoming(), roomId) &&
           incoming().createdAt == request.time &&
@@ -1515,8 +1592,11 @@ service cloud.firestore {
       }
 
       match /activities/{activityId} {
-        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) && (roomExists(roomId) || isAdmin());
-        allow list: if isSignedIn() && isValidRoomId(roomId) && (resource.data.roomId == roomId || isAdminEmail());
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) && canReadRoom(roomId);
+        allow list: if isSignedIn() && isValidRoomId(roomId) && (
+          isAdmin() ||
+          (resource.data.roomId == roomId && canReadRoom(roomId))
+        );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
           isValidRoomActivity(incoming(), roomId, activityId) &&
           incoming().createdByUid == request.auth.uid &&

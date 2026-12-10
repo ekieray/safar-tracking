@@ -600,6 +600,33 @@
         "lastRoomId",
         "updatedAt"
       ]
+    },
+    "RoomJoinMeta": {
+      "title": "RoomJoinMeta",
+      "description": "Minimal non-PII pre-join room verification metadata (status, expiry, plan limits, and SHA-256 password hash) used before a user becomes a room member.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "minLength": 4, "maxLength": 32 },
+        "leaderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ACTIVE", "FINISHED"] },
+        "ownerPlanTier": { "type": "string", "enum": ["FREE", "MONTHLY", "ANNUAL"] },
+        "maxMembersAllowed": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "requiresPassword": { "type": "boolean" },
+        "passwordHash": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId",
+        "leaderUid",
+        "status",
+        "ownerPlanTier",
+        "maxMembersAllowed",
+        "expiresAtMs",
+        "requiresPassword",
+        "passwordHash",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -618,6 +645,10 @@
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/ConvoyRoom" },
       "description": "Shared convoy room root document containing destination, route, tolerances, and SOS state."
+    },
+    "/room_join_meta/{roomId}": {
+      "schema": { "$ref": "#/entities/RoomJoinMeta" },
+      "description": "Minimal pre-join room metadata (non-PII, SHA-256 password hash) for verifying room eligibility before joining."
     },
     "/rooms/{roomId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/RoomMember" },

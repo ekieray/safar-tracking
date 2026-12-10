@@ -46,5 +46,12 @@ class MainActivity : ComponentActivity() {
             convoyViewModel.onAppForegrounded()
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        if (::convoyViewModel.isInitialized) {
+            convoyViewModel.onAppBackgrounded()
+        }
+    }
 }
 

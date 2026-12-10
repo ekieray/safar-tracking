@@ -34,10 +34,19 @@ val localProps = Properties().apply {
 }
 val tomtomApiKey: String = listOf("TOMTOM_API_KEY", "MAPS_API_KEY", "MPS_API_KEY")
     .firstNotNullOfOrNull { key ->
-        localProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+        System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
     }
-    ?: "fxxBdOwiITup2btha0dFUl6IOxczJm4f"
+    ?: ""
+if (tomtomApiKey.isEmpty()) {
+    logger.warn(
+        "[SafarTracking] TOMTOM_API_KEY is not set in environment variables or local.properties; " +
+            "BuildConfig.TOMTOM_API_KEY will be empty."
+    )
+}
+val escapedTomtomApiKey = tomtomApiKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 val keystoreProps = Properties().apply {
     val ksFile = rootProject.file("keystore.properties")
@@ -46,18 +55,18 @@ val keystoreProps = Properties().apply {
     }
 }
 
-fun resolveSigningProp(propKey: String, envKey: String): String? =
-    keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+fun resolveSigningProp(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
 
-val releaseKeystorePath = resolveSigningProp("storeFile", "ANDROID_KEYSTORE_PATH")
+val releaseKeystorePath = resolveSigningProp("ANDROID_KEYSTORE_PATH", "storeFile")
 val releaseKeystoreFile = releaseKeystorePath?.let { path ->
     val direct = file(path)
     if (direct.exists()) direct else rootProject.file(path)
-}?.takeIf { it.exists() }
-val releaseStorePassword = resolveSigningProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
-val releaseKeyAlias = resolveSigningProp("keyAlias", "ANDROID_KEY_ALIAS")
-val releaseKeyPassword = resolveSigningProp("keyPassword", "ANDROID_KEY_PASSWORD")
+}?.takeIf { it.exists() && it.isFile }
+val releaseStorePassword = resolveSigningProp("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = resolveSigningProp("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = resolveSigningProp("ANDROID_KEY_PASSWORD", "keyPassword")
 val hasReleaseSigning = releaseKeystoreFile != null &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
@@ -79,7 +88,11 @@ android {
             useSupportLibrary = true
         }
 
-        buildConfigField("String", "TOMTOM_API_KEY", "\"$tomtomApiKey\"")
+        buildConfigField("String", "TOMTOM_API_KEY", "\"$escapedTomtomApiKey\"")
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     val fixedDebugKeystore = file("debug.keystore")
@@ -144,9 +157,21 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        localeFilters += listOf("id", "in", "en")
+    }
+
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "/META-INF/*.version",
+                "/META-INF/INDEX.LIST",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
         }
     }
 }

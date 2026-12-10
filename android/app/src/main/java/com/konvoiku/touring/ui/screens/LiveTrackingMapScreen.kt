@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -292,6 +293,7 @@ fun LiveTrackingMapScreen(
     onUpdateOwnCondition: (MemberConditionStatus) -> Unit,
     onAssignSweeper: (String) -> Unit,
     onFinishAndSaveTrip: () -> Unit,
+    onLeaveRoom: (((Boolean, String?) -> Unit) -> Unit)? = null,
     onExitRoom: () -> Unit,
     isBackgroundServiceActive: Boolean = false,
     isBatteryOptimizationIgnored: Boolean = false,
@@ -303,7 +305,7 @@ fun LiveTrackingMapScreen(
     onRouteComputed: (Int, List<RoutePoint>, List<RouteInstruction>) -> Unit = { _, _, _ -> }
 ) {
     var mapStyle by remember { mutableStateOf(TomTomMapStyle.ROAD) }
-    var showTraffic by remember { mutableStateOf(true) }
+    var showTraffic by remember { mutableStateOf(false) }
     var isNavigationMode by remember(activeRoom?.roomId) { mutableStateOf(true) }
     var isNavInfoHidden by remember(activeRoom?.roomId) { mutableStateOf(true) }
     var showSideInfoDrawer by remember(activeRoom?.roomId) { mutableStateOf(false) }
@@ -337,6 +339,9 @@ fun LiveTrackingMapScreen(
     var isSearchingDest by remember { mutableStateOf(false) }
     var showSosConfirmDialog by remember { mutableStateOf(false) }
     var showFinishTripDialog by remember { mutableStateOf(false) }
+    var showLeaveRoomDialog by remember(activeRoom?.roomId) { mutableStateOf(false) }
+    var isLeavingRoom by remember(activeRoom?.roomId) { mutableStateOf(false) }
+    var leaveRoomError by remember(activeRoom?.roomId) { mutableStateOf<String?>(null) }
     var chatInputText by remember { mutableStateOf("") }
     var dismissedSosKey by remember(activeRoom?.roomId) { mutableStateOf("") }
     var sosFlashSecondsLeft by remember(activeRoom?.roomId) { mutableStateOf(10) }
@@ -497,9 +502,16 @@ fun LiveTrackingMapScreen(
         }
     }
 
-    val members = activeRoom?.members.orEmpty().sortedBy { it.convoyOrderRank }
-    val focusedMember = members.find { it.id == selectedMemberId } ?: members.firstOrNull()
-    val currentUser = members.find { it.isCurrentUser }
+    val rawMembers = activeRoom?.members.orEmpty()
+    val members = remember(rawMembers) {
+        rawMembers.sortedBy { it.convoyOrderRank }
+    }
+    val focusedMember = remember(members, selectedMemberId) {
+        members.find { it.id == selectedMemberId } ?: members.firstOrNull()
+    }
+    val currentUser = remember(members) {
+        members.find { it.isCurrentUser }
+    }
     val trackedMember = focusedMember ?: currentUser
     val etaInfo = remember(
         trackedMember?.mapPosition?.routeProgress,
@@ -510,12 +522,12 @@ fun LiveTrackingMapScreen(
         calculateDestinationEta(trackedMember, routeConfig)
     }
 
-    val activeSpeeds = members
-        .filter { it.conditionStatus != MemberConditionStatus.MOGOK && it.conditionStatus != MemberConditionStatus.SOS }
-        .map { it.mapPosition.speedKmh.coerceAtLeast(0) }
-    val convoyAvgSpeedKmh = if (activeSpeeds.isNotEmpty()) {
-        activeSpeeds.average().roundToInt()
-    } else 0
+    val convoyAvgSpeedKmh = remember(members) {
+        val activeSpeeds = members
+            .filter { it.conditionStatus != MemberConditionStatus.MOGOK && it.conditionStatus != MemberConditionStatus.SOS }
+            .map { it.mapPosition.speedKmh.coerceAtLeast(0) }
+        if (activeSpeeds.isNotEmpty()) activeSpeeds.average().roundToInt() else 0
+    }
 
     var speedHistory by remember(activeRoom?.roomId) {
         val base = convoyAvgSpeedKmh.coerceAtLeast(0)
@@ -804,6 +816,28 @@ fun LiveTrackingMapScreen(
                             contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
                             Text("Selesai", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (activeRoom?.isSyncedRoom == true && onLeaveRoom != null) {
+                        TextButton(
+                            onClick = {
+                                leaveRoomError = null
+                                showLeaveRoomDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Keluar",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFDC2626)
+                            )
                         }
                     }
                     if (isEffectiveLeader) {
@@ -3459,6 +3493,7 @@ fun LiveTrackingMapScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
+                val memberById = remember(members) { members.associateBy { it.id } }
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -3468,7 +3503,7 @@ fun LiveTrackingMapScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        val matchedMember = members.find { it.id == msg.senderId }
+                        val matchedMember = memberById[msg.senderId]
                         MessengerChatBubble(
                             message = msg,
                             avatarPreset = matchedMember?.avatarPreset ?: msg.senderAvatarPreset,
@@ -3592,6 +3627,66 @@ fun LiveTrackingMapScreen(
             dismissButton = {
                 TextButton(onClick = { showFinishTripDialog = false }) {
                     Text("Lanjut Safar")
+                }
+            }
+        )
+    }
+
+    if (showLeaveRoomDialog && !isRoomCreator && activeRoom?.isSyncedRoom == true && onLeaveRoom != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isLeavingRoom) showLeaveRoomDialog = false
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                    contentDescription = null,
+                    tint = Color(0xFFDC2626),
+                    modifier = Modifier.size(30.dp)
+                )
+            },
+            title = { Text("Keluar dari Rombongan?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Anda akan keluar secara resmi dari Room ${activeRoom.roomId}. Data keanggotaan Anda akan dihapus dan slot peserta diperbarui otomatis."
+                    )
+                    if (!leaveRoomError.isNullOrBlank()) {
+                        Text(
+                            text = leaveRoomError.orEmpty(),
+                            color = Color(0xFFDC2626),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isLeavingRoom,
+                    onClick = {
+                        isLeavingRoom = true
+                        leaveRoomError = null
+                        onLeaveRoom { ok, err ->
+                            isLeavingRoom = false
+                            if (ok) {
+                                showLeaveRoomDialog = false
+                            } else {
+                                leaveRoomError = err ?: "Gagal keluar dari room. Coba lagi."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) {
+                    Text(if (isLeavingRoom) "Memproses..." else "Ya, Keluar")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isLeavingRoom,
+                    onClick = { showLeaveRoomDialog = false }
+                ) {
+                    Text("Batal")
                 }
             }
         )

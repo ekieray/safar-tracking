@@ -28,6 +28,7 @@ import {
   Loader2,
   LocateFixed,
   Lock,
+  LogOut,
   MapPin,
   Megaphone,
   MessageCircle,
@@ -165,6 +166,7 @@ interface LiveTrackingMapViewProps {
   ) => Promise<{ ok: boolean; password?: string; error?: string }> | void;
   onSwitchPreviewRole: (role: UserRole) => void;
   onFinishAndSaveTrip: () => void;
+  onLeaveRoom?: () => Promise<{ ok: boolean; error?: string } | void> | void;
   onExitRoom: () => void;
   manasikProgress?: ManasikProgressState;
   isManasikCloudSynced?: boolean;
@@ -433,6 +435,7 @@ export function LiveTrackingMapView({
   onUpdateRoomPassword,
   onSwitchPreviewRole,
   onFinishAndSaveTrip,
+  onLeaveRoom,
   onExitRoom,
   manasikProgress,
   isManasikCloudSynced = false,
@@ -512,6 +515,9 @@ export function LiveTrackingMapView({
   const [isSearchingDest, setIsSearchingDest] = useState(false);
   const [showSosConfirm, setShowSosConfirm] = useState(false);
   const [showFinishTripConfirm, setShowFinishTripConfirm] = useState(false);
+  const [showLeaveRoomConfirm, setShowLeaveRoomConfirm] = useState(false);
+  const [isLeavingRoom, setIsLeavingRoom] = useState(false);
+  const [leaveRoomError, setLeaveRoomError] = useState<string | null>(null);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
@@ -918,6 +924,20 @@ export function LiveTrackingMapView({
               className="min-h-[32px] px-2 py-1 rounded-lg bg-[#ECFDF5] dark:bg-[#064E3B] text-[11px] font-semibold text-[#047857] dark:text-[#6EE7B7] transition-colors cursor-pointer whitespace-nowrap"
             >
               Selesai
+            </button>
+          )}
+
+          {!isRoomCreator && activeRoom?.isSyncedRoom && onLeaveRoom && (
+            <button
+              type="button"
+              onClick={() => {
+                setLeaveRoomError(null);
+                setShowLeaveRoomConfirm(true);
+              }}
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-[#FEF2F2] dark:bg-[#450A0A]/80 border border-[#FECACA] dark:border-[#991B1B] text-[11px] font-semibold text-[#DC2626] dark:text-[#FCA5A5] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
+            >
+              <LogOut className="w-3 h-3 shrink-0" />
+              <span>Keluar</span>
             </button>
           )}
 
@@ -3153,6 +3173,81 @@ export function LiveTrackingMapView({
                 className="flex-1 min-h-[42px] rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-semibold cursor-pointer"
               >
                 Simpan Riwayat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leave Synced Room Confirmation Modal */}
+      {!isRoomCreator && showLeaveRoomConfirm && onLeaveRoom && (
+        <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-5">
+          <div className="w-full max-w-[320px] rounded-[22px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-full bg-[#FEF2F2] dark:bg-[#450A0A] text-[#DC2626] dark:text-[#FCA5A5] flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold">Keluar dari Rombongan?</h3>
+                <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
+                  Anda akan keluar secara resmi dari Room {activeRoom?.roomId}.
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#2F4A3C] dark:text-[#D1E7DA] leading-relaxed">
+              Data keanggotaan Anda akan dihapus dari rombongan ini dan slot peserta room akan diperbarui otomatis. Anda dapat bergabung kembali kapan saja selama room masih aktif.
+            </p>
+
+            {leaveRoomError && (
+              <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/70 border border-[#FECACA] dark:border-[#991B1B] px-3 py-2 text-[11px] text-[#DC2626] dark:text-[#FCA5A5]">
+                {leaveRoomError}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isLeavingRoom}
+                onClick={() => setShowLeaveRoomConfirm(false)}
+                className="flex-1 min-h-[42px] rounded-xl border border-[#CFE0D5] dark:border-[#1B3B2E] text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isLeavingRoom}
+                onClick={async () => {
+                  setIsLeavingRoom(true);
+                  setLeaveRoomError(null);
+                  try {
+                    const res = await onLeaveRoom();
+                    if (
+                      res &&
+                      typeof res === 'object' &&
+                      'ok' in res &&
+                      !res.ok
+                    ) {
+                      setLeaveRoomError(
+                        res.error || 'Gagal keluar dari room. Coba lagi.'
+                      );
+                      return;
+                    }
+                    setShowLeaveRoomConfirm(false);
+                  } catch (err) {
+                    setLeaveRoomError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Gagal keluar dari room.'
+                    );
+                  } finally {
+                    setIsLeavingRoom(false);
+                  }
+                }}
+                className="flex-1 min-h-[42px] rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+              >
+                {isLeavingRoom && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Ya, Keluar</span>
               </button>
             </div>
           </div>

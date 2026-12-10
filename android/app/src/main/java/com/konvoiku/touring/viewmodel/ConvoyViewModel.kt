@@ -85,6 +85,7 @@ import com.konvoiku.touring.model.VehicleType
 import com.konvoiku.touring.model.VisitedCheckpointLog
 import com.konvoiku.touring.util.GeoUtils
 import com.konvoiku.touring.util.LatLngGeo
+import com.konvoiku.touring.util.RouteEvaluationResult
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Job
@@ -138,6 +139,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var voicePlayer: MediaPlayer? = null
     private var gpsJob: Job? = null
     private var presenceJob: Job? = null
+    private var liveMapTickerJob: Job? = null
     private var roomUnsubscribe: (() -> Unit)? = null
     private var familyLinkUnsubscribe: (() -> Unit)? = null
     private var familyMonitorUnsubscribe: (() -> Unit)? = null
@@ -153,6 +155,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var lastTelemetrySentMs = 0L
     private var lastTelemetryLat = Double.NaN
     private var lastTelemetryLng = Double.NaN
+    private var lastSentSpeedKmh = -1
+    private var lastSentOffRoute = false
+    private var isGpsStationaryMode = false
+    private var stationaryCandidateSinceMs = 0L
+    private var lastPresenceSentMs = 0L
+    private var lastPresenceSig = ""
+    private data class MemberRouteCacheKey(
+        val memberId: String,
+        val latRounded5: Int,
+        val lngRounded5: Int,
+        val waypointsHash: Int
+    )
+    private val memberRouteEvalCache = HashMap<String, Pair<MemberRouteCacheKey, RouteEvaluationResult>>()
     private val recordedTrackPoints = mutableListOf<LatLngGeo>()
     private var lastComputedRouteSig = ""
     private var lastSyncedCoLeaderUid = ""
@@ -314,7 +329,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(activeWebBaseUrl = activeBase) }
         }
         if (gpsTracker.hasLocationPermission()) {
-            startGpsTracking()
+            viewModelScope.launch {
+                val sample = gpsTracker.fetchQuickLocationOnce()
+                if (sample != null && _uiState.value.userGpsLat == null) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            gpsAccuracyMeters = sample.accuracyMeters,
+                            userGpsLat = sample.latitude,
+                            userGpsLng = sample.longitude
+                        )
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             _uiState
@@ -355,12 +381,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 isBatteryOptimizationIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(appCtx)
             )
         }
+        BackgroundKeepAliveBridge.batterySaverMode = savedBatterySaver
         BackgroundKeepAliveBridge.onServiceStateChanged = { running ->
             _uiState.update { it.copy(isBackgroundServiceActive = running) }
         }
-        BackgroundKeepAliveBridge.onServiceKeepAliveTick = {
-            pushPresenceSnapshotNow()
-        }
+        BackgroundKeepAliveBridge.onServiceKeepAliveTick = null
         viewModelScope.launch {
             _uiState
                 .map { state ->
@@ -380,13 +405,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             .ifBlank { "Jamaah Safar Tracking" }
                         BackgroundKeepAliveBridge.email = state.vehicleProfile.email
                             .ifBlank { state.authUserEmail }
+                        BackgroundKeepAliveBridge.batterySaverMode = state.batterySaverMode
                         BackgroundKeepAliveBridge.isSyncedRoom = state.activeRoom?.isSyncedRoom == true
                         BackgroundKeepAliveBridge.roomId = roomId
                         BackgroundKeepAliveBridge.roomTitle = roomTitle
                         BackgroundKeepAliveBridge.isTrackingActive = true
                         SafarBackgroundService.start(appCtx, roomId, roomTitle)
+                        if (gpsTracker.hasLocationPermission()) {
+                            startGpsTracking()
+                        }
                     } else {
                         SafarBackgroundService.stop(appCtx)
+                        stopGpsTracking()
                     }
                 }
         }
@@ -477,7 +507,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         familyMonitorUnsubscribe?.invoke()
         configUnsubscribe?.invoke()
         adminMonitorUnsubscribe?.invoke()
+        adminTourLeadersUnsubscribe?.invoke()
+        tourLeaderEligibilityUnsubscribe?.invoke()
         expiryTickerJob?.cancel()
+        liveMapTickerJob?.cancel()
         presenceJob?.cancel()
         gpsJob?.cancel()
         voiceTimerJob?.cancel()
@@ -488,15 +521,29 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onLocationPermissionResult(granted: Boolean) {
         if (granted) {
-            startGpsTracking()
             val state = _uiState.value
             val room = state.activeRoom
             if (room != null && !state.isFamilyAccount) {
+                startGpsTracking()
                 SafarBackgroundService.start(
                     getApplication<Application>().applicationContext,
                     room.roomId,
                     room.roomTitle
                 )
+            } else {
+                viewModelScope.launch {
+                    val sample = gpsTracker.fetchQuickLocationOnce()
+                    if (sample != null) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                gpsStatus = GpsTrackingStatus.IDLE,
+                                gpsAccuracyMeters = sample.accuracyMeters,
+                                userGpsLat = sample.latitude,
+                                userGpsLng = sample.longitude
+                            )
+                        }
+                    }
+                }
             }
         } else {
             _uiState.update { it.copy(gpsStatus = GpsTrackingStatus.DENIED) }
@@ -504,6 +551,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onAppForegrounded() {
+        BackgroundKeepAliveBridge.isAppInForeground = true
         val ctx = getApplication<Application>().applicationContext
         val ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
         _uiState.update {
@@ -512,12 +560,26 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 isBackgroundServiceActive = BackgroundKeepAliveBridge.isRunning
             )
         }
+        startPresenceHeartbeatLoop()
+        val state = _uiState.value
+        val room = state.activeRoom
         if (gpsTracker.hasLocationPermission()) {
-            startGpsTracking()
-            val state = _uiState.value
-            val room = state.activeRoom
             if (room != null && !state.isFamilyAccount) {
+                startGpsTracking()
                 SafarBackgroundService.start(ctx, room.roomId, room.roomTitle)
+            } else {
+                viewModelScope.launch {
+                    val sample = gpsTracker.fetchQuickLocationOnce()
+                    if (sample != null) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                gpsAccuracyMeters = sample.accuracyMeters,
+                                userGpsLat = sample.latitude,
+                                userGpsLng = sample.longitude
+                            )
+                        }
+                    }
+                }
             }
         }
         pushPresenceSnapshotNow()
@@ -529,6 +591,16 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 tryRestorePersistedSyncedRoom(uid)
             }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        BackgroundKeepAliveBridge.isAppInForeground = false
+        presenceJob?.cancel()
+        presenceJob = null
+        val state = _uiState.value
+        if (state.activeRoom == null || state.isFamilyAccount) {
+            stopGpsTracking()
         }
     }
 
@@ -596,11 +668,24 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleBatterySaverMode() {
         val next = !_uiState.value.batterySaverMode
         profilePrefs.edit().putBoolean(KEY_BATTERY_SAVER, next).apply()
+        BackgroundKeepAliveBridge.batterySaverMode = next
         _uiState.update { it.copy(batterySaverMode = next) }
-        if (gpsTracker.hasLocationPermission()) {
+        if (gpsTracker.hasLocationPermission() && _uiState.value.activeRoom != null) {
             gpsJob?.cancel()
             gpsJob = null
             startGpsTracking()
+        }
+    }
+
+    fun stopGpsTracking() {
+        gpsJob?.cancel()
+        gpsJob = null
+        isGpsStationaryMode = false
+        stationaryCandidateSinceMs = 0L
+        _uiState.update { cur ->
+            if (cur.gpsStatus == GpsTrackingStatus.ACTIVE || cur.gpsStatus == GpsTrackingStatus.REQUESTING) {
+                cur.copy(gpsStatus = GpsTrackingStatus.IDLE)
+            } else cur
         }
     }
 
@@ -612,19 +697,80 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         if (gpsJob?.isActive == true) return
 
         val saver = _uiState.value.batterySaverMode
+        val stationary = isGpsStationaryMode
         _uiState.update { it.copy(gpsStatus = GpsTrackingStatus.REQUESTING) }
         gpsJob = viewModelScope.launch {
             gpsTracker.locationUpdates(
-                intervalMs = if (saver) 12_000L else 2000L,
-                minDistanceMeters = if (saver) 15f else 3f,
-                batterySaver = saver
+                intervalMs = when {
+                    saver -> 15_000L
+                    stationary -> 15_000L
+                    else -> 3_000L
+                },
+                minDistanceMeters = when {
+                    saver -> 18f
+                    stationary -> 12f
+                    else -> 5f
+                },
+                batterySaver = saver,
+                stationaryMode = stationary
             ).collect { sample ->
+                val now = System.currentTimeMillis()
                 val state = _uiState.value
+
+                // Adaptive stationary/moving mode detection (switch to balanced power if resting >= 45s)
+                if (!saver) {
+                    val movedSinceSent = if (lastTelemetryLat.isFinite() && lastTelemetryLng.isFinite()) {
+                        GeoUtils.haversineMeters(
+                            LatLngGeo(lastTelemetryLat, lastTelemetryLng),
+                            LatLngGeo(sample.latitude, sample.longitude)
+                        )
+                    } else 999.0
+
+                    if (!isGpsStationaryMode) {
+                        if (sample.speedKmh < 2 && movedSinceSent < 8.0) {
+                            if (stationaryCandidateSinceMs == 0L) {
+                                stationaryCandidateSinceMs = now
+                            } else if (now - stationaryCandidateSinceMs >= 45_000L) {
+                                isGpsStationaryMode = true
+                                gpsJob?.cancel()
+                                gpsJob = null
+                                startGpsTracking()
+                                return@collect
+                            }
+                        } else {
+                            stationaryCandidateSinceMs = 0L
+                        }
+                    } else if (sample.speedKmh >= 3 || movedSinceSent >= 12.0) {
+                        isGpsStationaryMode = false
+                        stationaryCandidateSinceMs = 0L
+                        gpsJob?.cancel()
+                        gpsJob = null
+                        startGpsTracking()
+                        return@collect
+                    }
+                }
+
+                // Filter extreme indoor GPS jitter unless it is our first fix or last update is stale
+                val isPoorIndoorJitter = sample.accuracyMeters > 80 &&
+                    lastTelemetrySentMs > 0L &&
+                    (now - lastTelemetrySentMs < 30_000L)
+                if (isPoorIndoorJitter) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            gpsStatus = GpsTrackingStatus.ACTIVE,
+                            gpsAccuracyMeters = sample.accuracyMeters
+                        )
+                    }
+                    return@collect
+                }
+
                 val eval = GeoUtils.evaluatePositionAlongRoute(
                     pos = LatLngGeo(sample.latitude, sample.longitude),
                     waypoints = state.routeConfig.waypoints,
                     totalRouteMetersFallback = state.routeConfig.totalRouteMeters
                 )
+                BackgroundKeepAliveBridge.lastRouteProgress = eval.routeProgress
+
                 _uiState.update { cur ->
                     cur.copy(
                         gpsStatus = GpsTrackingStatus.ACTIVE,
@@ -639,14 +785,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 val updatedMembers = room.members.map { m ->
                     if (m.isCurrentUser) {
                         m.copy(
-                            connectionStatus = ConnectionStatus.CONNECTED,
+                            connectionStatus = when {
+                                !state.isNetworkOnline -> ConnectionStatus.OFFLINE
+                                sample.accuracyMeters > 65 -> ConnectionStatus.WEAK_SIGNAL
+                                else -> ConnectionStatus.CONNECTED
+                            },
                             lastLocationText = String.format(
                                 Locale.US,
                                 "GPS (%.4f, %.4f)",
                                 sample.latitude,
                                 sample.longitude
                             ),
-                            lastUpdatedLabel = "GPS Live",
+                            lastUpdatedLabel = if (sample.accuracyMeters > 65) "Sinyal Lemah" else "GPS Live",
                             mapPosition = m.mapPosition.copy(
                                 routeProgress = eval.routeProgress,
                                 latitude = sample.latitude,
@@ -662,22 +812,37 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
                 if (room.isSyncedRoom) {
                     val uid = syncRepo.currentUid()
-                    val now = System.currentTimeMillis()
                     val movedMeters = if (lastTelemetryLat.isFinite() && lastTelemetryLng.isFinite()) {
                         GeoUtils.haversineMeters(
                             LatLngGeo(lastTelemetryLat, lastTelemetryLng),
                             LatLngGeo(sample.latitude, sample.longitude)
                         )
                     } else 999.0
-                    val intervalThresholdMs = if (state.batterySaverMode) {
-                        if (sample.speedKmh < 3) 20_000L else 10_000L
-                    } else 2000L
-                    val distanceThresholdMeters = if (state.batterySaverMode) 25.0 else 15.0
 
-                    if (uid != null && (now - lastTelemetrySentMs >= intervalThresholdMs || movedMeters >= distanceThresholdMeters)) {
+                    val distanceThresholdMeters = if (state.batterySaverMode) 25.0 else 15.0
+                    val heartbeatThresholdMs = when {
+                        state.batterySaverMode -> 40_000L
+                        isGpsStationaryMode -> 30_000L
+                        sample.speedKmh < 2 -> 25_000L
+                        else -> 6_000L
+                    }
+                    val movingStateChanged = (lastSentSpeedKmh < 0) ||
+                        ((sample.speedKmh >= 3) != (lastSentSpeedKmh >= 3)) ||
+                        (abs(sample.speedKmh - lastSentSpeedKmh) >= 8)
+                    val isOffRouteNow = eval.offRouteMeters > state.routeConfig.offRouteToleranceMeters
+                    val offRouteFlipped = (lastTelemetrySentMs > 0L) && (isOffRouteNow != lastSentOffRoute)
+
+                    val shouldPublishCloud = (now - lastTelemetrySentMs >= heartbeatThresholdMs) ||
+                        (movedMeters >= distanceThresholdMeters) ||
+                        movingStateChanged ||
+                        offRouteFlipped
+
+                    if (uid != null && shouldPublishCloud) {
                         lastTelemetrySentMs = now
                         lastTelemetryLat = sample.latitude
                         lastTelemetryLng = sample.longitude
+                        lastSentSpeedKmh = sample.speedKmh
+                        lastSentOffRoute = isOffRouteNow
                         if (!state.isNetworkOnline) {
                             enqueueTelemetry(
                                 roomId = room.roomId,
@@ -702,7 +867,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                     routeProgress = eval.routeProgress
                                 )
                                 if (res.isSuccess) {
-                                    BackgroundKeepAliveBridge.lastTelemetryPushMs = System.currentTimeMillis()
+                                    val pushedAt = System.currentTimeMillis()
+                                    BackgroundKeepAliveBridge.lastTelemetryPushMs = pushedAt
+                                    BackgroundKeepAliveBridge.lastSentLat = sample.latitude
+                                    BackgroundKeepAliveBridge.lastSentLng = sample.longitude
                                     if (_uiState.value.offlineQueueCount > 0) {
                                         flushOfflineQueue()
                                     }
@@ -727,11 +895,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startLiveMapTicker() {
-        viewModelScope.launch {
+        liveMapTickerJob?.cancel()
+        liveMapTickerJob = viewModelScope.launch {
+            var missingCheckTick = 0
             while (isActive) {
-                delay(2000L)
+                val curRoom = _uiState.value.activeRoom
+                if (curRoom == null) {
+                    delay(10_000L)
+                    continue
+                }
+                delay(if (curRoom.isSyncedRoom) 5_000L else 2_000L)
                 val state = _uiState.value
-                val room = state.activeRoom
+                val room = state.activeRoom ?: continue
                 if (state.isSimulationRunning && room != null && !room.isSyncedRoom) {
                     val orderedByProgress = room.members.sortedByDescending { it.mapPosition.routeProgress }
                     val lastMemberId = orderedByProgress.lastOrNull()?.id
@@ -801,11 +976,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                 leaderMember.conditionStatus == MemberConditionStatus.MOGOK ||
                                 staleLeader
                             )
-                        val targetCoLeader = room.coLeaderUid.ifBlank {
-                            GeoUtils.selectClosestCoLeader(room.members, leaderMember?.id).coLeaderUid.orEmpty()
-                        }
-                        if (leaderHasTrouble && targetCoLeader.isNotBlank() && nowMs - lastFailoverAttemptMs > 8_000L) {
-                            if (currentUid != null && currentUid != leaderMember?.id) {
+                        val designatedCoLeader = room.coLeaderUid.trim()
+                        if (leaderHasTrouble && designatedCoLeader.isNotBlank() && nowMs - lastFailoverAttemptMs > 8_000L) {
+                            if (currentUid != null && currentUid != leaderMember?.id && currentUid == designatedCoLeader) {
                                 lastFailoverAttemptMs = nowMs
                                 val reason = when {
                                     leaderMember?.conditionStatus == MemberConditionStatus.MOGOK ->
@@ -813,12 +986,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                     else ->
                                         "HP Mutawwif tidak mengirim pembaruan lokasi (>2 mnt)"
                                 }
-                                if (room.coLeaderUid != targetCoLeader) {
-                                    syncRepo.updateCoLeaderUid(room.roomId, targetCoLeader)
-                                }
-                                val ok = syncRepo.triggerLeaderFailover(room.roomId, targetCoLeader, reason)
+                                val ok = syncRepo.triggerLeaderFailover(room.roomId, designatedCoLeader, reason)
                                 if (ok) {
-                                    val promotedName = room.members.firstOrNull { it.id == targetCoLeader }?.fullName ?: "Co-Leader"
+                                    val promotedName = room.members.firstOrNull { it.id == designatedCoLeader }?.fullName ?: "Co-Leader"
                                     val sysMsg = RoomMessage(
                                         id = "failover-${UUID.randomUUID()}",
                                         senderId = "system",
@@ -835,7 +1005,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 val latestRoom = _uiState.value.activeRoom
-                if (latestRoom != null && latestRoom.isSyncedRoom) {
+                missingCheckTick++
+                if (latestRoom != null && latestRoom.isSyncedRoom && missingCheckTick >= 2) {
+                    missingCheckTick = 0
                     val missingAlert = evaluateMissingPilgrimAlert(latestRoom, System.currentTimeMillis())
                     if (missingAlert != _uiState.value.missingPilgrimAlert) {
                         _uiState.update { it.copy(missingPilgrimAlert = missingAlert) }
@@ -849,7 +1021,6 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         expiryTickerJob?.cancel()
         expiryTickerJob = viewModelScope.launch {
             while (isActive) {
-                delay(1000L)
                 val state = _uiState.value
                 val room = state.activeRoom
                 if (room == null || room.expiresAtMs <= 0L) {
@@ -861,6 +1032,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                    delay(20_000L)
                     continue
                 }
                 val eval = SubscriptionPlanCatalog.evaluateRoomExpiry(room.expiresAtMs)
@@ -907,6 +1079,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
+                val nextTickMs = when {
+                    eval.remainingMs <= 180_000L -> 1_000L
+                    else -> 15_000L
+                }
+                delay(nextTickMs)
             }
         }
     }
@@ -3051,6 +3228,87 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         recomputeAndCommitRoom(room.members.filterNot { it.id == memberId && !it.isCurrentUser })
     }
 
+    fun leaveCurrentSyncedRoom(onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: run {
+            onComplete(true, null)
+            return
+        }
+        val uid = syncRepo.currentUid().orEmpty()
+        if (!room.isSyncedRoom || uid.isBlank()) {
+            roomUnsubscribe?.invoke()
+            roomUnsubscribe = null
+            turnOffLiveRadio()
+            clearPersistedActiveRoom()
+            SafarBackgroundService.stop(getApplication<Application>().applicationContext)
+            _uiState.update {
+                it.copy(
+                    activeRoom = null,
+                    selectedMemberId = null,
+                    roomActivities = emptyList(),
+                    roomActivityProgress = emptyMap(),
+                    sosState = SosEmergencyState(),
+                    missingPilgrimAlert = MissingPilgrimAlertState(),
+                    joinError = null
+                )
+            }
+            onComplete(true, null)
+            return
+        }
+        if (room.leaderUid == uid) {
+            onComplete(false, "Pembuat room tidak dapat keluar sebagai anggota. Gunakan tombol Selesai.")
+            return
+        }
+        viewModelScope.launch {
+            roomUnsubscribe?.invoke()
+            roomUnsubscribe = null
+            val res = syncRepo.leaveSyncedRoom(room.roomId, uid)
+            if (res.isSuccess) {
+                turnOffLiveRadio()
+                voiceTimerJob?.cancel()
+                releaseVoiceRecorder(deleteFile = true)
+                stopVoicePlayback()
+                familyLinkUnsubscribe?.invoke()
+                familyLinkUnsubscribe = null
+                recordedTrackPoints.clear()
+                lastComputedRouteSig = ""
+                lastNotifiedMissingSig = ""
+                expiredHandledRoomId = ""
+                clearPersistedActiveRoom()
+                SafarBackgroundService.stop(getApplication<Application>().applicationContext)
+                _uiState.update {
+                    it.copy(
+                        activeRoom = null,
+                        selectedMemberId = null,
+                        activeRoomExpiryEval = RoomExpiryEvaluation(),
+                        activeUpgradeWarningMsg = null,
+                        roomActivities = emptyList(),
+                        roomActivityProgress = emptyMap(),
+                        sosState = SosEmergencyState(),
+                        missingPilgrimAlert = MissingPilgrimAlertState(),
+                        myFamilyLink = null,
+                        familyLinkError = null,
+                        isOffRouteSimActive = false,
+                        isStragglerSimActive = false,
+                        isLeaderTroubleSimActive = false,
+                        isMissingPilgrimSimActive = false,
+                        joinError = null
+                    )
+                }
+                pushPresenceSnapshotNow()
+                withContext(Dispatchers.Main) {
+                    onComplete(true, null)
+                }
+            } else {
+                attachRoomSubscription(room.roomId, uid)
+                val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Gagal keluar dari room."
+                withContext(Dispatchers.Main) {
+                    onComplete(false, errMsg)
+                }
+            }
+        }
+    }
+
     fun updateRoomPassword(
         newPassword: String,
         onComplete: (Boolean, String?) -> Unit = { _, _ -> }
@@ -3443,6 +3701,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (room.isSyncedRoom) {
             val uid = syncRepo.currentUid() ?: return
+            val canToggleFailover = uid == room.leaderUid || uid == room.coLeaderUid || syncRepo.isVerifiedAdminSession()
+            if (!canToggleFailover) return
             if (room.leaderTroubleActive) {
                 reclaimLeaderAuthority()
             } else {
@@ -3450,10 +3710,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     GeoUtils.selectClosestCoLeader(room.members, room.leaderUid).coLeaderUid.orEmpty()
                 }
                 if (targetCoLeader.isBlank()) return
+                if (uid != room.coLeaderUid && uid != room.leaderUid && !syncRepo.isVerifiedAdminSession()) return
                 viewModelScope.launch {
                     val reason = "Simulasi HP Leader kehilangan sinyal / baterai habis"
                     if (room.coLeaderUid != targetCoLeader) {
-                        syncRepo.updateCoLeaderUid(room.roomId, targetCoLeader)
+                        if (uid != room.leaderUid && !syncRepo.isVerifiedAdminSession()) return@launch
+                        val coSaved = syncRepo.updateCoLeaderUid(room.roomId, targetCoLeader)
+                        if (!coSaved) return@launch
                     }
                     if (syncRepo.triggerLeaderFailover(room.roomId, targetCoLeader, reason)) {
                         val promotedName = room.members.firstOrNull { it.id == targetCoLeader }?.fullName ?: "Co-Leader"
@@ -4002,9 +4265,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             recorder.setAudioChannels(1)
             recorder.setAudioSamplingRate(16_000)
-            recorder.setAudioEncodingBitRate(24_000)
-            recorder.setMaxDuration(30_000)
-            recorder.setMaxFileSize(220_000L)
+            recorder.setAudioEncodingBitRate(16_000)
+            recorder.setMaxDuration(20_000)
+            recorder.setMaxFileSize(65_000L)
             recorder.setOutputFile(outFile.absolutePath)
             recorder.setOnInfoListener { _, what, _ ->
                 if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
@@ -4039,7 +4302,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     .toInt()
                     .coerceAtLeast(1)
                 _uiState.update { it.copy(recordingSeconds = nextSec) }
-                if (nextSec >= 28) {
+                if (nextSec >= 20) {
                     stopAndSendVoiceRecording()
                     break
                 }
@@ -4092,10 +4355,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             }
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             val dataUrl = "data:audio/mp4;base64,$b64"
-            if (dataUrl.length > 345_000) {
+            if (dataUrl.length > 95_000) {
                 runCatching { capturedFile.delete() }
                 withContext(Dispatchers.Main) {
-                    showVoiceStatus("Rekaman terlalu panjang (maks 28 detik). Coba lebih singkat.")
+                    showVoiceStatus("Rekaman terlalu panjang (maks 20 detik). Coba lebih singkat.")
                 }
                 return@launch
             }
@@ -4751,7 +5014,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val nextConfig = state.routeConfig.copy(maxStragglerDistanceMeters = meters)
         _uiState.update { it.copy(routeConfig = nextConfig) }
         if (state.activeRoom?.isSyncedRoom == true) {
-            syncRepo.updateRouteConfig(state.activeRoom.roomId, nextConfig)
+            syncRepo.updateRouteSettings(
+                roomId = state.activeRoom.roomId,
+                maxStragglerDistanceMeters = meters
+            )
         }
         _uiState.value.activeRoom?.members?.let { recomputeAndCommitRoom(it) }
     }
@@ -4761,17 +5027,24 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val nextConfig = state.routeConfig.copy(offRouteToleranceMeters = meters)
         _uiState.update { it.copy(routeConfig = nextConfig) }
         if (state.activeRoom?.isSyncedRoom == true) {
-            syncRepo.updateRouteConfig(state.activeRoom.roomId, nextConfig)
+            syncRepo.updateRouteSettings(
+                roomId = state.activeRoom.roomId,
+                offRouteToleranceMeters = meters
+            )
         }
         _uiState.value.activeRoom?.members?.let { recomputeAndCommitRoom(it) }
     }
 
     fun toggleSoundAlert() {
         val state = _uiState.value
-        val nextConfig = state.routeConfig.copy(soundAlertEnabled = !state.routeConfig.soundAlertEnabled)
+        val nextEnabled = !state.routeConfig.soundAlertEnabled
+        val nextConfig = state.routeConfig.copy(soundAlertEnabled = nextEnabled)
         _uiState.update { it.copy(routeConfig = nextConfig) }
         if (state.activeRoom?.isSyncedRoom == true) {
-            syncRepo.updateRouteConfig(state.activeRoom.roomId, nextConfig)
+            syncRepo.updateRouteSettings(
+                roomId = state.activeRoom.roomId,
+                soundAlertEnabled = nextEnabled
+            )
         }
     }
 
@@ -4916,16 +5189,31 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val route = state.routeConfig
         val room = state.activeRoom ?: return
+        val wpHash = route.waypoints.hashCode()
 
         val enriched = rawMembers.map { member ->
-            val hasValidGeo = abs(member.mapPosition.latitude) > 0.001 ||
-                abs(member.mapPosition.longitude) > 0.001
+            val lat = member.mapPosition.latitude
+            val lng = member.mapPosition.longitude
+            val hasValidGeo = abs(lat) > 0.001 || abs(lng) > 0.001
             if (hasValidGeo && route.waypoints.size >= 2) {
-                val eval = GeoUtils.evaluatePositionAlongRoute(
-                    pos = LatLngGeo(member.mapPosition.latitude, member.mapPosition.longitude),
-                    waypoints = route.waypoints,
-                    totalRouteMetersFallback = route.totalRouteMeters
+                val cacheKey = MemberRouteCacheKey(
+                    memberId = member.id,
+                    latRounded5 = (lat * 100_000.0).roundToInt(),
+                    lngRounded5 = (lng * 100_000.0).roundToInt(),
+                    waypointsHash = wpHash
                 )
+                val cached = memberRouteEvalCache[member.id]
+                val eval = if (cached != null && cached.first == cacheKey) {
+                    cached.second
+                } else {
+                    GeoUtils.evaluatePositionAlongRoute(
+                        pos = LatLngGeo(lat, lng),
+                        waypoints = route.waypoints,
+                        totalRouteMetersFallback = route.totalRouteMeters
+                    ).also { computed ->
+                        memberRouteEvalCache[member.id] = cacheKey to computed
+                    }
+                }
                 member.copy(
                     routeDistanceMeters = eval.distanceTraveledMeters,
                     offRouteMeters = eval.offRouteMeters,
@@ -5596,26 +5884,38 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         presenceJob = viewModelScope.launch {
             while (isActive) {
                 pushPresenceSnapshotNow()
-                delay(30_000L)
+                delay(90_000L)
             }
         }
     }
 
-    private fun pushPresenceSnapshotNow() {
+    private fun pushPresenceSnapshotNow(force: Boolean = false) {
         if (!syncRepo.isAvailable()) return
         val state = _uiState.value
+        if (!state.isNetworkOnline) return
         val uid = syncRepo.currentUid() ?: return
         if (!state.isLoggedIn && state.activeRoom == null) return
         val selfMember = state.activeRoom?.members?.firstOrNull { it.isCurrentUser }
         val speed = selfMember?.mapPosition?.speedKmh ?: 0
+        val activeRoomId = state.activeRoom?.roomId.orEmpty()
+        val isTraveling = state.activeRoom != null
+        val speedBand = if (speed >= 3) (speed / 10) else 0
+        val sig = "$uid|$activeRoomId|$isTraveling|$speedBand"
+        val now = System.currentTimeMillis()
+        if (!force && sig == lastPresenceSig && (now - lastPresenceSentMs < 85_000L)) {
+            return
+        }
+        lastPresenceSig = sig
+        lastPresenceSentMs = now
+        BackgroundKeepAliveBridge.lastPresencePushMs = now
         val name = state.vehicleProfile.fullName.ifBlank { state.authUserName }.ifBlank { "Jamaah Safar Tracking" }
         val email = state.vehicleProfile.email.ifBlank { state.authUserEmail }
         syncRepo.publishUserPresence(
             uid = uid,
             fullName = name,
             email = email,
-            isTraveling = state.activeRoom != null,
-            activeRoomId = state.activeRoom?.roomId.orEmpty(),
+            isTraveling = isTraveling,
+            activeRoomId = activeRoomId,
             speedKmh = speed
         )
     }

@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -26,6 +28,8 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import com.konvoiku.touring.MainActivity
 import com.konvoiku.touring.R
 import com.konvoiku.touring.data.FirestoreConvoyRepository
+import com.konvoiku.touring.util.GeoUtils
+import com.konvoiku.touring.util.LatLngGeo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,7 +49,13 @@ object BackgroundKeepAliveBridge {
     @Volatile var uid: String = ""
     @Volatile var fullName: String = ""
     @Volatile var email: String = ""
+    @Volatile var batterySaverMode: Boolean = false
+    @Volatile var isAppInForeground: Boolean = true
     @Volatile var lastTelemetryPushMs: Long = 0L
+    @Volatile var lastSentLat: Double = Double.NaN
+    @Volatile var lastSentLng: Double = Double.NaN
+    @Volatile var lastRouteProgress: Float = 0.05f
+    @Volatile var lastPresencePushMs: Long = 0L
     @Volatile var isRunning: Boolean = false
     @Volatile var onServiceKeepAliveTick: (() -> Unit)? = null
     @Volatile var onServiceStateChanged: ((Boolean) -> Unit)? = null
@@ -83,7 +93,6 @@ class SafarBackgroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var keepAliveJob: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
     private val syncRepo = FirestoreConvoyRepository()
 
     companion object {
@@ -171,7 +180,6 @@ class SafarBackgroundService : Service() {
             return START_NOT_STICKY
         }
 
-        acquireWakeLock()
         BackgroundKeepAliveBridge.isRunning = true
         BackgroundKeepAliveBridge.onServiceStateChanged?.invoke(true)
         startKeepAliveLoop()
@@ -218,15 +226,11 @@ class SafarBackgroundService : Service() {
             .build()
     }
 
-    @SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock() {
-        val existing = wakeLock
-        if (existing != null && existing.isHeld) return
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SafarTracking:ConvoyKeepAlive").apply {
-            setReferenceCounted(false)
-            runCatching { acquire(12L * 60L * 60L * 1000L) }
-        }
+    private fun isNetworkOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun startKeepAliveLoop() {
@@ -235,66 +239,89 @@ class SafarBackgroundService : Service() {
             FirestoreConvoyRepository.init(applicationContext)
             val fusedClient = LocationServices.getFusedLocationProviderClient(applicationContext)
             while (isActive && BackgroundKeepAliveBridge.isTrackingActive) {
-                runCatching {
-                    BackgroundKeepAliveBridge.onServiceKeepAliveTick?.invoke()
-                }
+                val saver = BackgroundKeepAliveBridge.batterySaverMode
+                val loopDelayMs = if (saver) 45_000L else 25_000L
+                val minSyncGapMs = if (saver) 40_000L else 24_000L
+                val maxHeartbeatGapMs = 55_000L
+                val minMovedMeters = if (saver) 25.0 else 12.0
 
-                // Fallback sync when Activity/ViewModel is background-paused
-                val now = System.currentTimeMillis()
-                val roomId = BackgroundKeepAliveBridge.roomId
-                val uid = BackgroundKeepAliveBridge.uid.ifBlank { syncRepo.currentUid().orEmpty() }
-                if (BackgroundKeepAliveBridge.isSyncedRoom && roomId.isNotBlank() && uid.isNotBlank()) {
-                    if (BackgroundKeepAliveBridge.fullName.isNotBlank()) {
-                        runCatching {
-                            syncRepo.publishUserPresence(
-                                uid = uid,
-                                fullName = BackgroundKeepAliveBridge.fullName,
-                                email = BackgroundKeepAliveBridge.email,
-                                isTraveling = true,
-                                activeRoomId = roomId,
-                                speedKmh = 0
-                            )
-                        }
-                    }
-
-                    if (now - BackgroundKeepAliveBridge.lastTelemetryPushMs >= 16_000L &&
-                        hasLocationPermission(applicationContext)
-                    ) {
-                        val cts = CancellationTokenSource()
-                        val loc = runCatching {
-                            fusedClient.getCurrentLocation(
-                                Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                                cts.token
-                            ).await()
-                        }.getOrNull() ?: runCatching {
-                            fusedClient.lastLocation.await()
-                        }.getOrNull()
-
-                        if (loc != null) {
-                            BackgroundKeepAliveBridge.lastTelemetryPushMs = now
-                            val speedKmh = if (loc.hasSpeed() && loc.speed >= 0f) {
-                                (loc.speed * 3.6f).roundToInt()
-                            } else 0
-                            val heading = if (loc.hasBearing() && loc.bearing >= 0f) {
-                                loc.bearing.roundToInt() % 360
-                            } else 0
-                            val acc = if (loc.hasAccuracy()) loc.accuracy.roundToInt() else 25
+                // Fallback sync only when app is backgrounded & network is available
+                if (!BackgroundKeepAliveBridge.isAppInForeground && isNetworkOnline()) {
+                    val now = System.currentTimeMillis()
+                    val roomId = BackgroundKeepAliveBridge.roomId
+                    val uid = BackgroundKeepAliveBridge.uid.ifBlank { syncRepo.currentUid().orEmpty() }
+                    if (BackgroundKeepAliveBridge.isSyncedRoom && roomId.isNotBlank() && uid.isNotBlank()) {
+                        if (BackgroundKeepAliveBridge.fullName.isNotBlank() &&
+                            now - BackgroundKeepAliveBridge.lastPresencePushMs >= 90_000L
+                        ) {
+                            BackgroundKeepAliveBridge.lastPresencePushMs = now
                             runCatching {
-                                syncRepo.publishTelemetryAwait(
-                                    roomId = roomId,
+                                syncRepo.publishUserPresence(
                                     uid = uid,
-                                    latitude = loc.latitude,
-                                    longitude = loc.longitude,
-                                    speedKmh = speedKmh,
-                                    heading = heading,
-                                    accuracyMeters = acc,
-                                    routeProgress = 0.05f
+                                    fullName = BackgroundKeepAliveBridge.fullName,
+                                    email = BackgroundKeepAliveBridge.email,
+                                    isTraveling = true,
+                                    activeRoomId = roomId,
+                                    speedKmh = 0
                                 )
+                            }
+                        }
+
+                        if (now - BackgroundKeepAliveBridge.lastTelemetryPushMs >= minSyncGapMs &&
+                            hasLocationPermission(applicationContext)
+                        ) {
+                            val cts = CancellationTokenSource()
+                            val loc = runCatching {
+                                fusedClient.getCurrentLocation(
+                                    Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                                    cts.token
+                                ).await()
+                            }.getOrNull() ?: runCatching {
+                                fusedClient.lastLocation.await()
+                            }.getOrNull()
+
+                            if (loc != null) {
+                                val acc = if (loc.hasAccuracy()) loc.accuracy.roundToInt() else 25
+                                val movedEnough = if (BackgroundKeepAliveBridge.lastSentLat.isFinite() &&
+                                    BackgroundKeepAliveBridge.lastSentLng.isFinite()
+                                ) {
+                                    GeoUtils.haversineMeters(
+                                        LatLngGeo(BackgroundKeepAliveBridge.lastSentLat, BackgroundKeepAliveBridge.lastSentLng),
+                                        LatLngGeo(loc.latitude, loc.longitude)
+                                    ) >= minMovedMeters
+                                } else true
+                                val heartbeatDue = now - BackgroundKeepAliveBridge.lastTelemetryPushMs >= maxHeartbeatGapMs
+
+                                if (acc <= 90 && (movedEnough || heartbeatDue)) {
+                                    val speedKmh = if (loc.hasSpeed() && loc.speed >= 0f) {
+                                        (loc.speed * 3.6f).roundToInt()
+                                    } else 0
+                                    val heading = if (loc.hasBearing() && loc.bearing >= 0f) {
+                                        loc.bearing.roundToInt() % 360
+                                    } else 0
+                                    val pushRes = runCatching {
+                                        syncRepo.publishTelemetryAwait(
+                                            roomId = roomId,
+                                            uid = uid,
+                                            latitude = loc.latitude,
+                                            longitude = loc.longitude,
+                                            speedKmh = speedKmh,
+                                            heading = heading,
+                                            accuracyMeters = acc,
+                                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress
+                                        )
+                                    }.getOrNull()
+                                    if (pushRes?.isSuccess == true) {
+                                        BackgroundKeepAliveBridge.lastTelemetryPushMs = now
+                                        BackgroundKeepAliveBridge.lastSentLat = loc.latitude
+                                        BackgroundKeepAliveBridge.lastSentLng = loc.longitude
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                delay(18_000L)
+                delay(loopDelayMs)
             }
         }
     }
@@ -302,12 +329,6 @@ class SafarBackgroundService : Service() {
     override fun onDestroy() {
         keepAliveJob?.cancel()
         keepAliveJob = null
-        runCatching {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-        }
-        wakeLock = null
         BackgroundKeepAliveBridge.isRunning = false
         BackgroundKeepAliveBridge.onServiceStateChanged?.invoke(false)
         serviceScope.cancel()

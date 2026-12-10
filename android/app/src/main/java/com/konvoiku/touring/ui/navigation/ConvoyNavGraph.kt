@@ -173,23 +173,25 @@ fun ConvoyNavGraph(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(id = R.drawable.app_convoy_background),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (isSystemInDarkTheme()) {
-                        Color(0xFF04140E).copy(alpha = 0.72f)
-                    } else {
-                        Color(0xFFF3F8F5).copy(alpha = 0.56f)
-                    }
-                )
-        )
+        if (currentNavRoute != ConvoyRoute.LiveMap.route) {
+            Image(
+                painter = painterResource(id = R.drawable.app_convoy_background),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (isSystemInDarkTheme()) {
+                            Color(0xFF04140E).copy(alpha = 0.72f)
+                        } else {
+                            Color(0xFFF3F8F5).copy(alpha = 0.56f)
+                        }
+                    )
+            )
+        }
 
         NavHost(
             navController = navController,
@@ -718,6 +720,17 @@ fun ConvoyNavGraph(
                         navController.navigate(ConvoyRoute.TripDetail.route) {
                             popUpTo(ConvoyRoute.RoleSelection.route)
                         }
+                    }
+                },
+                onLeaveRoom = { cb ->
+                    viewModel.leaveCurrentSyncedRoom { ok, err ->
+                        if (ok) {
+                            navController.popBackStack(
+                                route = ConvoyRoute.RoleSelection.route,
+                                inclusive = false
+                            )
+                        }
+                        cb(ok, err)
                     }
                 },
                 onExitRoom = {

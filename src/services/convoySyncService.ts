@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  increment,
   onSnapshot,
   query,
   runTransaction,
@@ -344,6 +345,19 @@ export function generateRandomRoomPassword(length = 6): string {
   return randomAlphabetString(ROOM_PASSWORD_ALPHABET, safeLen);
 }
 
+async function computeRoomPasswordHash(rawPassword: string): Promise<string> {
+  const clean = rawPassword.trim().slice(0, 32);
+  if (!clean) return '';
+  const bytes = new TextEncoder().encode(clean);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  throw new Error('Web Crypto SHA-256 tidak tersedia pada browser ini.');
+}
+
 export async function createSyncedRoom(params: {
   roomId: string;
   roomTitle: string;
@@ -477,7 +491,9 @@ export async function createSyncedRoom(params: {
   );
 
   const normalizedPassword = (roomPassword ?? '').trim().slice(0, 32) || generateRandomRoomPassword();
+  const passwordHash = await computeRoomPasswordHash(normalizedPassword);
   const roomPath = `rooms/${roomId}`;
+  const metaPath = `room_join_meta/${roomId}`;
   const roomPayload = {
     roomId,
     roomTitle: (roomTitle.trim() || 'Rombongan Umroh').slice(0, 100),
@@ -536,6 +552,17 @@ export async function createSyncedRoom(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  const roomJoinMetaPayload = {
+    roomId,
+    leaderUid,
+    status: 'ACTIVE',
+    ownerPlanTier: effectiveTier,
+    maxMembersAllowed: entitlements.maxMembersPerRoom,
+    expiresAtMs,
+    requiresPassword: normalizedPassword.length > 0,
+    passwordHash,
+    updatedAt: serverTimestamp(),
+  };
   const usagePayload = {
     uid: leaderUid,
     monthKey,
@@ -546,9 +573,12 @@ export async function createSyncedRoom(params: {
 
   if (isAdminUser) {
     try {
-      await setDoc(doc(db, 'rooms', roomId), roomPayload);
+      const adminBatch = writeBatch(db);
+      adminBatch.set(doc(db, 'rooms', roomId), roomPayload);
+      adminBatch.set(doc(db, 'room_join_meta', roomId), roomJoinMetaPayload);
+      await adminBatch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, roomPath);
+      handleFirestoreError(error, OperationType.CREATE, `${roomPath}+${metaPath}`);
     }
     try {
       await setDoc(usageRef, usagePayload);
@@ -559,10 +589,11 @@ export async function createSyncedRoom(params: {
     try {
       const batch = writeBatch(db);
       batch.set(doc(db, 'rooms', roomId), roomPayload);
+      batch.set(doc(db, 'room_join_meta', roomId), roomJoinMetaPayload);
       batch.set(usageRef, usagePayload);
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `${roomPath}+usage(${usageId})`);
+      handleFirestoreError(error, OperationType.CREATE, `${roomPath}+${metaPath}+usage(${usageId})`);
     }
   }
 
@@ -641,127 +672,182 @@ export async function joinSyncedRoom(params: {
   const roomId = params.roomId.trim().toUpperCase();
   const { uid, profile, initialLat, initialLng } = params;
   const roomRef = doc(db, 'rooms', roomId);
+  const metaRef = doc(db, 'room_join_meta', roomId);
   const memberRef = doc(db, 'rooms', roomId, 'members', uid);
   const roomPath = `rooms/${roomId}`;
 
+  const safeProfileFields = {
+    fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
+    vehicleType: profile.vehicleType,
+    vehicleDetail: (
+      profile.vehicleDetail.trim() ||
+      (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
+    ).slice(0, 80),
+    licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
+    avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
+  };
+
   let resolvedRole: UserRole = 'MEMBER';
-  let failureReason: string | null = null;
-  let txStep = 'tx.room.get';
 
   try {
-    await runTransaction(db, async (tx) => {
-      txStep = 'tx.room.get';
-      const roomSnap = await tx.get(roomRef);
+    // 1. Check caller's own member document first (always allowed: request.auth.uid == memberId)
+    const existingMemberSnap = await getDoc(memberRef);
+
+    if (existingMemberSnap.exists()) {
+      // Caller is already a member, so reading /rooms/{roomId} is permitted by canReadRoom(roomId)
+      const roomSnap = await getDoc(roomRef);
       if (!roomSnap.exists()) {
-        failureReason = `Grup ${roomId} tidak ditemukan. Pastikan kode rombongan dari Mutawwif benar.`;
-        return;
+        return {
+          ok: false,
+          error: `Grup ${roomId} tidak ditemukan. Pastikan kode rombongan dari Mutawwif benar.`,
+          role: 'MEMBER',
+        };
       }
       const roomData = roomSnap.data();
       if (roomData?.status === 'FINISHED') {
-        failureReason = `Perjalanan pada Grup ${roomId} sudah berakhir.`;
-        return;
+        return {
+          ok: false,
+          error: `Perjalanan pada Grup ${roomId} sudah berakhir.`,
+          role: 'MEMBER',
+        };
       }
-
       const expiresAtMs = Number(roomData?.expiresAtMs ?? 0);
       if (expiresAtMs > 0 && Date.now() >= expiresAtMs) {
-        failureReason = `Masa aktif room Gratis ${roomId} (12 jam) telah berakhir. Hubungi Ketua Rombongan untuk membuat room baru atau upgrade paket.`;
-        return;
+        return {
+          ok: false,
+          error: `Masa aktif room Gratis ${roomId} (12 jam) telah berakhir. Hubungi Ketua Rombongan untuk membuat room baru atau upgrade paket.`,
+          role: 'MEMBER',
+        };
       }
+      const existingRoleRaw = existingMemberSnap.data()?.role;
+      resolvedRole =
+        roomData?.leaderUid === uid || existingRoleRaw === 'TOUR_LEADER'
+          ? 'TOUR_LEADER'
+          : 'MEMBER';
 
-      const isLeader = roomData?.leaderUid === uid;
-      resolvedRole = isLeader ? 'TOUR_LEADER' : 'MEMBER';
-      txStep = 'tx.member.get';
-      const existingMember = await tx.get(memberRef);
+      await updateDoc(memberRef, {
+        ...safeProfileFields,
+        latitude: initialLat,
+        longitude: initialLng,
+        connectionStatus: 'CONNECTED',
+        updatedAt: serverTimestamp(),
+      });
 
-      if (!existingMember.exists()) {
-        const expectedPassword = String(roomData?.roomPassword || '').trim();
-        if (!isLeader && !params.silentResume && expectedPassword.length > 0) {
+      if (!params.silentResume) {
+        await sendRoomMessage(roomId, {
+          id: `sys-join-${uid.slice(0, 6)}-${Date.now()}`,
+          senderUid: uid,
+          senderName: profile.fullName.trim() || 'Jamaah',
+          senderVehicle: profile.vehicleDetail.trim() || '',
+          senderAvatarPreset: profile.avatarPreset || 'HELMET_TOURING',
+          type: 'SYSTEM',
+          textContent: `${profile.fullName.trim() || 'Jamaah'} terhubung kembali ke rombongan dengan GPS real-time.`,
+          voiceDurationSec: 0,
+        });
+      }
+      return { ok: true, role: resolvedRole };
+    }
+
+    // 2. Non-member join: verify minimal pre-join metadata without reading /rooms/{roomId}
+    let isLeader = false;
+    try {
+      const metaSnap = await getDoc(metaRef);
+      if (metaSnap.exists()) {
+        const meta = metaSnap.data();
+        if (meta?.status === 'FINISHED') {
+          return {
+            ok: false,
+            error: `Perjalanan pada Grup ${roomId} sudah berakhir.`,
+            role: 'MEMBER',
+          };
+        }
+        const expiresAtMs = Number(meta?.expiresAtMs ?? 0);
+        if (expiresAtMs > 0 && Date.now() >= expiresAtMs) {
+          return {
+            ok: false,
+            error: `Masa aktif room Gratis ${roomId} (12 jam) telah berakhir. Hubungi Ketua Rombongan untuk membuat room baru atau upgrade paket.`,
+            role: 'MEMBER',
+          };
+        }
+        isLeader = meta?.leaderUid === uid;
+        resolvedRole = isLeader ? 'TOUR_LEADER' : 'MEMBER';
+
+        const requiresPassword = Boolean(meta?.requiresPassword);
+        const expectedHash = typeof meta?.passwordHash === 'string' ? meta.passwordHash.trim() : '';
+        if (!isLeader && !params.silentResume && requiresPassword && expectedHash.length === 64) {
           const providedPassword = (params.roomPassword ?? '').trim();
           if (!providedPassword) {
-            failureReason = `Room ${roomId} dilindungi password. Masukkan password room dari pembuat room.`;
-            return;
+            return {
+              ok: false,
+              error: `Room ${roomId} dilindungi password. Masukkan password room dari pembuat room.`,
+              role: 'MEMBER',
+            };
           }
-          if (providedPassword !== expectedPassword) {
-            failureReason =
-              'Password room tidak sesuai. Periksa kembali atau minta password terbaru dari pembuat room.';
-            return;
+          const providedHash = await computeRoomPasswordHash(providedPassword);
+          if (providedHash !== expectedHash) {
+            return {
+              ok: false,
+              error:
+                'Password room tidak sesuai. Periksa kembali atau minta password terbaru dari pembuat room.',
+              role: 'MEMBER',
+            };
           }
         }
-
-        const maxAllowed = Number(roomData?.maxMembersAllowed ?? 0);
-        const currentCount = Number(roomData?.memberCount ?? 0);
-        if (!isLeader && maxAllowed > 0 && currentCount >= maxAllowed) {
-          failureReason =
-            maxAllowed <= 5
-              ? `Room Gratis ${roomId} sudah penuh (${currentCount}/${maxAllowed} peserta: 1 Ketua + 4 Anggota). Minta Ketua Rombongan upgrade paket untuk kapasitas lebih besar.`
-              : `Kapasitas peserta pada Grup ${roomId} sudah penuh (${currentCount}/${maxAllowed}).`;
-          return;
-        }
-
-        txStep = 'tx.member.create';
-        tx.set(memberRef, {
-          uid,
-          roomId,
-          fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
-          vehicleType: profile.vehicleType,
-          vehicleDetail: (
-            profile.vehicleDetail.trim() ||
-            (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
-          ).slice(0, 80),
-          licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
-          role: resolvedRole,
-          isSweeper: false,
-          avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
-          conditionStatus: 'AMAN',
-          connectionStatus: 'CONNECTED',
-          lastLocationText: 'GPS Aktif',
-          latitude: initialLat,
-          longitude: initialLng,
-          speedKmh: 0,
-          heading: 0,
-          accuracyMeters: 20,
-          routeProgress: 0.05,
-          xFraction: 0.2,
-          yFraction: 0.8,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        if (!isLeader && typeof roomData?.memberCount === 'number') {
-          txStep = 'tx.room.updateMemberCount';
-          tx.update(roomRef, {
-            memberCount: currentCount + 1,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } else {
-        txStep = 'tx.member.update';
-        tx.update(memberRef, {
-          fullName: (profile.fullName.trim() || 'Jamaah Umroh').slice(0, 80),
-          vehicleType: profile.vehicleType,
-          vehicleDetail: (
-            profile.vehicleDetail.trim() ||
-            (profile.vehicleType === 'MOBIL' ? 'Bus Rombongan' : 'Jalan Kaki')
-          ).slice(0, 80),
-          licensePlate: (profile.licensePlate.trim() || 'JAMAAH-01').slice(0, 24),
-          avatarPreset: profile.avatarPreset || 'HELMET_TOURING',
-          latitude: initialLat,
-          longitude: initialLng,
-          connectionStatus: 'CONNECTED',
-          updatedAt: serverTimestamp(),
-        });
       }
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${roomPath} (${txStep})`);
-  }
+    } catch {
+      // Proceed to atomic WriteBatch if meta lookup is unavailable; rules enforce room status, expiry & capacity server-side.
+    }
 
-  if (failureReason) {
-    return {
-      ok: false,
-      error: failureReason,
-      role: 'MEMBER',
-    };
+    // 3. Atomic WriteBatch: create member doc (with joinedAt: serverTimestamp) + increment memberCount by 1
+    const batch = writeBatch(db);
+    batch.set(memberRef, {
+      uid,
+      roomId,
+      ...safeProfileFields,
+      role: resolvedRole,
+      isSweeper: false,
+      conditionStatus: 'AMAN',
+      connectionStatus: 'CONNECTED',
+      lastLocationText: 'GPS Aktif',
+      latitude: initialLat,
+      longitude: initialLng,
+      speedKmh: 0,
+      heading: 0,
+      accuracyMeters: 20,
+      routeProgress: 0.05,
+      xFraction: 0.2,
+      yFraction: 0.8,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(roomRef, {
+      memberCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (batchErr) {
+      const code = String((batchErr as { code?: string })?.code || '').toLowerCase();
+      const msg = batchErr instanceof Error ? batchErr.message.toUpperCase() : String(batchErr).toUpperCase();
+      if (
+        code === 'permission-denied' ||
+        code === 'not-found' ||
+        code === 'failed-precondition' ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('PERMISSION-DENIED') ||
+        msg.includes('NOT_FOUND')
+      ) {
+        return {
+          ok: false,
+          error: `Gagal bergabung ke Grup ${roomId}. Pastikan kode grup benar, room masih aktif, belum berakhir, dan kuota peserta belum penuh.`,
+          role: 'MEMBER',
+        };
+      }
+      throw batchErr;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${roomPath} (join.batch)`);
   }
 
   if (!params.silentResume) {
@@ -791,10 +877,37 @@ export async function updateSyncedRoomPassword(
   }
   const path = `rooms/${cleanRoomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', cleanRoomId), {
+    const passwordHash = await computeRoomPasswordHash(cleanPassword);
+    const roomRef = doc(db, 'rooms', cleanRoomId);
+    const metaRef = doc(db, 'room_join_meta', cleanRoomId);
+    const roomSnap = await getDoc(roomRef);
+    const batch = writeBatch(db);
+    batch.update(roomRef, {
       roomPassword: cleanPassword,
       updatedAt: serverTimestamp(),
     });
+    if (roomSnap.exists()) {
+      const rd = roomSnap.data();
+      const rawTier = rd?.ownerPlanTier;
+      const ownerPlanTier: PlanTier =
+        rawTier === 'MONTHLY' || rawTier === 'ANNUAL' ? rawTier : 'FREE';
+      const maxMembersAllowed = Math.max(
+        1,
+        Math.min(500, Number(rd?.maxMembersAllowed ?? (ownerPlanTier === 'FREE' ? 5 : 50)))
+      );
+      batch.set(metaRef, {
+        roomId: cleanRoomId,
+        leaderUid: String(rd?.leaderUid || auth.currentUser?.uid || ''),
+        status: rd?.status === 'FINISHED' ? 'FINISHED' : 'ACTIVE',
+        ownerPlanTier,
+        maxMembersAllowed,
+        expiresAtMs: Math.max(0, Number(rd?.expiresAtMs ?? 0)),
+        requiresPassword: cleanPassword.length > 0,
+        passwordHash,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
     return cleanPassword;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1014,7 +1127,14 @@ export function subscribeToSyncedRoom(
         },
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`)
+    (error) => {
+      const code = (error as { code?: string })?.code;
+      if (hasSeenSelfInMembers && code === 'permission-denied') {
+        notifyRemovedOnce();
+        return;
+      }
+      handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`);
+    }
   );
 
   const membersQuery = query(
@@ -1102,8 +1222,14 @@ export function subscribeToSyncedRoom(
       });
       callbacks.onCheckpointsUpdate(list);
     },
-    (error) =>
-      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/checkpoints`)
+    (error) => {
+      const code = (error as { code?: string })?.code;
+      if (hasSeenSelfInMembers && code === 'permission-denied') {
+        notifyRemovedOnce();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/checkpoints`);
+    }
   );
 
   const msgQuery = query(
@@ -1178,8 +1304,14 @@ export function subscribeToSyncedRoom(
           .sort((a, b) => a.orderIndex - b.orderIndex);
         callbacks.onActivitiesUpdate?.(list);
       },
-      (error) =>
-        handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/activities`)
+      (error) => {
+        const code = (error as { code?: string })?.code;
+        if (hasSeenSelfInMembers && code === 'permission-denied') {
+          notifyRemovedOnce();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/activities`);
+      }
     );
   }
 
@@ -1311,13 +1443,56 @@ export async function assignSyncedSweeper(
   }
 }
 
+export async function leaveSyncedRoom(
+  roomId: string,
+  uid: string
+): Promise<void> {
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanRoomId}/members/${uid}`;
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  const memberRef = doc(db, 'rooms', cleanRoomId, 'members', uid);
+  try {
+    await runTransaction(db, async (tx) => {
+      const roomSnap = await tx.get(roomRef);
+      const memberSnap = await tx.get(memberRef);
+      if (!memberSnap.exists()) return;
+      if (roomSnap.exists()) {
+        const rd = roomSnap.data();
+        if (rd?.leaderUid === uid) {
+          throw new Error(
+            'Pembuat room tidak dapat keluar sebagai anggota. Gunakan menu Akhiri Safar untuk menutup room.'
+          );
+        }
+        tx.delete(memberRef);
+        if (
+          rd?.status === 'ACTIVE' &&
+          typeof rd?.memberCount === 'number' &&
+          rd.memberCount > 1
+        ) {
+          tx.update(roomRef, {
+            memberCount: rd.memberCount - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        tx.delete(memberRef);
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function removeSyncedMember(
   roomId: string,
   memberUid: string
 ): Promise<void> {
-  const path = `rooms/${roomId}/members/${memberUid}`;
-  const roomRef = doc(db, 'rooms', roomId);
-  const memberRef = doc(db, 'rooms', roomId, 'members', memberUid);
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanRoomId}/members/${memberUid}`;
+  const roomRef = doc(db, 'rooms', cleanRoomId);
+  const memberRef = doc(db, 'rooms', cleanRoomId, 'members', memberUid);
+  const callerUid = auth.currentUser?.uid || '';
+  const isAdminCaller = isVerifiedAdminSession(auth.currentUser);
   try {
     await runTransaction(db, async (tx) => {
       const roomSnap = await tx.get(roomRef);
@@ -1333,6 +1508,7 @@ export async function removeSyncedMember(
       if (roomSnap.exists()) {
         const rd = roomSnap.data();
         if (rd?.status === 'ACTIVE') {
+          const canManageRoomRoles = rd?.leaderUid === callerUid || isAdminCaller;
           const roomPatch: Record<string, unknown> = {
             updatedAt: serverTimestamp(),
           };
@@ -1341,19 +1517,21 @@ export async function removeSyncedMember(
             roomPatch.memberCount = rd.memberCount - 1;
             hasPatch = true;
           }
-          if (Array.isArray(rd?.coMutawwifUids) && rd.coMutawwifUids.includes(memberUid)) {
-            roomPatch.coMutawwifUids = rd.coMutawwifUids.filter(
-              (uid: unknown) => typeof uid === 'string' && uid !== memberUid
-            );
-            hasPatch = true;
-          }
-          if (rd?.coLeaderUid === memberUid) {
-            roomPatch.coLeaderUid = '';
-            hasPatch = true;
-          }
-          if (rd?.actingLeaderUid === memberUid) {
-            roomPatch.actingLeaderUid = '';
-            hasPatch = true;
+          if (canManageRoomRoles) {
+            if (Array.isArray(rd?.coMutawwifUids) && rd.coMutawwifUids.includes(memberUid)) {
+              roomPatch.coMutawwifUids = rd.coMutawwifUids.filter(
+                (uid: unknown) => typeof uid === 'string' && uid !== memberUid
+              );
+              hasPatch = true;
+            }
+            if (rd?.coLeaderUid === memberUid) {
+              roomPatch.coLeaderUid = '';
+              hasPatch = true;
+            }
+            if (rd?.actingLeaderUid === memberUid) {
+              roomPatch.actingLeaderUid = '';
+              hasPatch = true;
+            }
           }
           if (hasPatch) {
             tx.update(roomRef, roomPatch);
@@ -1724,12 +1902,25 @@ export async function clearPriorityRoomBroadcast(roomId: string): Promise<void> 
 }
 
 export async function finishSyncedRoom(roomId: string): Promise<void> {
-  const path = `rooms/${roomId}`;
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanRoomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomId), {
+    await updateDoc(doc(db, 'rooms', cleanRoomId), {
       status: 'FINISHED',
       updatedAt: serverTimestamp(),
     });
+    try {
+      const metaRef = doc(db, 'room_join_meta', cleanRoomId);
+      const metaSnap = await getDoc(metaRef);
+      if (metaSnap.exists()) {
+        await updateDoc(metaRef, {
+          status: 'FINISHED',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore non-critical join meta sync error on finish
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2179,12 +2370,25 @@ export async function adminSetRoomStatus(
   roomId: string,
   status: 'ACTIVE' | 'FINISHED'
 ): Promise<void> {
-  const path = `rooms/${roomId}`;
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanRoomId}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomId), {
+    await updateDoc(doc(db, 'rooms', cleanRoomId), {
       status,
       updatedAt: serverTimestamp(),
     });
+    try {
+      const metaRef = doc(db, 'room_join_meta', cleanRoomId);
+      const metaSnap = await getDoc(metaRef);
+      if (metaSnap.exists()) {
+        await updateDoc(metaRef, {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore if meta doc does not exist
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2210,9 +2414,15 @@ export async function adminResolveRoomSos(roomId: string): Promise<void> {
 }
 
 export async function adminDeleteRoom(roomId: string): Promise<void> {
-  const path = `rooms/${roomId}`;
+  const cleanRoomId = roomId.trim().toUpperCase();
+  const path = `rooms/${cleanRoomId}`;
   try {
-    await deleteDoc(doc(db, 'rooms', roomId));
+    await deleteDoc(doc(db, 'rooms', cleanRoomId));
+    try {
+      await deleteDoc(doc(db, 'room_join_meta', cleanRoomId));
+    } catch {
+      // ignore if meta doc does not exist
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
 import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +45,7 @@ import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.TilesOverlay
+import kotlin.math.abs
 
 enum class TomTomMapStyle {
     ROAD,
@@ -154,6 +156,45 @@ sealed interface TomTomMapPin {
     ) : TomTomMapPin
 }
 
+private class MapOverlayCache(context: Context) {
+    val bitmapCache = LruCache<String, Bitmap>(96)
+    val factory = MapPinDrawableFactory(context)
+
+    var lastPolylinePointsRef: List<RoutePoint>? = null
+    var lastPolylineSignature: Long = 0L
+    var casingPolyline: Polyline? = null
+    var roadPolyline: Polyline? = null
+
+    val markers = HashMap<String, Marker>()
+    val markerVisualKeys = HashMap<String, String>()
+    val markerLatLngs = HashMap<String, Pair<Double, Double>>()
+
+    fun clear() {
+        bitmapCache.evictAll()
+        markers.clear()
+        markerVisualKeys.clear()
+        markerLatLngs.clear()
+        casingPolyline = null
+        roadPolyline = null
+        lastPolylinePointsRef = null
+    }
+}
+
+private fun computePolylineSignature(points: List<RoutePoint>): Long {
+    if (points.size < 2) return 0L
+    var h = points.size.toLong() * 31L
+    val first = points.first()
+    val mid = points[points.size / 2]
+    val last = points.last()
+    h = h * 31L + (first.latitude * 1e5).toLong()
+    h = h * 31L + (first.longitude * 1e5).toLong()
+    h = h * 31L + (mid.latitude * 1e5).toLong()
+    h = h * 31L + (mid.longitude * 1e5).toLong()
+    h = h * 31L + (last.latitude * 1e5).toLong()
+    h = h * 31L + (last.longitude * 1e5).toLong()
+    return h
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun TomTomConvoyMap(
@@ -223,6 +264,8 @@ fun TomTomConvoyMap(
         )
     }
 
+    val overlayCache = remember(context) { MapOverlayCache(context) }
+
     val mapView = remember {
         MapView(context).apply {
             setTileSource(if (isDarkMode) roadNightSource else roadDaySource)
@@ -264,6 +307,7 @@ fun TomTomConvoyMap(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            overlayCache.clear()
             mapView.onDetach()
         }
     }
@@ -295,376 +339,439 @@ fun TomTomConvoyMap(
         modifier = modifier,
         factory = { mapView },
         update = { mv ->
+            var needsInvalidate = false
+
             val desiredSource = when (mapStyle) {
                 TomTomMapStyle.SATELLITE -> satSource
                 TomTomMapStyle.ROAD -> if (isDarkMode) roadNightSource else roadDaySource
             }
             if (mv.tileProvider.tileSource.name() != desiredSource.name()) {
                 mv.setTileSource(desiredSource)
+                needsInvalidate = true
             }
 
-            // Ensure persistent tap & base tile overlays exist without recreating tile providers every 2s
             if (!mv.overlays.contains(eventsOverlay)) {
                 mv.overlays.add(0, eventsOverlay)
+                needsInvalidate = true
             }
             if (mapStyle == TomTomMapStyle.SATELLITE) {
                 if (!mv.overlays.contains(labelsOverlay)) {
                     mv.overlays.add(labelsOverlay)
+                    needsInvalidate = true
                 }
-            } else {
-                mv.overlays.remove(labelsOverlay)
+            } else if (mv.overlays.remove(labelsOverlay)) {
+                needsInvalidate = true
             }
+
             if (showTraffic) {
                 if (!mv.overlays.contains(trafficOverlay)) {
                     mv.overlays.add(trafficOverlay)
+                    needsInvalidate = true
                 }
+            } else if (mv.overlays.remove(trafficOverlay)) {
+                needsInvalidate = true
+            }
+
+            // Diff route polyline only when route geometry changes
+            val newPolySig = computePolylineSignature(polylinePoints)
+            val polylineChanged = overlayCache.lastPolylinePointsRef !== polylinePoints &&
+                overlayCache.lastPolylineSignature != newPolySig
+            if (polylineChanged || (polylinePoints.size < 2 && overlayCache.casingPolyline != null)) {
+                overlayCache.casingPolyline?.let { mv.overlays.remove(it) }
+                overlayCache.roadPolyline?.let { mv.overlays.remove(it) }
+                overlayCache.casingPolyline = null
+                overlayCache.roadPolyline = null
+
+                if (polylinePoints.size >= 2) {
+                    val geoPts = polylinePoints.map { GeoPoint(it.latitude, it.longitude) }
+                    val casing = Polyline(mv).apply {
+                        setPoints(geoPts)
+                        outlinePaint.color = Color.WHITE
+                        outlinePaint.strokeWidth = 15f
+                        outlinePaint.strokeCap = Paint.Cap.ROUND
+                        outlinePaint.strokeJoin = Paint.Join.ROUND
+                    }
+                    val roadLine = Polyline(mv).apply {
+                        setPoints(geoPts)
+                        outlinePaint.color = 0xFF047857.toInt()
+                        outlinePaint.strokeWidth = 9f
+                        outlinePaint.strokeCap = Paint.Cap.ROUND
+                        outlinePaint.strokeJoin = Paint.Join.ROUND
+                    }
+                    // Insert polylines below markers so pins stay clickable & visible above route line
+                    val firstMarkerIndex = mv.overlays.indexOfFirst { it is Marker }
+                    if (firstMarkerIndex >= 0) {
+                        mv.overlays.add(firstMarkerIndex, roadLine)
+                        mv.overlays.add(firstMarkerIndex, casing)
+                    } else {
+                        mv.overlays.add(casing)
+                        mv.overlays.add(roadLine)
+                    }
+                    overlayCache.casingPolyline = casing
+                    overlayCache.roadPolyline = roadLine
+                }
+                overlayCache.lastPolylinePointsRef = polylinePoints
+                overlayCache.lastPolylineSignature = newPolySig
+                needsInvalidate = true
             } else {
-                mv.overlays.remove(trafficOverlay)
+                overlayCache.lastPolylinePointsRef = polylinePoints
             }
 
-            // Remove only dynamic vector overlays (Polyline & Marker) before redrawing
-            mv.overlays.removeAll { it is Polyline || it is Marker }
+            // Diff Marker overlays in-place with LRU bitmap caching
+            val seenKeys = HashSet<String>(pins.size * 2)
+            var wpIdx = 0
+            var dotIdx = 0
 
-            // Route polyline (white casing + blue primary road line)
-            if (polylinePoints.size >= 2) {
-                val geoPts = polylinePoints.map { GeoPoint(it.latitude, it.longitude) }
-                val casing = Polyline(mv).apply {
-                    setPoints(geoPts)
-                    outlinePaint.color = Color.WHITE
-                    outlinePaint.strokeWidth = 15f
-                    outlinePaint.strokeCap = Paint.Cap.ROUND
-                    outlinePaint.strokeJoin = Paint.Join.ROUND
-                }
-                val roadLine = Polyline(mv).apply {
-                    setPoints(geoPts)
-                    outlinePaint.color = 0xFF047857.toInt()
-                    outlinePaint.strokeWidth = 9f
-                    outlinePaint.strokeCap = Paint.Cap.ROUND
-                    outlinePaint.strokeJoin = Paint.Join.ROUND
-                }
-                mv.overlays.add(casing)
-                mv.overlays.add(roadLine)
-            }
-
-            // Markers
             pins.forEach { pin ->
-                val marker = Marker(mv)
-                marker.position = GeoPoint(pin.latitude, pin.longitude)
-                marker.infoWindow = null
-                when (pin) {
-                    is TomTomMapPin.SimpleDotPin -> {
-                        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                        marker.icon = createDotDrawable(context, pin.colorHex)
-                    }
-                    is TomTomMapPin.WaypointBadgePin -> {
-                        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        marker.icon = createPillBadgeDrawable(context, pin.label, pin.colorHex)
-                    }
-                    is TomTomMapPin.CheckpointPin -> {
-                        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        marker.icon = createCheckpointDrawable(context, pin.checkpoint.name)
-                    }
-                    is TomTomMapPin.DestinationPin -> {
-                        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        marker.icon = createDestinationDrawable(context, pin.title, pin.subtitle)
-                    }
+                val pinKey = when (pin) {
+                    is TomTomMapPin.MemberPin -> "m:${pin.member.id}"
+                    is TomTomMapPin.DestinationPin -> "dest"
+                    is TomTomMapPin.CheckpointPin -> "cp:${pin.checkpoint.id}"
+                    is TomTomMapPin.WaypointBadgePin -> "wp:${wpIdx++}"
+                    is TomTomMapPin.SimpleDotPin -> "dot:${dotIdx++}"
+                }
+                seenKeys.add(pinKey)
+
+                val isNavPuck = pin is TomTomMapPin.MemberPin &&
+                    isNavigationMode &&
+                    pin.member.id == navigatedMemberId
+
+                val visualKey = when (pin) {
+                    is TomTomMapPin.SimpleDotPin -> "dot|${pin.colorHex}"
+                    is TomTomMapPin.WaypointBadgePin -> "wp|${pin.label}|${pin.colorHex}"
+                    is TomTomMapPin.CheckpointPin -> "cp|${pin.checkpoint.name}"
+                    is TomTomMapPin.DestinationPin -> "dest|${pin.title}|${pin.subtitle}"
                     is TomTomMapPin.MemberPin -> {
-                        val isNavPuck = isNavigationMode && pin.member.id == navigatedMemberId
                         if (isNavPuck) {
-                            marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                            marker.icon = createNavigationPuckDrawable(context, pin.isOffRoute || pin.isSosBeacon)
+                            "nav|${pin.isOffRoute || pin.isSosBeacon}"
                         } else {
-                            marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                            marker.icon = createMemberDrawable(context, pin)
-                        }
-                        marker.setOnMarkerClickListener { _, _ ->
-                            currentOnMemberClick(pin.member.id)
-                            true
+                            val m = pin.member
+                            "mem|${m.fullName}|${m.isCurrentUser}|${m.role}|${m.isCoLeader}|" +
+                                "${m.isActingLeader}|${m.isSweeper}|${m.isAutoSweeper}|" +
+                                "${m.vehicleType}|${m.conditionStatus}|${pin.isSelected}|" +
+                                "${pin.isOffRoute}|${pin.isStraggler}|${pin.isSosBeacon}"
                         }
                     }
                 }
-                mv.overlays.add(marker)
+
+                var marker = overlayCache.markers[pinKey]
+                val isNewMarker = marker == null
+                if (marker == null) {
+                    marker = Marker(mv).apply {
+                        infoWindow = null
+                        if (pin is TomTomMapPin.MemberPin) {
+                            val memberId = pin.member.id
+                            setOnMarkerClickListener { _, _ ->
+                                currentOnMemberClick(memberId)
+                                true
+                            }
+                        }
+                    }
+                    overlayCache.markers[pinKey] = marker
+                    mv.overlays.add(marker)
+                    needsInvalidate = true
+                }
+
+                val prevLatLng = overlayCache.markerLatLngs[pinKey]
+                if (isNewMarker ||
+                    prevLatLng == null ||
+                    abs(prevLatLng.first - pin.latitude) > 1e-6 ||
+                    abs(prevLatLng.second - pin.longitude) > 1e-6
+                ) {
+                    marker.position = GeoPoint(pin.latitude, pin.longitude)
+                    overlayCache.markerLatLngs[pinKey] = pin.latitude to pin.longitude
+                    needsInvalidate = true
+                }
+
+                if (isNewMarker || overlayCache.markerVisualKeys[pinKey] != visualKey) {
+                    val cachedBitmap = overlayCache.bitmapCache.get(visualKey)
+                        ?: when (pin) {
+                            is TomTomMapPin.SimpleDotPin ->
+                                overlayCache.factory.createDotBitmap(pin.colorHex)
+                            is TomTomMapPin.WaypointBadgePin ->
+                                overlayCache.factory.createPillBadgeBitmap(pin.label, pin.colorHex)
+                            is TomTomMapPin.CheckpointPin ->
+                                overlayCache.factory.createCheckpointBitmap(pin.checkpoint.name)
+                            is TomTomMapPin.DestinationPin ->
+                                overlayCache.factory.createDestinationBitmap(pin.title, pin.subtitle)
+                            is TomTomMapPin.MemberPin -> {
+                                if (isNavPuck) {
+                                    overlayCache.factory.createNavigationPuckBitmap(
+                                        pin.isOffRoute || pin.isSosBeacon
+                                    )
+                                } else {
+                                    overlayCache.factory.createMemberBitmap(pin)
+                                }
+                            }
+                        }.also { overlayCache.bitmapCache.put(visualKey, it) }
+
+                    when (pin) {
+                        is TomTomMapPin.SimpleDotPin ->
+                            marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                        is TomTomMapPin.MemberPin ->
+                            if (isNavPuck) {
+                                marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            } else {
+                                marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            }
+                        else -> marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    }
+                    marker.icon = BitmapDrawable(context.resources, cachedBitmap)
+                    overlayCache.markerVisualKeys[pinKey] = visualKey
+                    needsInvalidate = true
+                }
+            }
+
+            if (overlayCache.markers.size > seenKeys.size) {
+                val iterator = overlayCache.markers.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.key !in seenKeys) {
+                        mv.overlays.remove(entry.value)
+                        overlayCache.markerVisualKeys.remove(entry.key)
+                        overlayCache.markerLatLngs.remove(entry.key)
+                        iterator.remove()
+                        needsInvalidate = true
+                    }
+                }
             }
 
             val desiredOrientation = if (isNavigationMode) -navigationHeadingDeg else 0f
-            if (kotlin.math.abs(mv.mapOrientation - desiredOrientation) >= 1f) {
+            if (abs(mv.mapOrientation - desiredOrientation) >= 1f) {
                 mv.mapOrientation = desiredOrientation
+                needsInvalidate = true
             }
 
-            mv.invalidate()
+            if (needsInvalidate) {
+                mv.invalidate()
+            }
         }
     )
 }
 
-private fun dpToPx(context: Context, dp: Float): Float =
-    dp * context.resources.displayMetrics.density
+private class MapPinDrawableFactory(context: Context) {
+    private val density = context.resources.displayMetrics.density
 
-private fun createDotDrawable(context: Context, colorHex: Int): BitmapDrawable {
-    val size = dpToPx(context, 18f).toInt().coerceAtLeast(12)
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val r = size / 2f
-    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorHex }
-    canvas.drawCircle(r, r, r - 1f, borderPaint)
-    canvas.drawCircle(r, r, r - dpToPx(context, 2.5f), fillPaint)
-    return BitmapDrawable(context.resources, bmp)
-}
-
-private fun createPillBadgeDrawable(
-    context: Context,
-    label: String,
-    bgColor: Int
-): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 11f * d
-        typeface = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
-    }
-    val textWidth = textPaint.measureText(label)
-    val w = (textWidth + 18f * d).toInt().coerceAtLeast((36f * d).toInt())
-    val h = (26f * d).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val rect = RectF(1f * d, 1f * d, w - 1f * d, h - 1f * d)
-    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
-    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 2f * d
+        strokeWidth = 2f * density
     }
-    canvas.drawRoundRect(rect, 12f * d, 12f * d, bgPaint)
-    canvas.drawRoundRect(rect, 12f * d, 12f * d, strokePaint)
-    canvas.drawText(label, w / 2f, h / 2f + 4f * d, textPaint)
-    return BitmapDrawable(context.resources, bmp)
-}
-
-private fun createCheckpointDrawable(context: Context, name: String): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val safeName = if (name.length > 18) "${name.take(17)}…" else name
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val textPaintBold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 10f * d
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
-    val pillW = (textPaint.measureText(safeName) + 16f * d).coerceAtLeast(60f * d)
-    val circleSize = 24f * d
-    val w = pillW.toInt().coerceAtLeast(circleSize.toInt())
-    val h = (48f * d).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-
-    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF047857.toInt() }
-    val whiteStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = 2f * d
-    }
-    val pillRect = RectF(1f * d, 1f * d, w - 1f * d, 20f * d)
-    canvas.drawRoundRect(pillRect, 8f * d, 8f * d, bgPaint)
-    canvas.drawText(safeName, w / 2f, 14f * d, textPaint)
-
-    val cx = w / 2f
-    val cy = h - circleSize / 2f - 1f * d
-    canvas.drawCircle(cx, cy, circleSize / 2f - 1f * d, bgPaint)
-    canvas.drawCircle(cx, cy, circleSize / 2f - 1f * d, whiteStroke)
-    canvas.drawText("R", cx, cy + 3.5f * d, textPaint)
-    return BitmapDrawable(context.resources, bmp)
-}
-
-private fun createDestinationDrawable(
-    context: Context,
-    title: String,
-    subtitle: String
-): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val safeTitle = if (title.length > 24) "${title.take(23)}…" else title
-    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 10.5f * d
-        typeface = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
-    }
-    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val subPaintMono = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF86EFAC.toInt()
-        textSize = 9.5f * d
+        textSize = 9.5f * density
         typeface = Typeface.MONOSPACE
         textAlign = Paint.Align.CENTER
     }
-    val boxW = maxOf(titlePaint.measureText(safeTitle), subPaint.measureText(subtitle)) + 20f * d
-    val w = boxW.toInt().coerceAtLeast((90f * d).toInt())
-    val h = (70f * d).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-
-    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0F172A.toInt() }
-    val cardRect = RectF(1f * d, 1f * d, w - 1f * d, 36f * d)
-    canvas.drawRoundRect(cardRect, 10f * d, 10f * d, cardPaint)
-    canvas.drawText(safeTitle, w / 2f, 15f * d, titlePaint)
-    canvas.drawText(subtitle, w / 2f, 29f * d, subPaint)
-
-    val flagRadius = 13f * d
-    val cx = w / 2f
-    val cy = h - flagRadius - 2f * d
-    val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF047857.toInt() }
-    val whiteStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f * d
+        strokeWidth = 1.2f * density
     }
-    canvas.drawCircle(cx, cy, flagRadius, greenPaint)
-    canvas.drawCircle(cx, cy, flagRadius, whiteStroke)
-    canvas.drawText("★", cx, cy + 4f * d, titlePaint)
-    return BitmapDrawable(context.resources, bmp)
-}
+    private val rect = RectF()
+    private val arrowPath = Path()
 
-private fun createMemberDrawable(
-    context: Context,
-    pin: TomTomMapPin.MemberPin
-): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val member = pin.member
-    val prefix = when {
-        pin.isSosBeacon -> "SOS · "
-        member.isActingLeader && member.role != UserRole.TOUR_LEADER -> "Plt.Ldr · "
-        member.isCoLeader && member.isSweeper -> if (member.isAutoSweeper) "Co/Swp* · " else "Co/Swp · "
-        member.isCoLeader -> "Co-Ldr · "
-        member.isSweeper -> if (member.isAutoSweeper) "Swp(Auto) · " else "Swp · "
-        else -> ""
-    }
-    val suffix = if (member.isCurrentUser) " (Anda)" else ""
-    val rawLabel = "$prefix${member.fullName}$suffix"
-    val label = if (rawLabel.length > 22) "${rawLabel.take(21)}…" else rawLabel
+    private fun dp(value: Float): Float = value * density
 
-    val pillBg = when {
-        pin.isSosBeacon -> 0xFF991B1B.toInt()
-        pin.isOffRoute -> 0xFFDC2626.toInt()
-        pin.isStraggler || member.isSweeper -> 0xFFB45309.toInt()
-        member.isActingLeader && member.role != UserRole.TOUR_LEADER -> 0xFF7C3AED.toInt()
-        member.isCoLeader -> 0xFF0F766E.toInt()
-        pin.isSelected -> 0xFF047857.toInt()
-        else -> Color.WHITE
-    }
-    val pillTextColor = if (
-        pin.isSosBeacon ||
-        pin.isOffRoute ||
-        pin.isStraggler ||
-        member.isSweeper ||
-        pin.isSelected ||
-        (member.isActingLeader && member.role != UserRole.TOUR_LEADER) ||
-        member.isCoLeader
-    ) {
-        Color.WHITE
-    } else {
-        0xFF0F172A.toInt()
-    }
-    val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pillBg }
-    val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (pin.isSosBeacon || pin.isOffRoute) 0xFF7F1D1D.toInt() else 0xFFCBD5E1.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = 1.2f * d
-    }
-    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = pillTextColor
-        textSize = 10f * d
-        typeface = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
+    fun createDotBitmap(colorHex: Int): Bitmap {
+        val size = dp(18f).toInt().coerceAtLeast(12)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val r = size / 2f
+        fillPaint.color = colorHex
+        canvas.drawCircle(r, r, r - 1f, borderPaint)
+        canvas.drawCircle(r, r, r - dp(2.5f), fillPaint)
+        return bmp
     }
 
-    val pillW = labelPaint.measureText(label) + 16f * d
-    val w = pillW.toInt().coerceAtLeast((52f * d).toInt())
-    val h = (56f * d).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-
-    val pillRect = RectF(1f * d, 1f * d, w - 1f * d, 20f * d)
-    canvas.drawRoundRect(pillRect, 8f * d, 8f * d, pillPaint)
-    canvas.drawRoundRect(pillRect, 8f * d, 8f * d, pillBorder)
-    canvas.drawText(label, w / 2f, 14f * d, labelPaint)
-
-    val cx = w / 2f
-    val pinR = 14f * d
-    val cy = h - pinR - 3f * d
-
-    if (pin.isSosBeacon) {
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66DC2626 }
-        canvas.drawCircle(cx, cy, pinR + 4f * d, haloPaint)
+    fun createPillBadgeBitmap(label: String, bgColor: Int): Bitmap {
+        textPaintBold.color = Color.WHITE
+        textPaintBold.textSize = dp(11f)
+        val textWidth = textPaintBold.measureText(label)
+        val w = (textWidth + dp(18f)).toInt().coerceAtLeast(dp(36f).toInt())
+        val h = dp(26f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        rect.set(dp(1f), dp(1f), w - dp(1f), h - dp(1f))
+        fillPaint.color = bgColor
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = dp(2f)
+        canvas.drawRoundRect(rect, dp(12f), dp(12f), fillPaint)
+        canvas.drawRoundRect(rect, dp(12f), dp(12f), strokePaint)
+        canvas.drawText(label, w / 2f, h / 2f + dp(4f), textPaintBold)
+        return bmp
     }
 
-    val pinColor = when {
-        pin.isSosBeacon || pin.isOffRoute -> 0xFFDC2626.toInt()
-        member.isActingLeader -> 0xFF7C3AED.toInt()
-        member.isCoLeader -> 0xFF0D9488.toInt()
-        member.isCurrentUser -> 0xFFB45309.toInt()
-        member.role == UserRole.TOUR_LEADER -> 0xFF047857.toInt()
-        else -> 0xFF334155.toInt()
-    }
-    val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pinColor }
-    val whiteStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeWidth = 2f * d
-    }
-    canvas.drawCircle(cx, cy, pinR, circlePaint)
-    canvas.drawCircle(cx, cy, pinR, whiteStroke)
+    fun createCheckpointBitmap(name: String): Bitmap {
+        val safeName = if (name.length > 18) "${name.take(17)}…" else name
+        textPaintBold.color = Color.WHITE
+        textPaintBold.textSize = dp(10f)
+        val pillW = (textPaintBold.measureText(safeName) + dp(16f)).coerceAtLeast(dp(60f))
+        val circleSize = dp(24f)
+        val w = pillW.toInt().coerceAtLeast(circleSize.toInt())
+        val h = dp(48f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
 
-    val glyph = when {
-        pin.isSosBeacon || member.conditionStatus == MemberConditionStatus.SOS -> "!"
-        member.vehicleType == VehicleType.MOBIL -> "B"
-        else -> "J"
-    }
-    val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 11f * d
-        typeface = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
-    }
-    canvas.drawText(glyph, cx, cy + 4f * d, glyphPaint)
+        fillPaint.color = 0xFF047857.toInt()
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = dp(2f)
+        rect.set(dp(1f), dp(1f), w - dp(1f), dp(20f))
+        canvas.drawRoundRect(rect, dp(8f), dp(8f), fillPaint)
+        canvas.drawText(safeName, w / 2f, dp(14f), textPaintBold)
 
-    return BitmapDrawable(context.resources, bmp)
-}
-
-private fun createNavigationPuckDrawable(
-    context: Context,
-    isAlert: Boolean
-): BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val size = (52f * d).toInt().coerceAtLeast(48)
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val cx = size / 2f
-    val cy = size / 2f
-
-    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isAlert) 0x55DC2626 else 0x55047857
+        val cx = w / 2f
+        val cy = h - circleSize / 2f - dp(1f)
+        canvas.drawCircle(cx, cy, circleSize / 2f - dp(1f), fillPaint)
+        canvas.drawCircle(cx, cy, circleSize / 2f - dp(1f), strokePaint)
+        canvas.drawText("R", cx, cy + dp(3.5f), textPaintBold)
+        return bmp
     }
-    canvas.drawCircle(cx, cy, 23f * d, haloPaint)
 
-    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-    }
-    canvas.drawCircle(cx, cy, 17f * d, ringPaint)
+    fun createDestinationBitmap(title: String, subtitle: String): Bitmap {
+        val safeTitle = if (title.length > 24) "${title.take(23)}…" else title
+        textPaintBold.color = Color.WHITE
+        textPaintBold.textSize = dp(10.5f)
+        val boxW = maxOf(textPaintBold.measureText(safeTitle), subPaintMono.measureText(subtitle)) + dp(20f)
+        val w = boxW.toInt().coerceAtLeast(dp(90f).toInt())
+        val h = dp(70f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
 
-    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isAlert) 0xFFDC2626.toInt() else 0xFF0F172A.toInt()
-    }
-    canvas.drawCircle(cx, cy, 14f * d, corePaint)
+        fillPaint.color = 0xFF0F172A.toInt()
+        rect.set(dp(1f), dp(1f), w - dp(1f), dp(36f))
+        canvas.drawRoundRect(rect, dp(10f), dp(10f), fillPaint)
+        canvas.drawText(safeTitle, w / 2f, dp(15f), textPaintBold)
+        canvas.drawText(subtitle, w / 2f, dp(29f), subPaintMono)
 
-    val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isAlert) Color.WHITE else 0xFF34D399.toInt()
-        style = Paint.Style.FILL
+        val flagRadius = dp(13f)
+        val cx = w / 2f
+        val cy = h - flagRadius - dp(2f)
+        fillPaint.color = 0xFF047857.toInt()
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = dp(2f)
+        canvas.drawCircle(cx, cy, flagRadius, fillPaint)
+        canvas.drawCircle(cx, cy, flagRadius, strokePaint)
+        canvas.drawText("★", cx, cy + dp(4f), textPaintBold)
+        return bmp
     }
-    val arrowPath = Path().apply {
-        moveTo(cx, cy - 10f * d)
-        lineTo(cx + 8.5f * d, cy + 7.5f * d)
-        lineTo(cx, cy + 3.2f * d)
-        lineTo(cx - 8.5f * d, cy + 7.5f * d)
-        close()
-    }
-    canvas.drawPath(arrowPath, arrowPaint)
 
-    return BitmapDrawable(context.resources, bmp)
+    fun createMemberBitmap(pin: TomTomMapPin.MemberPin): Bitmap {
+        val member = pin.member
+        val prefix = when {
+            pin.isSosBeacon -> "SOS · "
+            member.isActingLeader && member.role != UserRole.TOUR_LEADER -> "Plt.Ldr · "
+            member.isCoLeader && member.isSweeper -> if (member.isAutoSweeper) "Co/Swp* · " else "Co/Swp · "
+            member.isCoLeader -> "Co-Ldr · "
+            member.isSweeper -> if (member.isAutoSweeper) "Swp(Auto) · " else "Swp · "
+            else -> ""
+        }
+        val suffix = if (member.isCurrentUser) " (Anda)" else ""
+        val rawLabel = "$prefix${member.fullName}$suffix"
+        val label = if (rawLabel.length > 22) "${rawLabel.take(21)}…" else rawLabel
+
+        val pillBg = when {
+            pin.isSosBeacon -> 0xFF991B1B.toInt()
+            pin.isOffRoute -> 0xFFDC2626.toInt()
+            pin.isStraggler || member.isSweeper -> 0xFFB45309.toInt()
+            member.isActingLeader && member.role != UserRole.TOUR_LEADER -> 0xFF7C3AED.toInt()
+            member.isCoLeader -> 0xFF0F766E.toInt()
+            pin.isSelected -> 0xFF047857.toInt()
+            else -> Color.WHITE
+        }
+        val pillTextColor = if (
+            pin.isSosBeacon ||
+            pin.isOffRoute ||
+            pin.isStraggler ||
+            member.isSweeper ||
+            pin.isSelected ||
+            (member.isActingLeader && member.role != UserRole.TOUR_LEADER) ||
+            member.isCoLeader
+        ) {
+            Color.WHITE
+        } else {
+            0xFF0F172A.toInt()
+        }
+
+        textPaintBold.color = pillTextColor
+        textPaintBold.textSize = dp(10f)
+        val pillW = textPaintBold.measureText(label) + dp(16f)
+        val w = pillW.toInt().coerceAtLeast(dp(52f).toInt())
+        val h = dp(56f).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        fillPaint.color = pillBg
+        pillBorderPaint.color = if (pin.isSosBeacon || pin.isOffRoute) 0xFF7F1D1D.toInt() else 0xFFCBD5E1.toInt()
+        rect.set(dp(1f), dp(1f), w - dp(1f), dp(20f))
+        canvas.drawRoundRect(rect, dp(8f), dp(8f), fillPaint)
+        canvas.drawRoundRect(rect, dp(8f), dp(8f), pillBorderPaint)
+        canvas.drawText(label, w / 2f, dp(14f), textPaintBold)
+
+        val cx = w / 2f
+        val pinR = dp(14f)
+        val cy = h - pinR - dp(3f)
+
+        if (pin.isSosBeacon) {
+            fillPaint.color = 0x66DC2626
+            canvas.drawCircle(cx, cy, pinR + dp(4f), fillPaint)
+        }
+
+        fillPaint.color = when {
+            pin.isSosBeacon || pin.isOffRoute -> 0xFFDC2626.toInt()
+            member.isActingLeader -> 0xFF7C3AED.toInt()
+            member.isCoLeader -> 0xFF0D9488.toInt()
+            member.isCurrentUser -> 0xFFB45309.toInt()
+            member.role == UserRole.TOUR_LEADER -> 0xFF047857.toInt()
+            else -> 0xFF334155.toInt()
+        }
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = dp(2f)
+        canvas.drawCircle(cx, cy, pinR, fillPaint)
+        canvas.drawCircle(cx, cy, pinR, strokePaint)
+
+        val glyph = when {
+            pin.isSosBeacon || member.conditionStatus == MemberConditionStatus.SOS -> "!"
+            member.vehicleType == VehicleType.MOBIL -> "B"
+            else -> "J"
+        }
+        textPaintBold.color = Color.WHITE
+        textPaintBold.textSize = dp(11f)
+        canvas.drawText(glyph, cx, cy + dp(4f), textPaintBold)
+
+        return bmp
+    }
+
+    fun createNavigationPuckBitmap(isAlert: Boolean): Bitmap {
+        val size = dp(52f).toInt().coerceAtLeast(48)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val cx = size / 2f
+        val cy = size / 2f
+
+        fillPaint.color = if (isAlert) 0x55DC2626 else 0x55047857
+        canvas.drawCircle(cx, cy, dp(23f), fillPaint)
+
+        canvas.drawCircle(cx, cy, dp(17f), borderPaint)
+
+        fillPaint.color = if (isAlert) 0xFFDC2626.toInt() else 0xFF0F172A.toInt()
+        canvas.drawCircle(cx, cy, dp(14f), fillPaint)
+
+        fillPaint.color = if (isAlert) Color.WHITE else 0xFF34D399.toInt()
+        arrowPath.reset()
+        arrowPath.moveTo(cx, cy - dp(10f))
+        arrowPath.lineTo(cx + dp(8.5f), cy + dp(7.5f))
+        arrowPath.lineTo(cx, cy + dp(3.2f))
+        arrowPath.lineTo(cx - dp(8.5f), cy + dp(7.5f))
+        arrowPath.close()
+        canvas.drawPath(arrowPath, fillPaint)
+
+        return bmp
+    }
 }
