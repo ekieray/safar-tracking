@@ -202,7 +202,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         const val ALERT_ACTION_OPEN_CHAT = "OPEN_CHAT"
         const val ALERT_ACTION_OPEN_MAP = "OPEN_MAP"
         const val ALERT_ACTION_OPEN_DASHBOARD = "OPEN_DASHBOARD"
-        const val MISSING_PILGRIM_THRESHOLD_MS = 75_000L
+        const val MISSING_PILGRIM_THRESHOLD_MS = 120_000L
     }
 
     private data class SimTemplate(
@@ -750,10 +750,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // Filter extreme indoor GPS jitter unless it is our first fix or last update is stale
                 val isPoorIndoorJitter = sample.accuracyMeters > 80 &&
                     lastTelemetrySentMs > 0L &&
-                    (now - lastTelemetrySentMs < 30_000L)
+                    (now - lastTelemetrySentMs < 25_000L)
                 if (isPoorIndoorJitter) {
                     _uiState.update { cur ->
                         cur.copy(
@@ -790,6 +789,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                 sample.accuracyMeters > 65 -> ConnectionStatus.WEAK_SIGNAL
                                 else -> ConnectionStatus.CONNECTED
                             },
+                            lastUpdatedEpochMs = now,
                             lastLocationText = String.format(
                                 Locale.US,
                                 "GPS (%.4f, %.4f)",
@@ -1004,7 +1004,49 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                val latestRoom = _uiState.value.activeRoom
+                val latestState = _uiState.value
+                val latestRoom = latestState.activeRoom
+                val tickNowMs = System.currentTimeMillis()
+                if (latestRoom != null &&
+                    latestRoom.isSyncedRoom &&
+                    latestState.isNetworkOnline &&
+                    !latestState.isFamilyAccount &&
+                    gpsTracker.hasLocationPermission() &&
+                    (lastTelemetrySentMs == 0L || tickNowMs - lastTelemetrySentMs >= 45_000L)
+                ) {
+                    val uid = syncRepo.currentUid()
+                    val quickSample = if (lastTelemetryLat.isFinite() && lastTelemetryLng.isFinite()) {
+                        null
+                    } else {
+                        gpsTracker.fetchQuickLocationOnce()
+                    }
+                    val lat = quickSample?.latitude
+                        ?: lastTelemetryLat.takeIf { it.isFinite() }
+                        ?: latestState.userGpsLat
+                    val lng = quickSample?.longitude
+                        ?: lastTelemetryLng.takeIf { it.isFinite() }
+                        ?: latestState.userGpsLng
+                    if (uid != null && lat != null && lng != null) {
+                        lastTelemetrySentMs = tickNowMs
+                        lastTelemetryLat = lat
+                        lastTelemetryLng = lng
+                        val hbRes = syncRepo.publishTelemetryAwait(
+                            roomId = latestRoom.roomId,
+                            uid = uid,
+                            latitude = lat,
+                            longitude = lng,
+                            speedKmh = quickSample?.speedKmh ?: 0,
+                            heading = quickSample?.headingDegrees ?: 0,
+                            accuracyMeters = quickSample?.accuracyMeters ?: latestState.gpsAccuracyMeters,
+                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress
+                        )
+                        if (hbRes.isSuccess) {
+                            BackgroundKeepAliveBridge.lastTelemetryPushMs = tickNowMs
+                            BackgroundKeepAliveBridge.lastSentLat = lat
+                            BackgroundKeepAliveBridge.lastSentLng = lng
+                        }
+                    }
+                }
                 missingCheckTick++
                 if (latestRoom != null && latestRoom.isSyncedRoom && missingCheckTick >= 2) {
                     missingCheckTick = 0
@@ -5134,7 +5176,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         room: TourRoom,
         nowMs: Long = System.currentTimeMillis()
     ): MissingPilgrimAlertState {
+        val curState = _uiState.value
+        val selfActivelyTracking = curState.isNetworkOnline && curState.gpsStatus == GpsTrackingStatus.ACTIVE
         val affected = room.members.filter { member ->
+            if (member.isCurrentUser && selfActivelyTracking) {
+                return@filter false
+            }
             val isOffline = member.connectionStatus == ConnectionStatus.OFFLINE
             val isStale = room.isSyncedRoom &&
                 member.lastUpdatedEpochMs > 0L &&
@@ -7172,7 +7219,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 .setContentText("$names tidak mengirim pembaruan lokasi.")
                 .setStyle(
                     NotificationCompat.BigTextStyle()
-                        .bigText("${affected.size} jamaah tidak terdeteksi (>75 detik / offline): $names. Segera cek posisi terakhir di peta.")
+                        .bigText("${affected.size} jamaah tidak terdeteksi (>${MISSING_PILGRIM_THRESHOLD_MS / 1000L} detik / offline): $names. Segera cek posisi terakhir di peta.")
                 )
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)

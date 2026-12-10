@@ -292,19 +292,24 @@ class SafarBackgroundService : Service() {
                                 } else true
                                 val heartbeatDue = now - BackgroundKeepAliveBridge.lastTelemetryPushMs >= maxHeartbeatGapMs
 
-                                if (acc <= 90 && (movedEnough || heartbeatDue)) {
-                                    val speedKmh = if (loc.hasSpeed() && loc.speed >= 0f) {
+                                if ((acc <= 90 && movedEnough) || heartbeatDue) {
+                                    val useLastGoodCoord = acc > 120 &&
+                                        BackgroundKeepAliveBridge.lastSentLat.isFinite() &&
+                                        BackgroundKeepAliveBridge.lastSentLng.isFinite()
+                                    val sendLat = if (useLastGoodCoord) BackgroundKeepAliveBridge.lastSentLat else loc.latitude
+                                    val sendLng = if (useLastGoodCoord) BackgroundKeepAliveBridge.lastSentLng else loc.longitude
+                                    val speedKmh = if (useLastGoodCoord) 0 else if (loc.hasSpeed() && loc.speed >= 0f) {
                                         (loc.speed * 3.6f).roundToInt()
                                     } else 0
-                                    val heading = if (loc.hasBearing() && loc.bearing >= 0f) {
+                                    val heading = if (useLastGoodCoord) 0 else if (loc.hasBearing() && loc.bearing >= 0f) {
                                         loc.bearing.roundToInt() % 360
                                     } else 0
                                     val pushRes = runCatching {
                                         syncRepo.publishTelemetryAwait(
                                             roomId = roomId,
                                             uid = uid,
-                                            latitude = loc.latitude,
-                                            longitude = loc.longitude,
+                                            latitude = sendLat,
+                                            longitude = sendLng,
                                             speedKmh = speedKmh,
                                             heading = heading,
                                             accuracyMeters = acc,
@@ -313,8 +318,8 @@ class SafarBackgroundService : Service() {
                                     }.getOrNull()
                                     if (pushRes?.isSuccess == true) {
                                         BackgroundKeepAliveBridge.lastTelemetryPushMs = now
-                                        BackgroundKeepAliveBridge.lastSentLat = loc.latitude
-                                        BackgroundKeepAliveBridge.lastSentLng = loc.longitude
+                                        BackgroundKeepAliveBridge.lastSentLat = sendLat
+                                        BackgroundKeepAliveBridge.lastSentLng = sendLng
                                     }
                                 }
                             }

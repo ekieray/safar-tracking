@@ -11,6 +11,7 @@ import com.konvoiku.touring.ui.navigation.ConvoyNavGraph
 import com.konvoiku.touring.ui.theme.KonvoiKuTheme
 import com.konvoiku.touring.viewmodel.ConvoyViewModel
 import org.osmdroid.config.Configuration
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var convoyViewModel: ConvoyViewModel
@@ -21,8 +22,13 @@ class MainActivity : ComponentActivity() {
         convoyViewModel = ViewModelProvider(this)[ConvoyViewModel::class.java]
         convoyViewModel.handleIncomingIntent(intent)
 
+        val osmBaseDir = File(cacheDir, "osmdroid").apply { mkdirs() }
+        val osmTileDir = File(osmBaseDir, "tiles").apply { mkdirs() }
         Configuration.getInstance().apply {
-            userAgentValue = packageName
+            load(applicationContext, getSharedPreferences("osmdroid_prefs", MODE_PRIVATE))
+            osmdroidBasePath = osmBaseDir
+            osmdroidTileCache = osmTileDir
+            userAgentValue = "SafarTracking/1.0 ($packageName)"
         }
         enableEdgeToEdge()
         setContent {

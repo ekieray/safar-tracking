@@ -92,11 +92,7 @@ class GpsLocationTracker(private val context: Context) {
             stationaryMode -> 8_000L
             else -> 1_500L
         }
-        val effectiveDistance = when {
-            batterySaver -> maxOf(minDistanceMeters, 18f)
-            stationaryMode -> maxOf(minDistanceMeters, 12f)
-            else -> maxOf(minDistanceMeters, 4f)
-        }
+        val effectiveDistance = 0f
         val request = LocationRequest.Builder(priority, effectiveInterval)
             .setMinUpdateIntervalMillis(effectiveMinUpdate)
             .setMinUpdateDistanceMeters(effectiveDistance)

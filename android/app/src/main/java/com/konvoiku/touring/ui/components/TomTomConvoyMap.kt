@@ -113,6 +113,23 @@ private fun createTomTomTileSource(
     }
 }
 
+private fun createPublicTileSource(
+    name: String,
+    baseUrls: Array<String>,
+    ext: String = ".png",
+    maxZoom: Int = 19,
+    urlBuilder: (baseUrl: String, z: Int, x: Int, y: Int) -> String
+): OnlineTileSourceBase {
+    return object : OnlineTileSourceBase(name, 1, maxZoom, 256, ext, baseUrls) {
+        override fun getTileURLString(pMapTileIndex: Long): String {
+            val z = MapTileIndex.getZoom(pMapTileIndex)
+            val x = MapTileIndex.getX(pMapTileIndex)
+            val y = MapTileIndex.getY(pMapTileIndex)
+            return urlBuilder(baseUrl, z, x, y)
+        }
+    }
+}
+
 sealed interface TomTomMapPin {
     val latitude: Double
     val longitude: Double
@@ -222,38 +239,90 @@ fun TomTomConvoyMap(
     val currentOnUserDrag by rememberUpdatedState(onUserDrag)
     val currentOnMemberClick by rememberUpdatedState(onMemberPinClick)
 
-    val roadDaySource = remember {
-        createTomTomTileSource(
-            name = "TomTomRoadDay",
-            urlTemplate = { z, x, y, key ->
-                "https://api.tomtom.com/map/1/tile/basic/main/$z/$x/$y.png?key=$key&tileSize=256"
+    val hasTomTomKey = remember { BuildConfig.TOMTOM_API_KEY.isNotBlank() }
+
+    val roadDaySource = remember(hasTomTomKey) {
+        if (hasTomTomKey) {
+            createTomTomTileSource(
+                name = "TomTomRoadDay",
+                urlTemplate = { z, x, y, key ->
+                    "https://api.tomtom.com/map/1/tile/basic/main/$z/$x/$y.png?key=$key&tileSize=256"
+                }
+            )
+        } else {
+            createPublicTileSource(
+                name = "CartoVoyagerDay",
+                baseUrls = arrayOf(
+                    "https://a.basemaps.cartocdn.com/",
+                    "https://b.basemaps.cartocdn.com/",
+                    "https://c.basemaps.cartocdn.com/"
+                )
+            ) { base, z, x, y ->
+                "${base}rastertiles/voyager/$z/$x/$y.png"
             }
-        )
+        }
     }
-    val roadNightSource = remember {
-        createTomTomTileSource(
-            name = "TomTomRoadNight",
-            urlTemplate = { z, x, y, key ->
-                "https://api.tomtom.com/map/1/tile/basic/night/$z/$x/$y.png?key=$key&tileSize=256"
+    val roadNightSource = remember(hasTomTomKey) {
+        if (hasTomTomKey) {
+            createTomTomTileSource(
+                name = "TomTomRoadNight",
+                urlTemplate = { z, x, y, key ->
+                    "https://api.tomtom.com/map/1/tile/basic/night/$z/$x/$y.png?key=$key&tileSize=256"
+                }
+            )
+        } else {
+            createPublicTileSource(
+                name = "CartoDarkNight",
+                baseUrls = arrayOf(
+                    "https://a.basemaps.cartocdn.com/",
+                    "https://b.basemaps.cartocdn.com/",
+                    "https://c.basemaps.cartocdn.com/"
+                )
+            ) { base, z, x, y ->
+                "${base}dark_all/$z/$x/$y.png"
             }
-        )
+        }
     }
-    val satSource = remember {
-        createTomTomTileSource(
-            name = "TomTomSat",
-            urlTemplate = { z, x, y, key ->
-                "https://api.tomtom.com/map/1/tile/sat/main/$z/$x/$y.jpg?key=$key&tileSize=256"
-            },
-            isPng = false
-        )
-    }
-    val labelsSource = remember {
-        createTomTomTileSource(
-            name = "TomTomLabels",
-            urlTemplate = { z, x, y, key ->
-                "https://api.tomtom.com/map/1/tile/labels/main/$z/$x/$y.png?key=$key&tileSize=256"
+    val satSource = remember(hasTomTomKey) {
+        if (hasTomTomKey) {
+            createTomTomTileSource(
+                name = "TomTomSat",
+                urlTemplate = { z, x, y, key ->
+                    "https://api.tomtom.com/map/1/tile/sat/main/$z/$x/$y.jpg?key=$key&tileSize=256"
+                },
+                isPng = false
+            )
+        } else {
+            createPublicTileSource(
+                name = "EsriWorldImagery",
+                baseUrls = arrayOf("https://server.arcgisonline.com/"),
+                ext = ".jpg",
+                maxZoom = 18
+            ) { base, z, x, y ->
+                "${base}ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x"
             }
-        )
+        }
+    }
+    val labelsSource = remember(hasTomTomKey) {
+        if (hasTomTomKey) {
+            createTomTomTileSource(
+                name = "TomTomLabels",
+                urlTemplate = { z, x, y, key ->
+                    "https://api.tomtom.com/map/1/tile/labels/main/$z/$x/$y.png?key=$key&tileSize=256"
+                }
+            )
+        } else {
+            createPublicTileSource(
+                name = "CartoSatLabels",
+                baseUrls = arrayOf(
+                    "https://a.basemaps.cartocdn.com/",
+                    "https://b.basemaps.cartocdn.com/",
+                    "https://c.basemaps.cartocdn.com/"
+                )
+            ) { base, z, x, y ->
+                "${base}light_only_labels/$z/$x/$y.png"
+            }
+        }
     }
     val trafficSource = remember {
         createTomTomTileSource(
@@ -268,6 +337,7 @@ fun TomTomConvoyMap(
 
     val mapView = remember {
         MapView(context).apply {
+            setUseDataConnection(true)
             setTileSource(if (isDarkMode) roadNightSource else roadDaySource)
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
@@ -356,16 +426,26 @@ fun TomTomConvoyMap(
             }
             if (mapStyle == TomTomMapStyle.SATELLITE) {
                 if (!mv.overlays.contains(labelsOverlay)) {
-                    mv.overlays.add(labelsOverlay)
+                    val vectorIdx = mv.overlays.indexOfFirst { it is Polyline || it is Marker }
+                    if (vectorIdx >= 0) {
+                        mv.overlays.add(vectorIdx, labelsOverlay)
+                    } else {
+                        mv.overlays.add(labelsOverlay)
+                    }
                     needsInvalidate = true
                 }
             } else if (mv.overlays.remove(labelsOverlay)) {
                 needsInvalidate = true
             }
 
-            if (showTraffic) {
+            if (showTraffic && hasTomTomKey) {
                 if (!mv.overlays.contains(trafficOverlay)) {
-                    mv.overlays.add(trafficOverlay)
+                    val vectorIdx = mv.overlays.indexOfFirst { it is Polyline || it is Marker }
+                    if (vectorIdx >= 0) {
+                        mv.overlays.add(vectorIdx, trafficOverlay)
+                    } else {
+                        mv.overlays.add(trafficOverlay)
+                    }
                     needsInvalidate = true
                 }
             } else if (mv.overlays.remove(trafficOverlay)) {
