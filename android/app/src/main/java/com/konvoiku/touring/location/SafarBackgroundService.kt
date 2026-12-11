@@ -1,7 +1,6 @@
 package com.konvoiku.touring.location
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -67,15 +66,14 @@ object BatteryOptimizationHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    @SuppressLint("BatteryLife")
     fun requestIgnoreBatteryOptimizations(context: Context) {
         if (isIgnoringBatteryOptimizations(context)) return
         val pkgUri = Uri.parse("package:${context.packageName}")
-        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri).apply {
+        val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri).apply {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val opened = runCatching {
-            context.startActivity(directIntent)
+            context.startActivity(appDetailsIntent)
             true
         }.getOrDefault(false)
         if (!opened) {

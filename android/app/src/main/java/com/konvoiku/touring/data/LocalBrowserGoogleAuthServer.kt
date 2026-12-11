@@ -352,6 +352,7 @@ class LocalBrowserGoogleAuthServer {
                 async function startGooglePopup() {
                   try {
                     setStatus('info', 'Membuka pilihan akun Google...');
+                    try { await auth.signOut(); } catch (_) {}
                     const provider = new firebase.auth.GoogleAuthProvider();
                     provider.setCustomParameters({ prompt: 'select_account' });
                     const result = await auth.signInWithPopup(provider);
@@ -374,6 +375,7 @@ class LocalBrowserGoogleAuthServer {
                 async function startGoogleRedirect() {
                   try {
                     setStatus('info', 'Mengalihkan ke halaman login Google...');
+                    try { await auth.signOut(); } catch (_) {}
                     const provider = new firebase.auth.GoogleAuthProvider();
                     provider.setCustomParameters({ prompt: 'select_account' });
                     await auth.signInWithRedirect(provider);

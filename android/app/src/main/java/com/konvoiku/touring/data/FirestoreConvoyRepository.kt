@@ -477,6 +477,9 @@ class FirestoreConvoyRepository {
             val result = if (pending != null) {
                 pending.await()
             } else {
+                if (auth.currentUser != null) {
+                    runCatching { auth.signOut() }
+                }
                 auth.startActivityForSignInWithProvider(activity, provider).await()
             }
             result.user ?: throw IllegalStateException("Login Google dibatalkan atau gagal.")
@@ -487,6 +490,9 @@ class FirestoreConvoyRepository {
         val auth = getAuth()
             ?: return Result.failure(IllegalStateException("Firebase Auth tidak tersedia."))
         return runCatching {
+            if (auth.currentUser != null) {
+                runCatching { auth.signOut() }
+            }
             val credential = GoogleAuthProvider.getCredential(idToken, null)
             val result = auth.signInWithCredential(credential).await()
             result.user ?: throw IllegalStateException("Gagal memverifikasi token Google.")
@@ -504,6 +510,9 @@ class FirestoreConvoyRepository {
             val result = if (pending != null) {
                 pending.await()
             } else {
+                if (auth.currentUser != null) {
+                    runCatching { auth.signOut() }
+                }
                 auth.startActivityForSignInWithProvider(activity, provider).await()
             }
             result.user ?: throw IllegalStateException("Login Facebook dibatalkan atau gagal.")
@@ -526,6 +535,9 @@ class FirestoreConvoyRepository {
     ): Result<String> {
         val auth = getAuth() ?: return Result.failure(IllegalStateException("Firebase Auth tidak tersedia."))
         return runCatching {
+            if (auth.currentUser != null) {
+                runCatching { auth.signOut() }
+            }
             val result = auth.createUserWithEmailAndPassword(email.trim(), password).await()
             val user = result.user ?: throw IllegalStateException("Gagal membuat akun Firebase.")
             val cleanName = fullName.trim()
@@ -545,6 +557,9 @@ class FirestoreConvoyRepository {
     ): Result<String> {
         val auth = getAuth() ?: return Result.failure(IllegalStateException("Firebase Auth tidak tersedia."))
         return runCatching {
+            if (auth.currentUser != null) {
+                runCatching { auth.signOut() }
+            }
             val result = auth.signInWithEmailAndPassword(email.trim(), password).await()
             result.user?.uid ?: throw IllegalStateException("Gagal masuk dengan email.")
         }

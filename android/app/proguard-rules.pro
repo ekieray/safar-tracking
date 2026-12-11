@@ -1,9 +1,5 @@
 # ProGuard / R8 Rules for Safar Tracking (com.kangekie.safartracking)
 
-# Repackage & optimize classes cleanly in release
--allowaccessmodification
--repackageclasses 'o'
-
 # Strip verbose debug logs from release APK/AAB
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);

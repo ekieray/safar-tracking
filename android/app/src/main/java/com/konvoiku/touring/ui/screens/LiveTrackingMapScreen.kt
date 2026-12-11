@@ -2579,7 +2579,7 @@ fun LiveTrackingMapScreen(
                                                     text = if (isBatteryOptimizationIgnored) {
                                                         "Baterai tidak dibatasi · Room tetap terhubung"
                                                     } else {
-                                                        "Bebaskan baterai agar room tidak non-aktif"
+                                                        "Buka Info Aplikasi > Baterai > Tidak dibatasi"
                                                     },
                                                     fontSize = 10.sp,
                                                     color = if (isBackgroundServiceActive) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
@@ -2596,7 +2596,7 @@ fun LiveTrackingMapScreen(
                                                 modifier = Modifier.height(28.dp)
                                             ) {
                                                 Text(
-                                                    text = "Bebaskan Baterai",
+                                                    text = "Atur Baterai",
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color(0xFF047857)

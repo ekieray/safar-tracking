@@ -27,6 +27,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.google.firebase.auth.FirebaseUser
 import com.konvoiku.touring.MainActivity
@@ -181,6 +183,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingFamilyRedemptionName: String? = null
     @Volatile
     private var isHandlingFamilyEmailFlow = false
+    @Volatile
+    private var isHandlingEmailAuthFlow = false
+    @Volatile
+    private var inFlightGoogleIdToken: String = ""
+    @Volatile
+    private var lastCompletedGoogleIdToken: String = ""
+    private val authSyncMutex = Mutex()
     private var isFlushingOfflineQueue = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val offlineQueueLock = Any()
@@ -1291,30 +1300,79 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         user: FirebaseUser,
         fallbackProvider: AuthProviderType
     ) {
-        if (isHandlingFamilyEmailFlow) return
-        val uid = user.uid
-        val detectedProvider = detectProvider(user).let { detected ->
-            if (detected == AuthProviderType.LOCAL) fallbackProvider else detected
-        }
-        val cleanEmail = normalizeEmail(user.email.orEmpty())
-        val displayName = user.displayName.orEmpty().trim()
-        val photoUrl = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+        if (isHandlingFamilyEmailFlow || isHandlingEmailAuthFlow) return
+        authSyncMutex.withLock {
+            if (isHandlingFamilyEmailFlow || isHandlingEmailAuthFlow) return@withLock
+            if (syncRepo.currentUid() != user.uid) return@withLock
 
-        val pendingCode = pendingFamilyRedemptionCode?.takeIf { it.isNotBlank() }
-        if (pendingCode != null) {
-            val redeemedName = pendingFamilyRedemptionName?.takeIf { it.isNotBlank() }
-                ?: displayName.ifBlank { cleanEmail.substringBefore("@") }.ifBlank { "Keluarga Jamaah" }
-            pendingFamilyRedemptionCode = null
-            pendingFamilyRedemptionName = null
-            val grantResult = syncRepo.redeemFamilyInviteLink(pendingCode, uid, redeemedName)
-            if (grantResult.isSuccess) {
-                val grant = grantResult.getOrThrow()
-                saveActiveSession(redeemedName, cleanEmail, detectedProvider, isGuest = false)
+            val uid = user.uid
+            val detectedProvider = detectProvider(user).let { detected ->
+                if (detected == AuthProviderType.LOCAL) fallbackProvider else detected
+            }
+            val cleanEmail = normalizeEmail(
+                user.email?.takeIf { it.isNotBlank() }
+                    ?: user.providerData.firstNotNullOfOrNull { info ->
+                        info.email?.takeIf { it.isNotBlank() }
+                    }
+                    ?: ""
+            )
+            val displayName = user.displayName.orEmpty().trim()
+            val photoUrl = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+
+            val pendingCode = pendingFamilyRedemptionCode?.takeIf { it.isNotBlank() }
+            if (pendingCode != null) {
+                val redeemedName = pendingFamilyRedemptionName?.takeIf { it.isNotBlank() }
+                    ?: displayName.ifBlank { cleanEmail.substringBefore("@") }.ifBlank { "Keluarga Jamaah" }
+                pendingFamilyRedemptionCode = null
+                pendingFamilyRedemptionName = null
+                val grantResult = syncRepo.redeemFamilyInviteLink(pendingCode, uid, redeemedName)
+                if (grantResult.isSuccess) {
+                    val grant = grantResult.getOrThrow()
+                    saveActiveSession(redeemedName, cleanEmail, detectedProvider, isGuest = false)
+                    _uiState.update { state ->
+                        state.copy(
+                            isCloudSyncConnected = syncRepo.isAvailable(),
+                            isLoggedIn = true,
+                            authUserName = redeemedName,
+                            authUserEmail = cleanEmail,
+                            authProvider = detectedProvider,
+                            isGuestMode = false,
+                            isAuthLoading = false,
+                            authError = null,
+                            showGoogleBrowserFallback = false,
+                            showOwnerDevPreviewFallback = false,
+                            pendingFamilyInviteCode = "",
+                            familyGrant = grant,
+                            familyMonitorError = null
+                        )
+                    }
+                    attachFamilyMonitorSubscription(grant)
+                } else {
+                    syncRepo.signOutAuth()
+                    clearActiveSession()
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoggedIn = false,
+                            isAuthLoading = false,
+                            familyGrant = null,
+                            familyMonitorSnapshot = null,
+                            authError = grantResult.exceptionOrNull()?.message
+                                ?: "Gagal mengaktifkan tautan pantauan keluarga."
+                        )
+                    }
+                }
+                return@withLock
+            }
+
+            val existingFamilyGrant = syncRepo.loadActiveFamilyGrant(uid)
+            if (existingFamilyGrant != null) {
+                val famName = displayName.ifBlank { cleanEmail.substringBefore("@") }.ifBlank { "Keluarga Jamaah" }
+                saveActiveSession(famName, cleanEmail, detectedProvider, isGuest = false)
                 _uiState.update { state ->
                     state.copy(
                         isCloudSyncConnected = syncRepo.isAvailable(),
                         isLoggedIn = true,
-                        authUserName = redeemedName,
+                        authUserName = famName,
                         authUserEmail = cleanEmail,
                         authProvider = detectedProvider,
                         isGuestMode = false,
@@ -1322,123 +1380,94 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         authError = null,
                         showGoogleBrowserFallback = false,
                         showOwnerDevPreviewFallback = false,
-                        pendingFamilyInviteCode = "",
-                        familyGrant = grant,
+                        familyGrant = existingFamilyGrant,
                         familyMonitorError = null
                     )
                 }
-                attachFamilyMonitorSubscription(grant)
-            } else {
-                syncRepo.signOutAuth()
-                clearActiveSession()
-                _uiState.update { state ->
-                    state.copy(
-                        isLoggedIn = false,
-                        isAuthLoading = false,
-                        familyGrant = null,
-                        familyMonitorSnapshot = null,
-                        authError = grantResult.exceptionOrNull()?.message
-                            ?: "Gagal mengaktifkan tautan pantauan keluarga."
-                    )
-                }
+                attachFamilyMonitorSubscription(existingFamilyGrant)
+                return@withLock
             }
-            return
-        }
 
-        val existingFamilyGrant = syncRepo.loadActiveFamilyGrant(uid)
-        if (existingFamilyGrant != null) {
-            val famName = displayName.ifBlank { cleanEmail.substringBefore("@") }.ifBlank { "Keluarga Jamaah" }
-            saveActiveSession(famName, cleanEmail, detectedProvider, isGuest = false)
+            familyMonitorUnsubscribe?.invoke()
+            familyMonitorUnsubscribe = null
+
+            val rawCloudProfile = syncRepo.loadUserPrivateProfile(uid)
+            val cloudEmailNorm = normalizeEmail(rawCloudProfile?.email.orEmpty())
+            val isCloudEmailMismatched = rawCloudProfile != null &&
+                cleanEmail.isNotBlank() &&
+                cloudEmailNorm.isNotBlank() &&
+                cloudEmailNorm != cleanEmail
+            val cloudProfile = if (isCloudEmailMismatched) null else rawCloudProfile
+
+            val localLookupEmail = cleanEmail.ifBlank { cloudEmailNorm }
+            val localProfile = loadProfileByEmail(localLookupEmail)
+            val inMemoryMatchesAccount = cleanEmail.isNotBlank() &&
+                normalizeEmail(_uiState.value.vehicleProfile.email) == cleanEmail
+            val baseProfile = when {
+                cloudProfile != null -> mergeProfiles(cloudProfile, localProfile)
+                localProfile != null -> localProfile
+                inMemoryMatchesAccount -> _uiState.value.vehicleProfile
+                else -> VehicleProfile()
+            }
+            val resolvedEmail = cleanEmail.ifBlank { normalizeEmail(baseProfile.email) }
+            val resolvedName = baseProfile.fullName.ifBlank { displayName }
+                .ifBlank { resolvedEmail.substringBefore("@") }
+                .ifBlank { "Jamaah Safar Tracking" }
+            val resolvedProvider = if (
+                baseProfile.authProvider != AuthProviderType.LOCAL &&
+                baseProfile.authProvider != AuthProviderType.EMAIL
+            ) {
+                baseProfile.authProvider
+            } else {
+                detectedProvider
+            }
+            val merged = baseProfile.copy(
+                fullName = resolvedName,
+                email = resolvedEmail,
+                authProvider = resolvedProvider,
+                avatarPhotoUri = baseProfile.avatarPhotoUri ?: photoUrl
+            )
+
+            saveProfileByEmail(merged)
+            saveActiveSession(resolvedName, resolvedEmail, resolvedProvider, isGuest = false)
+            if (cloudProfile == null || cloudEmailNorm != resolvedEmail) {
+                syncRepo.saveUserPrivateProfile(uid, merged)
+            }
+
+            val isVerifiedAdmin = syncRepo.isVerifiedAdminSession()
+            val localManasik = loadLocalManasikProgress(resolvedEmail)
+            val cloudManasik = syncRepo.loadManasikProgress(uid)
+            val mergedManasik = if (cloudManasik != null) {
+                mergeManasikProgress(localManasik, cloudManasik)
+            } else {
+                localManasik
+            }
+            saveLocalManasikProgress(resolvedEmail, mergedManasik)
             _uiState.update { state ->
                 state.copy(
                     isCloudSyncConnected = syncRepo.isAvailable(),
                     isLoggedIn = true,
-                    authUserName = famName,
-                    authUserEmail = cleanEmail,
-                    authProvider = detectedProvider,
+                    authUserName = resolvedName,
+                    authUserEmail = resolvedEmail,
+                    authProvider = resolvedProvider,
                     isGuestMode = false,
-                    isAuthLoading = false,
+                    isVerifiedAdmin = isVerifiedAdmin,
                     authError = null,
                     showGoogleBrowserFallback = false,
                     showOwnerDevPreviewFallback = false,
-                    familyGrant = existingFamilyGrant,
-                    familyMonitorError = null
+                    familyGrant = null,
+                    familyMonitorSnapshot = null,
+                    vehicleProfile = merged,
+                    manasikProgress = mergedManasik
                 )
             }
-            attachFamilyMonitorSubscription(existingFamilyGrant)
-            return
+            pushPresenceSnapshotNow()
+            refreshTourLeaderEligibility(resolvedEmail)
+            attachSubscriptionObservers(uid, isVerifiedAdmin)
+            val cloudTrips = syncRepo.loadUserTrips(uid)
+            mergeCloudTrips(cloudTrips)
+            tryRestorePersistedSyncedRoom(uid)
         }
-
-        familyMonitorUnsubscribe?.invoke()
-        familyMonitorUnsubscribe = null
-
-        val cloudProfile = syncRepo.loadUserPrivateProfile(uid)
-        val localProfile = loadProfileByEmail(
-            cloudProfile?.email?.ifBlank { cleanEmail } ?: cleanEmail
-        )
-        val baseProfile = when {
-            cloudProfile != null -> mergeProfiles(cloudProfile, localProfile)
-            localProfile != null -> localProfile
-            else -> _uiState.value.vehicleProfile
-        }
-        val resolvedName = baseProfile.fullName.ifBlank { displayName }
-            .ifBlank { cleanEmail.substringBefore("@") }
-            .ifBlank { "Jamaah Safar Tracking" }
-        val resolvedEmail = baseProfile.email.ifBlank { cleanEmail }
-        val resolvedProvider = if (
-            baseProfile.authProvider != AuthProviderType.LOCAL &&
-            baseProfile.authProvider != AuthProviderType.EMAIL
-        ) {
-            baseProfile.authProvider
-        } else {
-            detectedProvider
-        }
-        val merged = baseProfile.copy(
-            fullName = resolvedName,
-            email = resolvedEmail,
-            authProvider = resolvedProvider,
-            avatarPhotoUri = baseProfile.avatarPhotoUri ?: photoUrl
-        )
-
-        saveProfileByEmail(merged)
-        saveActiveSession(resolvedName, resolvedEmail, resolvedProvider, isGuest = false)
-        if (cloudProfile == null) {
-            syncRepo.saveUserPrivateProfile(uid, merged)
-        }
-
-        val isVerifiedAdmin = syncRepo.isVerifiedAdminSession()
-        val localManasik = loadLocalManasikProgress(resolvedEmail)
-        val cloudManasik = syncRepo.loadManasikProgress(uid)
-        val mergedManasik = if (cloudManasik != null) {
-            mergeManasikProgress(localManasik, cloudManasik)
-        } else {
-            localManasik
-        }
-        saveLocalManasikProgress(resolvedEmail, mergedManasik)
-        _uiState.update { state ->
-            state.copy(
-                isCloudSyncConnected = syncRepo.isAvailable(),
-                isLoggedIn = true,
-                authUserName = resolvedName,
-                authUserEmail = resolvedEmail,
-                authProvider = resolvedProvider,
-                isGuestMode = false,
-                isVerifiedAdmin = isVerifiedAdmin,
-                authError = null,
-                showGoogleBrowserFallback = false,
-                showOwnerDevPreviewFallback = false,
-                familyGrant = null,
-                familyMonitorSnapshot = null,
-                vehicleProfile = merged,
-                manasikProgress = mergedManasik
-            )
-        }
-        pushPresenceSnapshotNow()
-        refreshTourLeaderEligibility(resolvedEmail)
-        attachSubscriptionObservers(uid, isVerifiedAdmin)
-        val cloudTrips = syncRepo.loadUserTrips(uid)
-        mergeCloudTrips(cloudTrips)
-        tryRestorePersistedSyncedRoom(uid)
     }
 
     private fun restoreSessionAndProfile() {
@@ -1451,12 +1480,19 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         if (firebaseUser != null && !firebaseUser.isAnonymous && !syncRepo.isDeviceCloudGuestUser(firebaseUser) && firebaseEmail.isNotBlank()) {
             val provider = detectProvider(firebaseUser)
             val savedProfile = loadProfileByEmail(firebaseEmail)
+            val inMemorySameEmail = normalizeEmail(_uiState.value.vehicleProfile.email) == firebaseEmail
             val displayName = firebaseUser.displayName.orEmpty().trim()
-            val mergedProfile = (savedProfile ?: _uiState.value.vehicleProfile).copy(
-                fullName = savedProfile?.fullName?.ifBlank { displayName } ?: displayName.ifBlank { firebaseEmail.substringBefore("@") },
+            val baseRestoreProfile = savedProfile ?: if (inMemorySameEmail) {
+                _uiState.value.vehicleProfile
+            } else {
+                VehicleProfile()
+            }
+            val mergedProfile = baseRestoreProfile.copy(
+                fullName = baseRestoreProfile.fullName.ifBlank { displayName }
+                    .ifBlank { firebaseEmail.substringBefore("@") },
                 email = firebaseEmail,
                 authProvider = provider,
-                avatarPhotoUri = savedProfile?.avatarPhotoUri ?: firebaseUser.photoUrl?.toString()
+                avatarPhotoUri = baseRestoreProfile.avatarPhotoUri ?: firebaseUser.photoUrl?.toString()
             )
             saveActiveSession(mergedProfile.fullName, firebaseEmail, provider, isGuest = false)
             val savedManasik = loadLocalManasikProgress(firebaseEmail)
@@ -1484,8 +1520,15 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 val savedProfile = loadProfileByEmail(email)
                 val savedManasik = loadLocalManasikProgress(email)
                 _uiState.update { state ->
-                    val mergedProfile = (savedProfile ?: state.vehicleProfile).copy(
-                        fullName = (savedProfile?.fullName?.ifBlank { name }) ?: name,
+                    val inMemorySameEmail = email.isNotBlank() &&
+                        normalizeEmail(state.vehicleProfile.email) == email
+                    val baseRestore = savedProfile ?: if (inMemorySameEmail) {
+                        state.vehicleProfile
+                    } else {
+                        VehicleProfile()
+                    }
+                    val mergedProfile = baseRestore.copy(
+                        fullName = baseRestore.fullName.ifBlank { name },
                         email = email,
                         authProvider = provider
                     )
@@ -1599,34 +1642,45 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     fun completeGoogleIdTokenSignIn(idToken: String, onSuccess: () -> Unit = {}) {
         val cleanToken = idToken.trim()
         if (cleanToken.isBlank()) return
+        if (cleanToken == inFlightGoogleIdToken || cleanToken == lastCompletedGoogleIdToken) {
+            return
+        }
+        inFlightGoogleIdToken = cleanToken
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isAuthLoading = true,
-                    authError = null,
-                    authInfoMessage = null,
-                    showGoogleBrowserFallback = false
-                )
-            }
-            val result = syncRepo.signInWithGoogleIdToken(cleanToken)
-            if (result.isSuccess) {
-                val user = result.getOrThrow()
-                syncFirebaseUserProfile(user, AuthProviderType.GOOGLE)
+            try {
                 _uiState.update {
                     it.copy(
-                        isAuthLoading = false,
-                        authInfoMessage = "Sinkronisasi Google (${user.email.orEmpty()}) berhasil!",
+                        isAuthLoading = true,
+                        authError = null,
+                        authInfoMessage = null,
                         showGoogleBrowserFallback = false
                     )
                 }
-                onSuccess()
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        showGoogleBrowserFallback = true,
-                        authError = mapAuthError(result.exceptionOrNull())
-                    )
+                val result = syncRepo.signInWithGoogleIdToken(cleanToken)
+                if (result.isSuccess) {
+                    val user = result.getOrThrow()
+                    lastCompletedGoogleIdToken = cleanToken
+                    syncFirebaseUserProfile(user, AuthProviderType.GOOGLE)
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            authInfoMessage = "Sinkronisasi Google (${user.email.orEmpty()}) berhasil!",
+                            showGoogleBrowserFallback = false
+                        )
+                    }
+                    onSuccess()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            showGoogleBrowserFallback = true,
+                            authError = mapAuthError(result.exceptionOrNull())
+                        )
+                    }
+                }
+            } finally {
+                if (inFlightGoogleIdToken == cleanToken) {
+                    inFlightGoogleIdToken = ""
                 }
             }
         }
@@ -1647,7 +1701,12 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             }
             val savedCustomUrl = profilePrefs.getString("custom_web_base_url", null)
                 ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        (allowDevProxyFallback ||
+                            (!it.contains("ais-dev-", ignoreCase = true) &&
+                                !it.contains("ais-pre-", ignoreCase = true)))
+                }
             val explicitCustom = customBaseUrl?.trim()?.takeIf { it.isNotEmpty() }
 
             var targetUrl: String? = null
@@ -1667,7 +1726,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     isDevProxy = resolution.isDevProxy
                     isSharedUnpublished = resolution.isSharedUnpublished
                     targetUrl = "${resolution.baseUrl}/?mobile_auth=google"
-                    if (explicitCustom != null) {
+                    if (explicitCustom != null && !resolution.isDevProxy) {
                         profilePrefs.edit().putString("custom_web_base_url", resolution.baseUrl).apply()
                     }
                     _uiState.update { it.copy(activeWebBaseUrl = resolution.baseUrl) }
@@ -1835,6 +1894,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val dataUri = intent?.data ?: return
+        intent.data = null
         if ((dataUri.scheme == "safartracking" || dataUri.scheme == "konvoiku") && dataUri.host == "auth") {
             val idToken = dataUri.getQueryParameter("id_token")?.trim().orEmpty()
             val errorMsg = dataUri.getQueryParameter("error")?.trim()
@@ -2276,40 +2336,51 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            isHandlingEmailAuthFlow = true
             _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-            val result = syncRepo.signUpWithEmail(cleanName, cleanEmail, password)
-            if (result.isSuccess) {
-                val uid = result.getOrThrow()
-                val existing = loadProfileByEmail(cleanEmail)
-                val merged = (existing ?: _uiState.value.vehicleProfile).copy(
-                    fullName = cleanName,
-                    email = cleanEmail,
-                    authProvider = AuthProviderType.EMAIL
-                )
-                saveProfileByEmail(merged)
-                saveActiveSession(cleanName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
-                syncRepo.saveUserPrivateProfile(uid, merged)
-                _uiState.update { state ->
-                    state.copy(
-                        isLoggedIn = true,
-                        authUserName = cleanName,
-                        authUserEmail = cleanEmail,
-                        authProvider = AuthProviderType.EMAIL,
-                        isGuestMode = false,
-                        isAuthLoading = false,
-                        authError = null,
-                        vehicleProfile = merged
+            try {
+                val result = syncRepo.signUpWithEmail(cleanName, cleanEmail, password)
+                if (result.isSuccess) {
+                    val uid = result.getOrThrow()
+                    val existing = loadProfileByEmail(cleanEmail)
+                    val merged = (existing ?: VehicleProfile()).copy(
+                        fullName = cleanName,
+                        email = cleanEmail,
+                        authProvider = AuthProviderType.EMAIL
                     )
+                    saveProfileByEmail(merged)
+                    saveActiveSession(cleanName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
+                    syncRepo.saveUserPrivateProfile(uid, merged)
+                    val isVerifiedAdmin = syncRepo.isVerifiedAdminSession()
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoggedIn = true,
+                            authUserName = cleanName,
+                            authUserEmail = cleanEmail,
+                            authProvider = AuthProviderType.EMAIL,
+                            isGuestMode = false,
+                            isVerifiedAdmin = isVerifiedAdmin,
+                            isAuthLoading = false,
+                            authError = null,
+                            familyGrant = null,
+                            familyMonitorSnapshot = null,
+                            vehicleProfile = merged
+                        )
+                    }
+                    pushPresenceSnapshotNow()
+                    refreshTourLeaderEligibility(cleanEmail)
+                    attachSubscriptionObservers(uid, isVerifiedAdmin)
+                    onSuccess()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            authError = mapAuthError(result.exceptionOrNull())
+                        )
+                    }
                 }
-                pushPresenceSnapshotNow()
-                onSuccess()
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = mapAuthError(result.exceptionOrNull())
-                    )
-                }
+            } finally {
+                isHandlingEmailAuthFlow = false
             }
         }
     }
@@ -2330,76 +2401,94 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            isHandlingEmailAuthFlow = true
             _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-            val result = syncRepo.signInWithEmail(cleanEmail, password)
-            if (result.isSuccess) {
-                val uid = result.getOrThrow()
-                val existingFamilyGrant = syncRepo.loadActiveFamilyGrant(uid)
-                if (existingFamilyGrant != null) {
-                    val famName = syncRepo.currentUser()?.displayName?.trim()
-                        ?.ifBlank { cleanEmail.substringBefore("@") }
-                        ?: cleanEmail.substringBefore("@").ifBlank { "Keluarga Jamaah" }
-                    saveActiveSession(famName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
+            try {
+                val result = syncRepo.signInWithEmail(cleanEmail, password)
+                if (result.isSuccess) {
+                    val uid = result.getOrThrow()
+                    val existingFamilyGrant = syncRepo.loadActiveFamilyGrant(uid)
+                    if (existingFamilyGrant != null) {
+                        val famName = syncRepo.currentUser()?.displayName?.trim()
+                            ?.ifBlank { cleanEmail.substringBefore("@") }
+                            ?: cleanEmail.substringBefore("@").ifBlank { "Keluarga Jamaah" }
+                        saveActiveSession(famName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
+                        _uiState.update { state ->
+                            state.copy(
+                                isLoggedIn = true,
+                                authUserName = famName,
+                                authUserEmail = cleanEmail,
+                                authProvider = AuthProviderType.EMAIL,
+                                isGuestMode = false,
+                                isAuthLoading = false,
+                                authError = null,
+                                familyGrant = existingFamilyGrant,
+                                familyMonitorError = null
+                            )
+                        }
+                        attachFamilyMonitorSubscription(existingFamilyGrant)
+                        onSuccess()
+                        return@launch
+                    }
+
+                    val rawCloudProfile = syncRepo.loadUserPrivateProfile(uid)
+                    val cloudEmailNorm = normalizeEmail(rawCloudProfile?.email.orEmpty())
+                    val isCloudEmailMismatched = rawCloudProfile != null &&
+                        cloudEmailNorm.isNotBlank() &&
+                        cloudEmailNorm != cleanEmail
+                    val cloudProfile = if (isCloudEmailMismatched) null else rawCloudProfile
+                    val localProfile = loadProfileByEmail(cleanEmail)
+                    val baseProfile = when {
+                        cloudProfile != null -> mergeProfiles(cloudProfile, localProfile)
+                        localProfile != null -> localProfile
+                        else -> VehicleProfile()
+                    }
+                    val firebaseDisplayName = syncRepo.currentUser()?.displayName?.trim().orEmpty()
+                    val resolvedName = baseProfile.fullName.ifBlank { firebaseDisplayName }
+                        .ifBlank { cleanEmail.substringBefore("@") }
+                    val syncedProfile = baseProfile.copy(
+                        fullName = resolvedName,
+                        email = cleanEmail,
+                        authProvider = AuthProviderType.EMAIL
+                    )
+                    saveProfileByEmail(syncedProfile)
+                    saveActiveSession(resolvedName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
+                    if (cloudProfile == null || cloudEmailNorm != cleanEmail) {
+                        syncRepo.saveUserPrivateProfile(uid, syncedProfile)
+                    }
+                    val isVerifiedAdmin = syncRepo.isVerifiedAdminSession()
                     _uiState.update { state ->
                         state.copy(
                             isLoggedIn = true,
-                            authUserName = famName,
+                            authUserName = resolvedName,
                             authUserEmail = cleanEmail,
                             authProvider = AuthProviderType.EMAIL,
                             isGuestMode = false,
+                            isVerifiedAdmin = isVerifiedAdmin,
                             isAuthLoading = false,
                             authError = null,
-                            familyGrant = existingFamilyGrant,
-                            familyMonitorError = null
+                            familyGrant = null,
+                            familyMonitorSnapshot = null,
+                            vehicleProfile = syncedProfile
                         )
                     }
-                    attachFamilyMonitorSubscription(existingFamilyGrant)
+                    pushPresenceSnapshotNow()
+                    refreshTourLeaderEligibility(cleanEmail)
+                    attachSubscriptionObservers(uid, isVerifiedAdmin)
+                    val cloudTrips = syncRepo.loadUserTrips(uid)
+                    mergeCloudTrips(cloudTrips)
+                    tryRestorePersistedSyncedRoom(uid)
                     onSuccess()
-                    return@launch
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            authError = mapAuthError(result.exceptionOrNull())
+                        )
+                    }
                 }
-
-                val cloudProfile = syncRepo.loadUserPrivateProfile(uid)
-                val localProfile = loadProfileByEmail(cleanEmail)
-                val baseProfile = when {
-                    cloudProfile != null -> mergeProfiles(cloudProfile, localProfile)
-                    localProfile != null -> localProfile
-                    else -> _uiState.value.vehicleProfile
-                }
-                val resolvedName = baseProfile.fullName.ifBlank { cleanEmail.substringBefore("@") }
-                val syncedProfile = baseProfile.copy(
-                    fullName = resolvedName,
-                    email = cleanEmail,
-                    authProvider = AuthProviderType.EMAIL
-                )
-                saveProfileByEmail(syncedProfile)
-                saveActiveSession(resolvedName, cleanEmail, AuthProviderType.EMAIL, isGuest = false)
-                _uiState.update { state ->
-                    state.copy(
-                        isLoggedIn = true,
-                        authUserName = resolvedName,
-                        authUserEmail = cleanEmail,
-                        authProvider = AuthProviderType.EMAIL,
-                        isGuestMode = false,
-                        isAuthLoading = false,
-                        authError = null,
-                        familyGrant = null,
-                        familyMonitorSnapshot = null,
-                        vehicleProfile = syncedProfile
-                    )
-                }
-                pushPresenceSnapshotNow()
-                refreshTourLeaderEligibility(cleanEmail)
-                attachSubscriptionObservers(uid, syncRepo.isVerifiedAdminSession())
-                val cloudTrips = syncRepo.loadUserTrips(uid)
-                mergeCloudTrips(cloudTrips)
-                onSuccess()
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = mapAuthError(result.exceptionOrNull())
-                    )
-                }
+            } finally {
+                isHandlingEmailAuthFlow = false
             }
         }
     }
@@ -2425,7 +2514,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 if (cleanHandle.isNotBlank()) "@$cleanHandle" else "Rider ${provider.label}"
             } ?: "Rider ${provider.label}"
         }
-        val merged = (existing ?: _uiState.value.vehicleProfile).copy(
+        val merged = (existing ?: VehicleProfile()).copy(
             fullName = resolvedName,
             email = resolvedEmail,
             authProvider = provider,
@@ -2553,7 +2642,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         val cleanName = fullName.trim().ifBlank { "Jamaah Safar Tracking" }
         val cleanEmail = normalizeEmail(email)
         val savedProfile = loadProfileByEmail(cleanEmail)
-        val merged = (savedProfile ?: _uiState.value.vehicleProfile).copy(
+        val merged = (savedProfile ?: VehicleProfile()).copy(
             fullName = savedProfile?.fullName?.ifBlank { cleanName } ?: cleanName,
             email = cleanEmail,
             authProvider = AuthProviderType.LOCAL
@@ -2594,6 +2683,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         familyMonitorUnsubscribe = null
         pendingFamilyRedemptionCode = null
         pendingFamilyRedemptionName = null
+        isHandlingFamilyEmailFlow = false
+        isHandlingEmailAuthFlow = false
+        inFlightGoogleIdToken = ""
+        lastCompletedGoogleIdToken = ""
+        localBrowserAuthServer.stop()
         lastNotifiedMissingSig = ""
         recordedTrackPoints.clear()
         lastComputedRouteSig = ""
@@ -2611,6 +2705,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         clearPersistedActiveRoom()
         SafarBackgroundService.stop(getApplication<Application>().applicationContext)
+        BackgroundKeepAliveBridge.fullName = ""
+        BackgroundKeepAliveBridge.email = ""
         clearActiveSession()
         _uiState.update { state ->
             state.copy(
@@ -2623,7 +2719,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 authError = null,
                 authInfoMessage = null,
                 showGoogleBrowserFallback = false,
+                showOwnerDevPreviewFallback = false,
+                pendingFamilyInviteCode = "",
+                pendingInviteRoomId = null,
                 profileSyncMessage = null,
+                vehicleProfile = VehicleProfile(),
                 adminPresenceList = emptyList(),
                 adminRooms = emptyList(),
                 adminUsers = emptyList(),

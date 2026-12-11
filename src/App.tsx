@@ -1331,10 +1331,22 @@ export default function App() {
         setFamilyGrant(null);
         setCurrentRoute((prev) => (prev === 'login' ? 'role_selection' : prev));
         try {
-          const savedCloud = await loadUserPrivateProfile(user.uid);
-          const savedLocalByEmail = loadProfileByEmail(
-            savedCloud?.email || normalizedUserEmail
+          const savedCloudRaw = await loadUserPrivateProfile(user.uid);
+          const cloudEmailNorm = normalizeProfileEmail(savedCloudRaw?.email);
+          const isCloudEmailMismatched = Boolean(
+            savedCloudRaw &&
+              normalizedUserEmail &&
+              cloudEmailNorm &&
+              cloudEmailNorm !== normalizedUserEmail
           );
+          const savedCloud = isCloudEmailMismatched ? null : savedCloudRaw;
+          const savedLocalByEmail = loadProfileByEmail(
+            normalizedUserEmail || savedCloud?.email
+          );
+          const resolvedEmail =
+            normalizedUserEmail ||
+            normalizeProfileEmail(savedCloud?.email) ||
+            normalizeProfileEmail(savedLocalByEmail?.email);
 
           const merged: VehicleProfile = {
             ...INITIAL_PROFILE,
@@ -1345,10 +1357,7 @@ export default function App() {
               savedLocalByEmail?.fullName ||
               user.displayName ||
               'Jamaah Safar Tracking',
-            email:
-              normalizeProfileEmail(savedCloud?.email) ||
-              normalizeProfileEmail(savedLocalByEmail?.email) ||
-              normalizedUserEmail,
+            email: resolvedEmail,
             authProvider:
               savedCloud?.authProvider && savedCloud.authProvider !== 'local'
                 ? savedCloud.authProvider
@@ -1360,7 +1369,7 @@ export default function App() {
             saveProfileByEmail(merged.email, merged);
           }
 
-          if (!savedCloud) {
+          if (!savedCloud || cloudEmailNorm !== resolvedEmail) {
             saveUserPrivateProfile(user.uid, merged).catch(() => {});
           }
 
@@ -3015,6 +3024,7 @@ export default function App() {
       setLocalUserName(null);
       setLocalUserEmail('');
       setAuthProvider('local');
+      setVehicleProfile(INITIAL_PROFILE);
       saveLocalSession(null);
       savePersistedSyncedRoom(null);
       setAuthError(null);
@@ -5841,6 +5851,9 @@ export default function App() {
     setMobileBridgeDeepLink(null);
     setMobileBridgeCopied(false);
     try {
+      if (authUser) {
+        await signOutFirebase().catch(() => {});
+      }
       const { user, idToken, redirected } = await signInWithGoogleForMobileBridge();
       if (redirected || !user) {
         return;
