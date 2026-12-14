@@ -40,3 +40,34 @@
 10. **Free Tier Structural Enforcement**: Unsubscribed or `FREE` registered Tour Leaders can only create rooms with `ownerPlanTier == 'FREE'`, `maxMembersAllowed == 5` (1 Ketua + 4 Anggota), and `expiresAtMs` bounded to ~12 hours after `request.time`.
 11. **Monotonic Monthly Room Usage Counter**: `/room_creation_usage/{uid}_{YYYY-MM}` increments monotonically (`+1` per creation) and caps `FREE` users at `3` creations per month (`MONTHLY` at `15`, `ANNUAL` unlimited).
 
+## 4. Toko Safar E-Commerce & Roaming Invariants
+12. **Admin-Only Catalog & Shipping Authority**: `/store_products/{productId}`, `/store_discounts/{discountId}`, and `/store_settings/config` can only be created, modified, or deleted by a verified Admin (`isAdmin()`). Signed-in users have read-only access.
+13. **Order Ownership & PII Isolation**: `/store_orders/{orderId}` contains buyer phone, shipping address, and roaming target MSISDN/ICCID; only `buyerUid == request.auth.uid` or `isAdmin()` can read (`get`/`list`) an order.
+14. **Order Lifecycle & Price Integrity**: Buyers can only create orders with `buyerUid == request.auth.uid`, `orderStatus == 'PENDING_PAYMENT'`, empty `trackingNumber`, and empty `roamingActivationCode`. Buyers cannot escalate their own order to `PAID`, `SHIPPED`, or `ACTIVATED` or inject tracking/eSIM codes; only `isAdmin()` can verify payments and fulfill shipments or roaming activations.
+15. **Dirty Dozen — Store Vectors (Must Yield PERMISSION_DENIED)**:
+   - Non-admin user creating/updating `/store_products/{id}`, `/store_discounts/{code}`, or `/store_settings/config`.
+   - Buyer A reading `/store_orders/{orderB}` belonging to Buyer B.
+   - Buyer creating an order directly with `orderStatus: 'PAID'` or `buyerUid: 'someone-else'`.
+   - Buyer updating `orderStatus: 'SHIPPED'` or modifying `totalIdr` / `trackingNumber` / `roamingActivationCode` on their own order.
+
+## 5. Admin-Controlled Feature Visibility Toggles
+16. **Admin-Only Feature Hiding**: `/app_config/global` includes optional boolean flags (`hideStore`, `hideManasikGuide`, `hidePrayerGuide`, `hideManasikAssistant`, `hideTripHistory`, `hideUmrahBooking`) writable strictly by `isAdmin()`, allowing temporary UI hiding/unhiding of selected modules across Web and Android clients.
+
+## 6. Umrah Package Booking, Installments, Document Readiness & Flight Ticket Invariants
+17. **Admin-Only Package Authority**: `/umrah_packages/{packageId}` is readable by signed-in users and writable strictly by `isAdmin()`.
+18. **Pilgrim Booking Isolation & Anti-Tampering**: `/umrah_bookings/{bookingId}` contains passport numbers and contact PII; only `pilgrimUid == request.auth.uid` or `hasTravelPerm('umrahBookings')` can read (`get`/`list`) a booking. Pilgrims can create bookings only in safe initial states (`paidAmountIdr == 0`, `paymentStatus in ['UNPAID', 'PENDING_VERIFICATION']`, `visaStatus == 'NOT_APPLIED'`, `ticketStatus == 'NOT_ISSUED'`) and can only submit payment proofs (`paymentStatus == 'PENDING_VERIFICATION'`) or upload/update their own document status to `'SUBMITTED'`. Only `hasTravelPerm('umrahBookings')` (Super Admin, Co Super Admin, or authorized Admin Travel) can verify payments (`DP_PAID`, `INSTALLMENT`, `PAID_FULL`), update `paidAmountIdr` / `remainingAmountIdr`, mark documents `'VERIFIED'`, issue `visaStatus`, or publish flight tickets (`ticketStatus`, `bookingPnrCode`, `ticketNumber`).
+
+## 7. Multi-Role Staff RBAC & Admin Travel Feature Permissions Invariants
+19. **Four-Tier Role Hierarchy**:
+    - **Primary Super Admin** (`ekie.ray@gmail.com` with `email_verified == true` or `/admins/{uid}`): Unrestricted platform authority, exclusive authority to grant/modify/revoke `CO_SUPER_ADMIN` entries.
+    - **Co Super Admin** (`CO_SUPER_ADMIN` in `/staff_access_hashes/{sha256(email)}`): Full operational backend authority and ability to manage `ADMIN_TRAVEL` and `MUTAWWIF` email grants, but strictly forbidden from creating, modifying, or revoking `CO_SUPER_ADMIN`, `/admins/{uid}`, or Primary Super Admin records.
+    - **Admin Travel** (`ADMIN_TRAVEL` in `/staff_access_hashes/{sha256(email)}`): Dedicated Admin Travel backend access strictly bounded by the boolean permission flags in `permissions` (`umrahBookings`, `umrahPackages`, `storeOrders`, `storeCatalog`, `convoyMonitor`, `featureVisibility`, `canCreateRooms`) configured by Super Admin / Co Super Admin. Cannot access `/staff_access`, `/admins`, or unpermitted modules.
+    - **Mutawwif / Tour Leader** (`MUTAWWIF` in `/staff_access_hashes/{sha256(email)}` or legacy `/tour_leader_hashes/{sha256(email)}`): Authorized to create and lead convoy rooms, without backend administration privileges.
+20. **Dirty Dozen — Multi-Role RBAC Vectors (Must Yield PERMISSION_DENIED)**:
+    - `ADMIN_TRAVEL` without `storeCatalog: true` attempting to create/update `/store_products/{id}` or `/store_discounts/{code}`.
+    - `ADMIN_TRAVEL` without `umrahBookings: true` attempting to list `/umrah_bookings` or verify payments.
+    - `ADMIN_TRAVEL` attempting to create/update/delete `/staff_access/{id}` or `/staff_access_hashes/{hash}` to grant themselves extra permissions or escalate to `CO_SUPER_ADMIN`.
+    - `CO_SUPER_ADMIN` attempting to revoke, modify, or create a `CO_SUPER_ADMIN` entry in `/staff_access` or `/admins`.
+    - Unverified-email user (`email_verified == false`) attempting to read `/staff_access_hashes/{hash}` or exercise `ADMIN_TRAVEL` / `CO_SUPER_ADMIN` / `MUTAWWIF` privileges.
+    - Signed-in user querying `/staff_access_hashes/{otherUserEmailHash}` belonging to someone else's email.
+

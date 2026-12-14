@@ -9,9 +9,13 @@ import {
   Compass,
   Crown,
   Database,
+  Eye,
+  EyeOff,
   Globe,
   Mail,
   Megaphone,
+  Pencil,
+  Plane,
   Power,
   RefreshCw,
   Save,
@@ -19,11 +23,13 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Trash2,
   UserPlus,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -32,40 +38,125 @@ import {
 } from '../../data/subscriptionPlans';
 import {
   AdminRoomOverview,
+  AdminTravelPermissions,
   AdminUserSummary,
   GlobalAppConfig,
+  MyStaffAccessState,
   PlanTier,
-  RegisteredTourLeader,
+  StaffAccessEntry,
+  StaffAccessRole,
   UserPresenceRecord,
   UserSubscription,
 } from '../../types/convoy';
 import {
-  addRegisteredTourLeader,
   ADMIN_EMAIL,
   adminDeleteRoom,
   adminResolveRoomSos,
   adminSaveUserSubscription,
   adminSetRoomStatus,
+  DEFAULT_ADMIN_TRAVEL_PERMISSIONS,
   DEFAULT_GLOBAL_APP_CONFIG,
   isValidTourLeaderEmail,
   isVerifiedAdminSession,
-  removeRegisteredTourLeader,
+  isVerifiedFullAdmin,
+  removeStaffAccessEntry,
   removeSyncedMember,
   saveGlobalAppConfig,
+  saveStaffAccessEntry,
   subscribeToAdminMonitoring,
   subscribeToAllSubscriptions,
-  subscribeToRegisteredTourLeaders,
+  subscribeToStaffAccessList,
 } from '../../services/convoySyncService';
 import { ConvoyAvatar } from '../ConvoyAvatar';
+import { StoreAdminBackendPanel } from '../StoreAdminBackendPanel';
+import { UmrahAdminBackendPanel } from '../UmrahAdminBackendPanel';
 
 interface AdminBackendViewProps {
   authUser: User | null;
+  staffAccess?: MyStaffAccessState | null;
   globalConfig: GlobalAppConfig;
   isSigningIn: boolean;
   onGoogleSignIn: () => void;
   onInspectRoom?: (roomId: string) => void;
   onBack: () => void;
 }
+
+const TRAVEL_PERMISSION_ITEMS: Array<{
+  key: keyof AdminTravelPermissions;
+  shortLabel: string;
+  label: string;
+  desc: string;
+}> = [
+  {
+    key: 'umrahBookings',
+    shortLabel: 'Booking Umroh',
+    label: 'Kelola Pemesanan, Cicilan & Tiket Umroh',
+    desc: 'Verifikasi transfer DP/cicilan, paspor, visa, vaksin & terbitkan e-tiket jamaah',
+  },
+  {
+    key: 'umrahPackages',
+    shortLabel: 'Paket Umroh',
+    label: 'Kelola Katalog & Jadwal Paket Umroh',
+    desc: 'Tambah, ubah, aktif/nonaktifkan paket, kuota & kloter keberangkatan',
+  },
+  {
+    key: 'storeOrders',
+    shortLabel: 'Order Toko',
+    label: 'Kelola Penjualan, Resi & Roaming',
+    desc: 'Verifikasi bayar order Toko Safar, input nomor resi & aktivasi eSIM/kuota',
+  },
+  {
+    key: 'storeCatalog',
+    shortLabel: 'Katalog Toko',
+    label: 'Kelola Produk, Diskon & Tarif Ongkir',
+    desc: 'Tambah/ubah produk oleh-oleh, kode promo & ongkos kirim kurir',
+  },
+  {
+    key: 'convoyMonitor',
+    shortLabel: 'Pantau Room',
+    label: 'Pantau Room Rombongan, Jamaah & Paket',
+    desc: 'Lihat presence live, selesaikan SOS, tutup room & kelola paket langganan',
+  },
+  {
+    key: 'featureVisibility',
+    shortLabel: 'Hide Fitur',
+    label: 'Atur Hide/Unhide Fitur & Info Global',
+    desc: 'Sembunyikan/tampilkan fitur sementara, kirim pengumuman & parameter room',
+  },
+  {
+    key: 'canCreateRooms',
+    shortLabel: 'Buat Room',
+    label: 'Izin Buat Room Rombongan Baru (Mutawwif)',
+    desc: 'Izinkan Admin Travel ini juga membuat room tracking rombongan baru',
+  },
+];
+
+const ROLE_META: Record<
+  StaffAccessRole,
+  { label: string; shortLabel: string; badgeClass: string; desc: string }
+> = {
+  MUTAWWIF: {
+    label: 'Mutawwif / Ketua Rombongan',
+    shortLabel: 'MUTAWWIF',
+    badgeClass:
+      'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+    desc: 'Dapat membuat & memimpin room tracking rombongan baru.',
+  },
+  ADMIN_TRAVEL: {
+    label: 'Admin Travel (Akses Khusus)',
+    shortLabel: 'ADMIN TRAVEL',
+    badgeClass:
+      'bg-[#ECFDF5] text-[#047857] dark:bg-[#064E3B] dark:text-[#6EE7B7]',
+    desc: 'Mendapat Backend Khusus Admin Travel dengan fitur sesuai izin di bawah.',
+  },
+  CO_SUPER_ADMIN: {
+    label: 'Co Super Admin',
+    shortLabel: 'CO SUPER ADMIN',
+    badgeClass:
+      'bg-[#FEF3C7] text-[#B45309] dark:bg-[#451A03] dark:text-[#FCD34D]',
+    desc: 'Akses penuh ke Admin Console (monitoring, umroh, toko, mutawwif & admin travel).',
+  },
+};
 
 function formatAgeLabel(lastSeenMs: number): { label: string; isOnline: boolean } {
   const diffSec = Math.max(0, Math.floor((Date.now() - lastSeenMs) / 1000));
@@ -77,14 +168,18 @@ function formatAgeLabel(lastSeenMs: number): { label: string; isOnline: boolean 
 
 export function AdminBackendView({
   authUser,
+  staffAccess,
   globalConfig,
   isSigningIn,
   onGoogleSignIn,
   onBack,
 }: AdminBackendViewProps) {
-  const isVerifiedAdmin = isVerifiedAdminSession(authUser);
+  const isPrimarySuperAdmin = isVerifiedAdminSession(authUser);
+  const isVerifiedAdmin = isVerifiedFullAdmin(authUser, staffAccess);
 
-  const [activeTab, setActiveTab] = useState<'monitoring' | 'settings'>('monitoring');
+  const [activeTab, setActiveTab] = useState<'monitoring' | 'umrah' | 'store' | 'settings'>(
+    'monitoring'
+  );
   const [presenceList, setPresenceList] = useState<UserPresenceRecord[]>([]);
   const [rooms, setRooms] = useState<AdminRoomOverview[]>([]);
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
@@ -99,12 +194,21 @@ export function AdminBackendView({
   );
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [configFeedback, setConfigFeedback] = useState<string | null>(null);
-  const [tourLeaders, setTourLeaders] = useState<RegisteredTourLeader[]>([]);
-  const [leaderEmailInput, setLeaderEmailInput] = useState('');
-  const [leaderLabelInput, setLeaderLabelInput] = useState('');
-  const [isSavingLeader, setIsSavingLeader] = useState(false);
-  const [leaderFeedback, setLeaderFeedback] = useState<string | null>(null);
-  const [leaderError, setLeaderError] = useState<string | null>(null);
+
+  // Multi-role staff access management state
+  const [staffEntries, setStaffEntries] = useState<StaffAccessEntry[]>([]);
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [staffEmailInput, setStaffEmailInput] = useState('');
+  const [staffLabelInput, setStaffLabelInput] = useState('');
+  const [staffRoleInput, setStaffRoleInput] = useState<StaffAccessRole>('MUTAWWIF');
+  const [staffPermsInput, setStaffPermsInput] = useState<AdminTravelPermissions>(
+    DEFAULT_ADMIN_TRAVEL_PERMISSIONS
+  );
+  const [staffActiveInput, setStaffActiveInput] = useState(true);
+  const [isSavingStaff, setIsSavingStaff] = useState(false);
+  const [staffFeedback, setStaffFeedback] = useState<string | null>(null);
+  const [staffError, setStaffError] = useState<string | null>(null);
+
   const [subscriptionsByUid, setSubscriptionsByUid] = useState<
     Record<string, UserSubscription>
   >({});
@@ -130,9 +234,9 @@ export function AdminBackendView({
       onUsers: setUsers,
       onError: (msg) => setMonitorError(msg),
     });
-    const unsubLeaders = subscribeToRegisteredTourLeaders(
-      (list) => setTourLeaders(list),
-      (msg) => setLeaderError(msg)
+    const unsubStaff = subscribeToStaffAccessList(
+      (list) => setStaffEntries(list),
+      (msg) => setStaffError(msg)
     );
     const unsubSubs = subscribeToAllSubscriptions(
       (items) => {
@@ -146,7 +250,7 @@ export function AdminBackendView({
     );
     return () => {
       unsubMonitor();
-      unsubLeaders();
+      unsubStaff();
       unsubSubs();
     };
   }, [isVerifiedAdmin]);
@@ -270,47 +374,98 @@ export function AdminBackendView({
     }
   };
 
-  const handleAddTourLeader = async () => {
-    if (!authUser || !isVerifiedAdmin) return;
-    const cleanEmail = leaderEmailInput.trim().toLowerCase();
-    setLeaderFeedback(null);
-    setLeaderError(null);
-    if (!isValidTourLeaderEmail(cleanEmail)) {
-      setLeaderError('Masukkan alamat email Ketua Rombongan yang valid (contoh: mutawwif@travel.com).');
+  const resetStaffForm = () => {
+    setEditingStaffId(null);
+    setStaffEmailInput('');
+    setStaffLabelInput('');
+    setStaffRoleInput('MUTAWWIF');
+    setStaffPermsInput({ ...DEFAULT_ADMIN_TRAVEL_PERMISSIONS });
+    setStaffActiveInput(true);
+  };
+
+  const handleStartEditStaff = (entry: StaffAccessEntry) => {
+    if (entry.role === 'CO_SUPER_ADMIN' && !isPrimarySuperAdmin) {
+      setStaffError('Hanya Super Admin Utama yang dapat mengubah akses Co Super Admin.');
       return;
     }
-    setIsSavingLeader(true);
+    setStaffFeedback(null);
+    setStaffError(null);
+    setEditingStaffId(entry.id);
+    setStaffEmailInput(entry.email);
+    setStaffLabelInput(entry.label);
+    setStaffRoleInput(entry.role);
+    setStaffPermsInput(
+      entry.role === 'ADMIN_TRAVEL'
+        ? { ...entry.permissions }
+        : { ...DEFAULT_ADMIN_TRAVEL_PERMISSIONS }
+    );
+    setStaffActiveInput(entry.active);
+  };
+
+  const handleSaveStaffAccess = async () => {
+    if (!authUser || !isVerifiedAdmin) return;
+    const cleanEmail = staffEmailInput.trim().toLowerCase();
+    setStaffFeedback(null);
+    setStaffError(null);
+    if (!isValidTourLeaderEmail(cleanEmail)) {
+      setStaffError('Masukkan alamat email Google yang valid (contoh: staff@travel.com).');
+      return;
+    }
+    if (cleanEmail === ADMIN_EMAIL) {
+      setStaffError(`Email ${ADMIN_EMAIL} sudah menjadi Super Admin Utama secara otomatis.`);
+      return;
+    }
+    if (staffRoleInput === 'CO_SUPER_ADMIN' && !isPrimarySuperAdmin) {
+      setStaffError('Hanya Super Admin Utama yang dapat menunjuk Co Super Admin.');
+      return;
+    }
+    setIsSavingStaff(true);
     try {
-      await addRegisteredTourLeader(authUser.uid, cleanEmail, leaderLabelInput);
-      setLeaderEmailInput('');
-      setLeaderLabelInput('');
-      setLeaderFeedback(
-        `Email ${cleanEmail} terdaftar sebagai Ketua Rombongan & langsung dapat membuat rombongan baru.`
+      await saveStaffAccessEntry(authUser.uid, {
+        email: cleanEmail,
+        label: staffLabelInput,
+        role: staffRoleInput,
+        permissions: staffPermsInput,
+        active: staffActiveInput,
+      });
+      const roleTitle = ROLE_META[staffRoleInput].label;
+      setStaffFeedback(
+        editingStaffId
+          ? `Akses ${cleanEmail} diperbarui sebagai ${roleTitle}${staffActiveInput ? '.' : ' (Nonaktif sementara).'}`
+          : `Email ${cleanEmail} berhasil didaftarkan sebagai ${roleTitle}.`
       );
+      resetStaffForm();
     } catch (err) {
-      setLeaderError(
+      setStaffError(
         err instanceof Error
-          ? `Gagal menambahkan Ketua Rombongan: ${err.message}`
-          : 'Gagal menambahkan email Ketua Rombongan.'
+          ? `Gagal menyimpan akses staff: ${err.message}`
+          : 'Gagal menyimpan akses staff.'
       );
     } finally {
-      setIsSavingLeader(false);
+      setIsSavingStaff(false);
     }
   };
 
-  const handleRemoveTourLeader = async (leader: RegisteredTourLeader) => {
+  const handleRemoveStaffAccess = async (entry: StaffAccessEntry) => {
     if (!isVerifiedAdmin) return;
-    setActionBusyKey(`tl-del-${leader.id}`);
-    setLeaderFeedback(null);
-    setLeaderError(null);
+    if (entry.role === 'CO_SUPER_ADMIN' && !isPrimarySuperAdmin) {
+      setStaffError('Hanya Super Admin Utama yang dapat mencabut akses Co Super Admin.');
+      return;
+    }
+    setActionBusyKey(`tl-del-${entry.id}`);
+    setStaffFeedback(null);
+    setStaffError(null);
     try {
-      await removeRegisteredTourLeader(leader.id);
-      setLeaderFeedback(`Akses Ketua Rombongan untuk ${leader.email} telah dicabut.`);
+      await removeStaffAccessEntry(entry.id);
+      if (editingStaffId === entry.id) {
+        resetStaffForm();
+      }
+      setStaffFeedback(`Akses ${ROLE_META[entry.role].shortLabel} untuk ${entry.email} telah dicabut.`);
     } catch (err) {
-      setLeaderError(
+      setStaffError(
         err instanceof Error
-          ? `Gagal menghapus Ketua Rombongan: ${err.message}`
-          : 'Gagal mencabut akses Ketua Rombongan.'
+          ? `Gagal menghapus akses staff: ${err.message}`
+          : 'Gagal mencabut akses staff.'
       );
     } finally {
       setActionBusyKey(null);
@@ -366,7 +521,11 @@ export function AdminBackendView({
         </div>
 
         <span className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] dark:bg-[#064E3B]/70 text-[#047857] dark:text-[#6EE7B7] text-[10px] font-bold shrink-0">
-          {isVerifiedAdmin ? 'ADMIN VERIFIED' : 'AUTH CHECK'}
+          {isPrimarySuperAdmin
+            ? 'SUPER ADMIN'
+            : isVerifiedAdmin
+              ? 'CO SUPER ADMIN'
+              : 'AUTH CHECK'}
         </span>
       </div>
 
@@ -383,11 +542,7 @@ export function AdminBackendView({
                   Verifikasi Akun Admin Diperlukan
                 </h2>
                 <p className="text-xs text-[#2D4A3D] dark:text-[#D1FAE5] leading-relaxed">
-                  Untuk menjaga keamanan database Firestore, akses pemantauan seluruh jamaah, grup rombongan aktif, serta perubahan pengaturan global hanya dibuka untuk akun terverifikasi{' '}
-                  <span className="font-semibold text-[#047857] dark:text-[#6EE7B7]">
-                    {ADMIN_EMAIL}
-                  </span>
-                  .
+                  Untuk menjaga keamanan database Firestore, akses Super Admin Console hanya dibuka untuk Super Admin terverifikasi ({ADMIN_EMAIL}) atau Co Super Admin terdaftar.
                 </p>
               </div>
             </div>
@@ -506,34 +661,158 @@ export function AdminBackendView({
             )}
 
             {/* Sub-Navigation Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#E6EFE9] dark:bg-[#091812]">
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-[#E6EFE9] dark:bg-[#091812]">
               <button
                 type="button"
                 onClick={() => setActiveTab('monitoring')}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`py-2.5 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
                   activeTab === 'monitoring'
                     ? 'bg-white dark:bg-[#0C1E17] text-[#047857] dark:text-[#6EE7B7] shadow-xs'
                     : 'text-[#4D6659] dark:text-[#9CC2AE]'
                 }`}
               >
-                <Activity className="w-3.5 h-3.5" />
-                <span>Pantau Aktif</span>
+                <Activity className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Pantau</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('umrah')}
+                className={`py-2.5 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  activeTab === 'umrah'
+                    ? 'bg-white dark:bg-[#0C1E17] text-[#047857] dark:text-[#6EE7B7] shadow-xs'
+                    : 'text-[#4D6659] dark:text-[#9CC2AE]'
+                }`}
+              >
+                <Plane className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Umroh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('store')}
+                className={`py-2.5 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  activeTab === 'store'
+                    ? 'bg-white dark:bg-[#0C1E17] text-[#047857] dark:text-[#6EE7B7] shadow-xs'
+                    : 'text-[#4D6659] dark:text-[#9CC2AE]'
+                }`}
+              >
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Toko</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`py-2.5 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
                   activeTab === 'settings'
                     ? 'bg-white dark:bg-[#0C1E17] text-[#B45309] dark:text-[#FCD34D] shadow-xs'
                     : 'text-[#4D6659] dark:text-[#9CC2AE]'
                 }`}
               >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Pengaturan Backend</span>
+                <Settings className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Backend</span>
               </button>
             </div>
 
-            {activeTab === 'monitoring' ? (
+            {activeTab === 'umrah' ? (
+              <div className="space-y-3">
+                <div
+                  className={`rounded-[18px] border p-3.5 flex items-center justify-between gap-3 ${
+                    globalConfig.hideUmrahBooking
+                      ? 'bg-[#FFFBEB] dark:bg-[#451A03]/55 border-[#F59E0B]'
+                      : 'bg-[#ECFDF5] dark:bg-[#064E3B]/40 border-[#A7F3D0] dark:border-[#059669]'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {globalConfig.hideUmrahBooking ? (
+                      <EyeOff className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0 mt-0.5" />
+                    ) : (
+                      <Eye className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold">
+                        {globalConfig.hideUmrahBooking
+                          ? 'Menu Pemesanan & Kesiapan Umroh Disembunyikan (Hide)'
+                          : 'Menu Pemesanan & Kesiapan Umroh Tampil di Dashboard'}
+                      </p>
+                      <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] leading-snug">
+                        {globalConfig.hideUmrahBooking
+                          ? 'Kartu Perjalanan Umroh Saya disembunyikan sementara dari dashboard jamaah.'
+                          : 'Jamaah dapat memesan paket, melapor cicilan, melengkapi paspor/vaksin, dan cek tiket.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingConfig}
+                    onClick={() => {
+                      const nextCfg: GlobalAppConfig = {
+                        ...configDraft,
+                        hideUmrahBooking: !globalConfig.hideUmrahBooking,
+                      };
+                      setConfigDraft(nextCfg);
+                      void handleSaveGlobalConfig(nextCfg);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
+                      globalConfig.hideUmrahBooking
+                        ? 'bg-[#047857] hover:bg-[#065F46] text-white'
+                        : 'bg-[#B45309] hover:bg-[#92400E] text-white'
+                    }`}
+                  >
+                    {globalConfig.hideUmrahBooking ? 'Tampilkan (Unhide)' : 'Sembunyikan (Hide)'}
+                  </button>
+                </div>
+                <UmrahAdminBackendPanel adminUid={authUser?.uid || ''} />
+              </div>
+            ) : activeTab === 'store' ? (
+              <div className="space-y-3">
+                <div
+                  className={`rounded-[18px] border p-3.5 flex items-center justify-between gap-3 ${
+                    globalConfig.hideStore
+                      ? 'bg-[#FFFBEB] dark:bg-[#451A03]/55 border-[#F59E0B]'
+                      : 'bg-[#ECFDF5] dark:bg-[#064E3B]/40 border-[#A7F3D0] dark:border-[#059669]'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {globalConfig.hideStore ? (
+                      <EyeOff className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0 mt-0.5" />
+                    ) : (
+                      <Eye className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold">
+                        {globalConfig.hideStore
+                          ? 'Etalase Toko Sedang Disembunyikan (Hide)'
+                          : 'Etalase Toko Tampil untuk Jamaah'}
+                      </p>
+                      <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] leading-snug">
+                        {globalConfig.hideStore
+                          ? 'Menu Toko disembunyikan sementara di Dashboard & Navigasi. Admin tetap bisa menyiapkan produk di sini.'
+                          : 'Klik tombol di kanan jika ingin menyembunyikan sementara fitur Toko hingga siap dibuka.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingConfig}
+                    onClick={() => {
+                      const nextCfg: GlobalAppConfig = {
+                        ...configDraft,
+                        hideStore: !globalConfig.hideStore,
+                      };
+                      setConfigDraft(nextCfg);
+                      void handleSaveGlobalConfig(nextCfg);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
+                      globalConfig.hideStore
+                        ? 'bg-[#047857] hover:bg-[#065F46] text-white'
+                        : 'bg-[#B45309] hover:bg-[#92400E] text-white'
+                    }`}
+                  >
+                    {globalConfig.hideStore ? 'Tampilkan (Unhide)' : 'Sembunyikan (Hide)'}
+                  </button>
+                </div>
+                <StoreAdminBackendPanel adminUid={authUser?.uid || ''} />
+              </div>
+            ) : activeTab === 'monitoring' ? (
               <div className="space-y-4 pb-6">
                 {/* Quick Shortcut to Tour Leader Email Allowlist */}
                 <button
@@ -547,10 +826,10 @@ export function AdminBackendView({
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-[#064E3B] dark:text-[#ECFDF5] truncate">
-                        Email Ketua Rombongan ({tourLeaders.length} terdaftar)
+                        Akses Staff, Admin Travel &amp; Mutawwif ({staffEntries.length} terdaftar)
                       </p>
                       <p className="text-[11px] text-[#047857] dark:text-[#6EE7B7] truncate">
-                        Kelola siapa saja yang boleh membuat rombongan baru
+                        Atur peran Mutawwif, Admin Travel &amp; Co Super Admin
                       </p>
                     </div>
                   </div>
@@ -939,117 +1218,325 @@ export function AdminBackendView({
             ) : (
               /* TAB 2: PENGATURAN BACKEND GLOBAL */
               <div className="space-y-4">
-                {/* Kelola Email Ketua Rombongan Terdaftar */}
+                {/* Kelola Email Akses Staff: Mutawwif, Admin Travel & Co Super Admin */}
                 <div className="rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <UserPlus className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
                       <div>
                         <h2 className="text-sm font-bold">
-                          Email Ketua Rombongan (Mutawwif)
+                          Kelola Akses Staff, Admin Travel &amp; Mutawwif
                         </h2>
                         <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
-                          Menu &quot;Buat Rombongan Baru&quot; hanya tampil bagi email di daftar ini (+ Admin). Pengguna lain hanya dapat Gabung Rombongan.
+                          Daftarkan email sebagai Mutawwif, Admin Travel (atur izin modul backend khusus), atau Co Super Admin.
                         </p>
                       </div>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-[10px] font-bold shrink-0 tabular-nums">
-                      {tourLeaders.length}
+                      {staffEntries.length}
                     </span>
                   </div>
 
                   <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2 text-[11px] text-[#2D4A3D] dark:text-[#D1FAE5] flex items-center gap-2">
                     <ShieldCheck className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0" />
                     <span className="truncate">
-                      Admin ({ADMIN_EMAIL}) selalu aktif sebagai Ketua Rombongan.
+                      Super Admin Utama: {ADMIN_EMAIL} (kontrol penuh seluruh sistem)
                     </span>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    {editingStaffId && (
+                      <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#451A03]/50 border border-[#F59E0B] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#92400E] dark:text-[#FCD34D]">
+                        <span className="font-semibold truncate">
+                          Mengedit akses: {staffEmailInput}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={resetStaffForm}
+                          className="inline-flex items-center gap-1 font-bold underline cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                          Batal
+                        </button>
+                      </div>
+                    )}
+
                     <div className="relative">
                       <Mail className="w-4 h-4 text-[#4D6659] absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="email"
-                        value={leaderEmailInput}
-                        onChange={(e) => setLeaderEmailInput(e.target.value)}
+                        disabled={Boolean(editingStaffId)}
+                        value={staffEmailInput}
+                        onChange={(e) => setStaffEmailInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            handleAddTourLeader();
+                            void handleSaveStaffAccess();
                           }
                         }}
-                        placeholder="Email Google Ketua Rombongan (misal: mutawwif@gmail.com)"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none focus:border-[#047857]"
+                        placeholder="Email Google Staff / Admin Travel / Mutawwif"
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none focus:border-[#047857] disabled:opacity-65"
                       />
                     </div>
+
                     <input
                       type="text"
                       maxLength={80}
-                      value={leaderLabelInput}
-                      onChange={(e) => setLeaderLabelInput(e.target.value)}
-                      placeholder="Nama / Kloter / Travel (opsional, misal: Ust. Fauzi · Kloter 01)"
+                      value={staffLabelInput}
+                      onChange={(e) => setStaffLabelInput(e.target.value)}
+                      placeholder="Nama / Jabatan / Travel (misal: Admin CS Umroh · Pt. Safar)"
                       className="w-full px-3 py-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none focus:border-[#047857]"
                     />
+
+                    {/* Role Selector */}
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-[#2D4A3D] dark:text-[#D1FAE5]">
+                        Pilih Peran Akses:
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['MUTAWWIF', 'ADMIN_TRAVEL', 'CO_SUPER_ADMIN'] as StaffAccessRole[]).map(
+                          (roleOpt) => {
+                            const disabledOpt =
+                              roleOpt === 'CO_SUPER_ADMIN' && !isPrimarySuperAdmin;
+                            const active = staffRoleInput === roleOpt;
+                            return (
+                              <button
+                                key={roleOpt}
+                                type="button"
+                                disabled={disabledOpt}
+                                onClick={() => setStaffRoleInput(roleOpt)}
+                                className={`py-2 px-2 rounded-xl text-[11px] font-bold border text-center cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  active
+                                    ? 'bg-[#047857] text-white border-[#047857]'
+                                    : 'bg-[#F4F8F5] dark:bg-[#091812] text-[#2D4A3D] dark:text-[#9CC2AE] border-[#D8E6DD] dark:border-[#1B3B2E]'
+                                }`}
+                              >
+                                {ROLE_META[roleOpt].shortLabel}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
+                        {ROLE_META[staffRoleInput].desc}
+                        {!isPrimarySuperAdmin &&
+                          ' (Penunjukan Co Super Admin hanya oleh Super Admin Utama.)'}
+                      </p>
+                    </div>
+
+                    {/* Granular Admin Travel Feature Permissions */}
+                    {staffRoleInput === 'ADMIN_TRAVEL' && (
+                      <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#047857]/30 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-bold text-[#047857] dark:text-[#6EE7B7]">
+                            Fitur Backend Admin Travel yang Diizinkan:
+                          </p>
+                          <div className="flex items-center gap-2 text-[10px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStaffPermsInput({
+                                  umrahBookings: true,
+                                  umrahPackages: true,
+                                  storeOrders: true,
+                                  storeCatalog: true,
+                                  convoyMonitor: true,
+                                  featureVisibility: true,
+                                  canCreateRooms: true,
+                                })
+                              }
+                              className="text-[#047857] dark:text-[#34D399] underline cursor-pointer"
+                            >
+                              Pilih Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStaffPermsInput({
+                                  umrahBookings: false,
+                                  umrahPackages: false,
+                                  storeOrders: false,
+                                  storeCatalog: false,
+                                  convoyMonitor: false,
+                                  featureVisibility: false,
+                                  canCreateRooms: false,
+                                })
+                              }
+                              className="text-[#4D6659] dark:text-[#9CC2AE] underline cursor-pointer"
+                            >
+                              Kosongkan
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {TRAVEL_PERMISSION_ITEMS.map((perm) => (
+                            <label
+                              key={perm.key}
+                              className="flex items-start justify-between gap-2.5 rounded-lg bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] px-2.5 py-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold leading-tight">
+                                  {perm.label}
+                                </p>
+                                <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] mt-0.5 leading-snug">
+                                  {perm.desc}
+                                </p>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={staffPermsInput[perm.key]}
+                                onChange={(e) =>
+                                  setStaffPermsInput((prev) => ({
+                                    ...prev,
+                                    [perm.key]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 accent-[#047857] mt-0.5 shrink-0"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Active status toggle */}
+                    <label className="flex items-center justify-between gap-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2 cursor-pointer">
+                      <span className="text-xs font-semibold">
+                        Status Akses Aktif
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={staffActiveInput}
+                        onChange={(e) => setStaffActiveInput(e.target.checked)}
+                        className="w-4 h-4 accent-[#047857]"
+                      />
+                    </label>
+
                     <button
                       type="button"
-                      disabled={isSavingLeader || !leaderEmailInput.trim()}
-                      onClick={handleAddTourLeader}
+                      disabled={isSavingStaff || !staffEmailInput.trim()}
+                      onClick={() => void handleSaveStaffAccess()}
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
-                      {isSavingLeader ? (
+                      {isSavingStaff ? (
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <UserPlus className="w-3.5 h-3.5" />
                       )}
                       <span>
-                        {isSavingLeader ? 'Mendaftarkan...' : 'Daftarkan Email Ketua Rombongan'}
+                        {isSavingStaff
+                          ? 'Menyimpan...'
+                          : editingStaffId
+                            ? 'Simpan Perubahan Peran & Izin'
+                            : 'Simpan & Aktifkan Akses Email'}
                       </span>
                     </button>
                   </div>
 
-                  {leaderError && (
+                  {staffError && (
                     <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{leaderError}</span>
+                      <span>{staffError}</span>
                     </div>
                   )}
 
-                  {leaderFeedback && (
+                  {staffFeedback && (
                     <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{leaderFeedback}</span>
+                      <span>{staffFeedback}</span>
                     </div>
                   )}
 
-                  {tourLeaders.length === 0 ? (
+                  {staffEntries.length === 0 ? (
                     <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] text-center py-2">
-                      Belum ada email Ketua Rombongan tambahan yang didaftarkan.
+                      Belum ada email Mutawwif, Admin Travel, atau Co Super Admin yang didaftarkan.
                     </p>
                   ) : (
-                    <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
-                      {tourLeaders.map((leader) => (
-                        <div
-                          key={leader.id}
-                          className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2 flex items-center justify-between gap-2.5"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold truncate">{leader.email}</p>
-                            <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
-                              {leader.label ? `${leader.label} · ` : ''}
-                              Terdaftar {leader.createdAtLabel}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={actionBusyKey === `tl-del-${leader.id}`}
-                            onClick={() => handleRemoveTourLeader(leader)}
-                            aria-label={`Hapus ${leader.email}`}
-                            className="p-2 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer shrink-0"
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                      {staffEntries.map((entry) => {
+                        const meta = ROLE_META[entry.role];
+                        const lockedForCoAdmin =
+                          entry.role === 'CO_SUPER_ADMIN' && !isPrimarySuperAdmin;
+                        const grantedPerms =
+                          entry.role === 'ADMIN_TRAVEL'
+                            ? TRAVEL_PERMISSION_ITEMS.filter(
+                                (item) => entry.permissions[item.key]
+                              )
+                            : [];
+                        return (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2.5 space-y-1.5"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="text-xs font-semibold truncate">
+                                    {entry.email}
+                                  </p>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${meta.badgeClass}`}
+                                  >
+                                    {meta.shortLabel}
+                                  </span>
+                                  {!entry.active && (
+                                    <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 text-[9px] font-bold">
+                                      NONAKTIF
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate mt-0.5">
+                                  {entry.label ? `${entry.label} · ` : ''}
+                                  Terdaftar {entry.createdAtLabel}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={lockedForCoAdmin}
+                                  onClick={() => handleStartEditStaff(entry)}
+                                  aria-label={`Ubah ${entry.email}`}
+                                  className="p-1.5 rounded-lg text-[#047857] dark:text-[#34D399] hover:bg-[#ECFDF5] dark:hover:bg-[#064E3B]/50 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    lockedForCoAdmin ||
+                                    actionBusyKey === `tl-del-${entry.id}`
+                                  }
+                                  onClick={() => void handleRemoveStaffAccess(entry)}
+                                  aria-label={`Hapus ${entry.email}`}
+                                  className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {entry.role === 'ADMIN_TRAVEL' && (
+                              <div className="flex flex-wrap gap-1">
+                                {grantedPerms.length === 0 ? (
+                                  <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                                    Belum ada modul backend yang dicentang
+                                  </span>
+                                ) : (
+                                  grantedPerms.map((p) => (
+                                    <span
+                                      key={p.key}
+                                      className="px-1.5 py-0.5 rounded bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] text-[9px] font-semibold text-[#2D4A3D] dark:text-[#A7F3D0]"
+                                    >
+                                      {p.shortLabel}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1235,6 +1722,126 @@ export function AdminBackendView({
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* Visibilitas Fitur Aplikasi (Hide / Unhide Sementara) */}
+                <div className="rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <EyeOff className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0" />
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-bold truncate">
+                          Sembunyikan Fitur Sementara (Hide / Unhide)
+                        </h2>
+                        <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
+                          Fitur yang dicentang Hide akan tersembunyi di Web &amp; Android sampai Anda Unhide kembali.
+                        </p>
+                      </div>
+                    </div>
+                    {(() => {
+                      const hiddenCount = [
+                        configDraft.hideUmrahBooking,
+                        configDraft.hideStore,
+                        configDraft.hideManasikGuide,
+                        configDraft.hidePrayerGuide,
+                        configDraft.hideManasikAssistant,
+                        configDraft.hideTripHistory,
+                      ].filter(Boolean).length;
+                      return (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                            hiddenCount > 0
+                              ? 'bg-[#FFFBEB] text-[#B45309] dark:bg-[#451A03] dark:text-[#FCD34D]'
+                              : 'bg-[#ECFDF5] text-[#047857] dark:bg-[#064E3B] dark:text-[#6EE7B7]'
+                          }`}
+                        >
+                          {hiddenCount > 0 ? `${hiddenCount} Disembunyikan` : 'Semua Tampil'}
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  {(
+                    [
+                      {
+                        key: 'hideUmrahBooking' as const,
+                        label: 'Pemesanan Paket & Kesiapan Umroh',
+                        desc: 'Sembunyikan kartu Perjalanan Umroh Saya, cicilan, dokumen & tiket',
+                      },
+                      {
+                        key: 'hideStore' as const,
+                        label: 'Toko Safar & Kuota Roaming',
+                        desc: 'Sembunyikan tombol, kartu etalase & menu bawah Toko',
+                      },
+                      {
+                        key: 'hideManasikGuide' as const,
+                        label: 'Panduan Manasik Umroh & Haji',
+                        desc: 'Sembunyikan menu & kartu checklist manasik sementara',
+                      },
+                      {
+                        key: 'hidePrayerGuide' as const,
+                        label: 'Kumpulan Doa Travel & Harian',
+                        desc: 'Sembunyikan kartu kumpulan doa dari dashboard',
+                      },
+                      {
+                        key: 'hideManasikAssistant' as const,
+                        label: 'Tanya Mutawwif AI (Gemini)',
+                        desc: 'Sembunyikan fitur asisten AI di dashboard & navigasi',
+                      },
+                      {
+                        key: 'hideTripHistory' as const,
+                        label: 'Riwayat Safar & Ekspor Log',
+                        desc: 'Sembunyikan menu & kartu riwayat perjalanan',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const isHidden = Boolean(configDraft[item.key]);
+                    return (
+                      <label
+                        key={item.key}
+                        className="flex items-center justify-between gap-3 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2.5 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs font-semibold">{item.label}</p>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                isHidden
+                                  ? 'bg-[#FEF3C7] text-[#B45309] dark:bg-[#451A03] dark:text-[#FCD34D]'
+                                  : 'bg-[#DCFCE7] text-[#15803D] dark:bg-[#064E3B] dark:text-[#6EE7B7]'
+                              }`}
+                            >
+                              {isHidden ? 'HIDDEN' : 'TAMPIL'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] mt-0.5">
+                            {item.desc}
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={isHidden}
+                          onChange={(e) =>
+                            setConfigDraft((prev) => ({
+                              ...prev,
+                              [item.key]: e.target.checked,
+                            }))
+                          }
+                          className="w-5 h-5 accent-[#B45309] shrink-0"
+                        />
+                      </label>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    disabled={isSavingConfig}
+                    onClick={() => void handleSaveGlobalConfig()}
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-[#B45309] hover:bg-[#92400E] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Terapkan Status Hide / Unhide Sekarang</span>
+                  </button>
                 </div>
 
                 {/* Kontrol Akses & Maintenance */}

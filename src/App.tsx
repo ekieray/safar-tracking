@@ -11,6 +11,7 @@ import {
   MapPin,
   Moon,
   RotateCcw,
+  ShoppingBag,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ import { KotlinSourceExplorer } from './components/KotlinSourceExplorer';
 import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
 import { AboutAppView } from './components/screens/AboutAppView';
 import { AdminBackendView } from './components/screens/AdminBackendView';
+import { AdminTravelBackendView } from './components/screens/AdminTravelBackendView';
 import { CustomizeProfileView } from './components/screens/CustomizeProfileView';
 import { FamilyMonitorView } from './components/screens/FamilyMonitorView';
 import { JoinTourView } from './components/screens/JoinTourView';
@@ -43,9 +45,14 @@ import { LoginView } from './components/screens/LoginView';
 import { ManasikChatbotView } from './components/screens/ManasikChatbotView';
 import { ManasikGuideView } from './components/screens/ManasikGuideView';
 import { RoleSelectionView } from './components/screens/RoleSelectionView';
+import { TokoSafarView } from './components/screens/TokoSafarView';
 import { TourLeaderView } from './components/screens/TourLeaderView';
 import { TripDetailView } from './components/screens/TripDetailView';
 import { TripHistoryView } from './components/screens/TripHistoryView';
+import {
+  UmrahBookingSectionTab,
+  UmrahBookingView,
+} from './components/screens/UmrahBookingView';
 import { VehicleProfileView } from './components/screens/VehicleProfileView';
 import {
   consumeGoogleRedirectResult,
@@ -60,6 +67,7 @@ import {
   signOutFirebase,
   signUpWithEmail,
   subscribeToAuthState,
+  testFirestoreConnection,
 } from './firebase';
 import { useBackgroundKeepAlive } from './hooks/useBackgroundKeepAlive';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
@@ -79,11 +87,14 @@ import {
   createOrGetFamilyInviteLink,
   createSyncedRoom,
   DEFAULT_GLOBAL_APP_CONFIG,
+  EMPTY_STAFF_PERMISSIONS,
   extractFamilyInviteCode,
   finishSyncedRoom,
   generateRandomRoomPassword,
   isAdminEmailAddress,
   isVerifiedAdminSession,
+  isVerifiedFullAdmin,
+  isVerifiedTravelAdmin,
   joinSyncedRoom,
   leaveSyncedRoom,
   loadActiveFamilyGrant,
@@ -118,6 +129,7 @@ import {
   subscribeToGlobalAppConfig,
   subscribeToMonthlyRoomUsage,
   subscribeToMyFamilyLink,
+  subscribeToMyStaffAccess,
   subscribeToMySubscription,
   subscribeToSyncedRoom,
   subscribeToTourLeaderEligibility,
@@ -130,6 +142,7 @@ import {
   updateSyncedRoomPassword,
   updateSyncedRoomRoute,
 } from './services/convoySyncService';
+import { subscribeToMyUmrahBookings } from './services/umrahBookingSyncService';
 import {
   enqueuePriorityBroadcast,
   enqueueRoomMessage,
@@ -152,9 +165,9 @@ import {
   ManasikCheckInRecord,
   ManasikGuideType,
   ManasikProgressState,
-  MapPosition,
   MemberConditionStatus,
   MissingPilgrimAlertState,
+  MyStaffAccessState,
   OffRouteAlertState,
   RestCheckpoint,
   RoomActivityItem,
@@ -172,8 +185,8 @@ import {
   UserRole,
   UserSubscription,
   VehicleProfile,
-  VehicleType,
 } from './types/convoy';
+import { UmrahBooking } from './types/umrahBooking';
 import {
   computeClosestCoLeader,
   computePolylineLengthMeters,
@@ -183,739 +196,30 @@ import {
   haversineMeters,
   LatLngPoint,
 } from './utils/geo';
-
-const INITIAL_PROFILE: VehicleProfile = {
-  fullName: '',
-  email: '',
-  authProvider: 'local',
-  clubName: '',
-  homeCity: '',
-  bio: '',
-  instagramHandle: '',
-  vehicleType: 'MOBIL',
-  vehicleDetail: '',
-  licensePlate: '',
-  passportNumber: '',
-  emergencyContact: '',
-  avatarPreset: 'HELMET_TOURING',
-};
-
-const DESTINATION_PRESETS: DestinationPreset[] = [
-  {
-    name: "Masjidil Haram (Ka'bah)",
-    endPoint: { xFraction: 0.86, yFraction: 0.14, latitude: 21.4225, longitude: 39.8262 },
-    totalMeters: 1200,
-  },
-  {
-    name: 'Jabal Rahmah · Arafah',
-    endPoint: { xFraction: 0.78, yFraction: 0.22, latitude: 21.3549, longitude: 39.9841 },
-    totalMeters: 22500,
-  },
-  {
-    name: 'Jabal Nur · Gua Hira',
-    endPoint: { xFraction: 0.24, yFraction: 0.18, latitude: 21.4575, longitude: 39.8594 },
-    totalMeters: 7200,
-  },
-  {
-    name: 'Masjid Nabawi · Madinah',
-    endPoint: { xFraction: 0.88, yFraction: 0.44, latitude: 24.4672, longitude: 39.6112 },
-    totalMeters: 440000,
-  },
-];
-
-const INITIAL_ROUTE_CONFIG: ConvoyRouteConfig = {
-  originName: 'Hotel Area Ajyad Makkah',
-  originAddress: 'Ajyad Street, Area Masjidil Haram · 21.4180, 39.8275',
-  originLockedByLeader: false,
-  destinationName: "Masjidil Haram (Ka'bah)",
-  destinationAddress: 'Al Haram, Makkah 24231 · 21.4225, 39.8262',
-  destinationStops: [
-    {
-      id: 'stop-default-1',
-      name: "Masjidil Haram (Ka'bah)",
-      address: 'Al Haram, Makkah 24231 · 21.4225, 39.8262',
-      latitude: 21.4225,
-      longitude: 39.8262,
-    },
-  ],
-  routePreference: 'fastest',
-  waypoints: [
-    { xFraction: 0.14, yFraction: 0.86, latitude: 21.418, longitude: 39.8275 },
-    { xFraction: 0.32, yFraction: 0.65, latitude: 21.4192, longitude: 39.8272 },
-    { xFraction: 0.55, yFraction: 0.48, latitude: 21.4204, longitude: 39.8269 },
-    { xFraction: 0.72, yFraction: 0.3, latitude: 21.4215, longitude: 39.8265 },
-    { xFraction: 0.86, yFraction: 0.14, latitude: 21.4225, longitude: 39.8262 },
-  ],
-  routeInstructions: [],
-  checkpoints: [],
-  totalRouteMeters: 1200,
-  offRouteToleranceMeters: 75,
-  maxStragglerDistanceMeters: 1000,
-  soundAlertEnabled: true,
-};
-
-interface SimTemplate {
-  fullName: string;
-  vehicleType: VehicleType;
-  vehicleDetail: string;
-  licensePlate: string;
-  emergencyContact: string;
-  connectionStatus: ConnectionStatus;
-  conditionStatus: MemberConditionStatus;
-  lastLocationText: string;
-  baseProgress: number;
-  baseSpeed: number;
-  avatarPreset: VehicleProfile['avatarPreset'];
-}
-
-const DEFAULT_CONVOY_TEMPLATES: SimTemplate[] = [
-  {
-    fullName: 'Ust. H. Ahmad Fauzi',
-    vehicleType: 'MOBIL',
-    vehicleDetail: 'Bus Rombongan 01',
-    licensePlate: 'JKT-01 / KMR 402',
-    emergencyContact: '0812-3301-7712',
-    connectionStatus: 'CONNECTED',
-    conditionStatus: 'AMAN',
-    lastLocationText: 'Gerbang King Abdul Aziz',
-    baseProgress: 0.68,
-    baseSpeed: 18,
-    avatarPreset: 'RIDER_CAPTAIN',
-  },
-  {
-    fullName: 'Hj. Siti Aminah',
-    vehicleType: 'MOTOR',
-    vehicleDetail: 'Jalan Kaki · Sektor A',
-    licensePlate: 'JKT-01 / KMR 405',
-    emergencyContact: '0813-9012-4411',
-    connectionStatus: 'CONNECTED',
-    conditionStatus: 'AMAN',
-    lastLocationText: 'Pelataran Masjidil Haram',
-    baseProgress: 0.6,
-    baseSpeed: 5,
-    avatarPreset: 'HELMET_TOURING',
-  },
-  {
-    fullName: 'Bpk. H. Rahmat',
-    vehicleType: 'MOTOR',
-    vehicleDetail: 'Jalan Kaki · Sektor B',
-    licensePlate: 'JKT-01 / KMR 410',
-    emergencyContact: '0857-2201-8834',
-    connectionStatus: 'WEAK_SIGNAL',
-    conditionStatus: 'ISTIRAHAT',
-    lastLocationText: 'Area Zamzam Tower',
-    baseProgress: 0.54,
-    baseSpeed: 4,
-    avatarPreset: 'HELMET_SPORT',
-  },
-  {
-    fullName: 'Ibu Nadia Kusuma',
-    vehicleType: 'MOBIL',
-    vehicleDetail: 'Bus Rombongan 02',
-    licensePlate: 'JKT-02 / KMR 312',
-    emergencyContact: '0811-3349-7720',
-    connectionStatus: 'CONNECTED',
-    conditionStatus: 'AMAN',
-    lastLocationText: 'Terminal Syib Amir',
-    baseProgress: 0.46,
-    baseSpeed: 22,
-    avatarPreset: 'PILOT_CLASSIC',
-  },
-];
-
-function currentClock(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-function createInitialMessages(roomCode: string): RoomMessage[] {
-  return [
-    {
-      id: 'init-sys',
-      senderId: 'system',
-      senderName: 'Sistem Rombongan',
-      senderVehicle: '',
-      type: 'SYSTEM',
-      textContent: `Grup ${roomCode} aktif. Jaga kekompakan rombongan dan pantau posisi Pendamping.`,
-      timestampLabel: currentClock(),
-    },
-    {
-      id: 'init-1',
-      senderId: 'leader',
-      senderName: 'Ust. H. Ahmad Fauzi',
-      senderVehicle: 'Bus Rombongan 01',
-      type: 'TEXT',
-      textContent: 'Rombongan siap berangkat. Ikuti jalur resmi yang sudah ditetapkan menuju Masjidil Haram.',
-      timestampLabel: currentClock(),
-      senderAvatarPreset: 'RIDER_CAPTAIN',
-    },
-  ];
-}
-
-function buildPolylineToDestination(start: RoutePoint, end: RoutePoint): RoutePoint[] {
-  const mid1: RoutePoint = {
-    xFraction: start.xFraction + (end.xFraction - start.xFraction) * 0.33,
-    yFraction: start.yFraction + (end.yFraction - start.yFraction) * 0.33,
-    latitude: start.latitude + (end.latitude - start.latitude) * 0.33,
-    longitude: start.longitude + (end.longitude - start.longitude) * 0.33,
-  };
-  const mid2: RoutePoint = {
-    xFraction: start.xFraction + (end.xFraction - start.xFraction) * 0.66,
-    yFraction: start.yFraction + (end.yFraction - start.yFraction) * 0.66,
-    latitude: start.latitude + (end.latitude - start.latitude) * 0.66,
-    longitude: start.longitude + (end.longitude - start.longitude) * 0.66,
-  };
-  return [start, mid1, mid2, end];
-}
-
-function getEffectiveDestinationStops(cfg: ConvoyRouteConfig): DestinationStop[] {
-  if (cfg.destinationStops && cfg.destinationStops.length > 0) {
-    return cfg.destinationStops;
-  }
-  const lastWp = cfg.waypoints[cfg.waypoints.length - 1];
-  return [
-    {
-      id: 'stop-fallback-1',
-      name: cfg.destinationName || 'Titik Tujuan',
-      address: cfg.destinationAddress || cfg.destinationName || 'Titik Tujuan',
-      latitude: lastWp?.latitude ?? 21.4225,
-      longitude: lastWp?.longitude ?? 39.8262,
-    },
-  ];
-}
-
-function buildMultiStopPolyline(
-  start: RoutePoint,
-  stops: Array<{ latitude: number; longitude: number }>
-): RoutePoint[] {
-  if (stops.length === 0) return [start];
-  if (stops.length === 1) {
-    return buildPolylineToDestination(start, {
-      xFraction: 0.86,
-      yFraction: 0.14,
-      latitude: stops[0].latitude,
-      longitude: stops[0].longitude,
-    });
-  }
-  const totalStops = stops.length;
-  return [
-    start,
-    ...stops.map((stop, idx) => {
-      const frac = (idx + 1) / totalStops;
-      return {
-        xFraction: 0.14 + frac * 0.72,
-        yFraction: 0.86 - frac * 0.72,
-        latitude: stop.latitude,
-        longitude: stop.longitude,
-      };
-    }),
-  ];
-}
-
-function estimateMultiStopMeters(
-  start: { latitude: number; longitude: number },
-  stops: Array<{ latitude: number; longitude: number }>
-): number {
-  if (stops.length === 0) return 500;
-  let meters = 0;
-  let prev = { lat: start.latitude, lng: start.longitude };
-  for (const stop of stops) {
-    const cur = { lat: stop.latitude, lng: stop.longitude };
-    meters += haversineMeters(prev, cur);
-    prev = cur;
-  }
-  return Math.max(500, Math.round(meters * 1.25));
-}
-
-function interpolateAlongPolyline(
-  progress: number,
-  waypoints: RoutePoint[],
-  lateralOffset: number,
-  speedKmh: number
-): MapPosition {
-  const p = Math.max(0.05, Math.min(0.95, progress));
-  if (waypoints.length < 2) {
-    return {
-      routeProgress: p,
-      xFraction: 0.5,
-      yFraction: 0.5,
-      latitude: 21.4225,
-      longitude: 39.8262,
-      speedKmh,
-    };
-  }
-  const segCount = waypoints.length - 1;
-  const scaled = p * segCount;
-  const idx = Math.max(0, Math.min(segCount - 1, Math.floor(scaled)));
-  const localT = scaled - idx;
-  const a = waypoints[idx];
-  const b = waypoints[idx + 1];
-
-  const dx = b.xFraction - a.xFraction;
-  const dy = b.yFraction - a.yFraction;
-  const len = Math.max(0.001, Math.hypot(dx, dy));
-  const perpX = -dy / len;
-  const perpY = dx / len;
-
-  const dLat = b.latitude - a.latitude;
-  const dLng = b.longitude - a.longitude;
-  const geoLen = Math.max(0.0001, Math.hypot(dLat, dLng));
-  const latShift = (-dLng / geoLen) * lateralOffset * 0.03;
-  const lngShift = (dLat / geoLen) * lateralOffset * 0.03;
-
-  return {
-    routeProgress: p,
-    xFraction: Math.max(0.06, Math.min(0.94, a.xFraction + dx * localT + perpX * lateralOffset)),
-    yFraction: Math.max(0.06, Math.min(0.94, a.yFraction + dy * localT + perpY * lateralOffset)),
-    latitude: a.latitude + dLat * localT + latShift,
-    longitude: a.longitude + dLng * localT + lngShift,
-    speedKmh,
-  };
-}
-
-const ACTIVE_SYNCED_ROOM_STORAGE_KEY = 'safar_active_synced_room_v1';
-
-interface PersistedSyncedRoomRef {
-  roomId: string;
-  uid: string;
-  role: UserRole;
-  savedAtMs: number;
-}
-
-function savePersistedSyncedRoom(ref: PersistedSyncedRoomRef | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!ref) {
-      window.localStorage.removeItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY, JSON.stringify(ref));
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function loadPersistedSyncedRoom(): PersistedSyncedRoomRef | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(ACTIVE_SYNCED_ROOM_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedSyncedRoomRef>;
-    if (
-      typeof parsed.roomId !== 'string' ||
-      !parsed.roomId.trim() ||
-      typeof parsed.uid !== 'string' ||
-      !parsed.uid.trim()
-    ) {
-      return null;
-    }
-    return {
-      roomId: parsed.roomId.trim().toUpperCase(),
-      uid: parsed.uid.trim(),
-      role: parsed.role === 'TOUR_LEADER' ? 'TOUR_LEADER' : 'MEMBER',
-      savedAtMs: Number(parsed.savedAtMs || 0),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function evaluateRoomSafety(
-  rawMembers: ConvoyMember[],
-  routeConfig: ConvoyRouteConfig,
-  failoverContext?: {
-    originalLeaderUid?: string;
-    actingLeaderUid?: string;
-    leaderTroubleActive?: boolean;
-    coMutawwifUids?: string[];
-  }
-): {
-  members: ConvoyMember[];
-  offRouteAlert: OffRouteAlertState;
-  stragglerAlert: StragglerAlertState;
-  coLeaderUid: string;
-} {
-  const enriched = rawMembers.map((member) => {
-    const hasValidGeo =
-      Math.abs(member.mapPosition.latitude) > 0.001 ||
-      Math.abs(member.mapPosition.longitude) > 0.001;
-    if (hasValidGeo && routeConfig.waypoints.length >= 2) {
-      const geoEval = evaluatePositionAlongRoute(
-        {
-          lat: member.mapPosition.latitude,
-          lng: member.mapPosition.longitude,
-        },
-        routeConfig.waypoints,
-        routeConfig.totalRouteMeters
-      );
-      return {
-        ...member,
-        routeDistanceMeters: geoEval.distanceTraveledMeters,
-        offRouteMeters: geoEval.offRouteMeters,
-        mapPosition: {
-          ...member.mapPosition,
-          routeProgress: geoEval.routeProgress,
-        },
-      };
-    }
-
-    const routeDistanceMeters = Math.round(
-      member.mapPosition.routeProgress * routeConfig.totalRouteMeters
-    );
-    return { ...member, routeDistanceMeters, offRouteMeters: 0 };
-  });
-
-  const sorted = [...enriched].sort(
-    (a, b) => b.routeDistanceMeters - a.routeDistanceMeters
-  );
-  const rankMap = new Map(sorted.map((m, idx) => [m.id, idx + 1]));
-
-  const originalLeader =
-    (failoverContext?.originalLeaderUid
-      ? enriched.find((m) => m.id === failoverContext.originalLeaderUid)
-      : undefined) || enriched.find((m) => m.role === 'TOUR_LEADER');
-  const origLeaderId =
-    failoverContext?.originalLeaderUid || originalLeader?.id || '';
-  const closestResult = computeClosestCoLeader(
-    enriched.map((m) => ({
-      ...m,
-      convoyOrderRank: rankMap.get(m.id) ?? 1,
-    })),
-    origLeaderId
-  );
-  const coLeaderUid = closestResult.coLeaderUid ?? '';
-  const troubleActive = Boolean(failoverContext?.leaderTroubleActive);
-  const effectiveActingUid =
-    troubleActive && failoverContext?.actingLeaderUid
-      ? failoverContext.actingLeaderUid
-      : troubleActive
-        ? coLeaderUid
-        : '';
-
-  const hasManualSweeper = enriched.some((m) => m.isSweeper && !m.isAutoSweeper);
-  let autoSweeperId = '';
-  if (!hasManualSweeper && sorted.length >= 2) {
-    const nonLeaderRearmost = [...sorted]
-      .reverse()
-      .find(
-        (m) =>
-          m.id !== origLeaderId &&
-          m.id !== effectiveActingUid &&
-          m.role !== 'TOUR_LEADER'
-      );
-    autoSweeperId = (nonLeaderRearmost ?? sorted[sorted.length - 1])?.id ?? '';
-  }
-
-  const rankedMembers = enriched.map((m) => {
-    const isManualSweeper = Boolean(m.isSweeper && !m.isAutoSweeper);
-    const isAutoSweeper = Boolean(
-      !hasManualSweeper && autoSweeperId && m.id === autoSweeperId
-    );
-    return {
-      ...m,
-      convoyOrderRank: rankMap.get(m.id) ?? 1,
-      distanceToLeaderMeters: closestResult.distanceByMemberId.get(m.id) ?? 0,
-      isCoLeader: Boolean(coLeaderUid && m.id === coLeaderUid),
-      isActingLeader: Boolean(
-        troubleActive && effectiveActingUid && m.id === effectiveActingUid
-      ),
-      isCoMutawwif: Boolean(failoverContext?.coMutawwifUids?.includes(m.id)),
-      isSweeper: isManualSweeper || isAutoSweeper,
-      isAutoSweeper,
-    };
-  });
-
-  const sortedRanked = [...rankedMembers].sort(
-    (a, b) => b.routeDistanceMeters - a.routeDistanceMeters
-  );
-
-  const self = rankedMembers.find((m) => m.isCurrentUser);
-  const selfDeviation = self?.offRouteMeters ?? 0;
-  const offRouteAlert: OffRouteAlertState = {
-    isOffRoute: selfDeviation > routeConfig.offRouteToleranceMeters,
-    deviationMeters: selfDeviation,
-    toleranceMeters: routeConfig.offRouteToleranceMeters,
-  };
-
-  let stragglerAlert: StragglerAlertState = {
-    isTriggered: false,
-    trailingMember: null,
-    aheadMember: null,
-    gapMeters: 0,
-    maxAllowedMeters: routeConfig.maxStragglerDistanceMeters,
-  };
-
-  if (sortedRanked.length >= 2) {
-    const designatedSweeper = sortedRanked.find(
-      (m) => m.isSweeper && m.id !== sortedRanked[sortedRanked.length - 1].id
-    );
-    const aheadMember = designatedSweeper ?? sortedRanked[sortedRanked.length - 2];
-    const trailingMember = sortedRanked[sortedRanked.length - 1];
-    const gapMeters = Math.max(
-      0,
-      aheadMember.routeDistanceMeters - trailingMember.routeDistanceMeters
-    );
-    stragglerAlert = {
-      isTriggered: gapMeters > routeConfig.maxStragglerDistanceMeters,
-      trailingMember,
-      aheadMember,
-      gapMeters,
-      maxAllowedMeters: routeConfig.maxStragglerDistanceMeters,
-    };
-  }
-
-  return { members: rankedMembers, offRouteAlert, stragglerAlert, coLeaderUid };
-}
-
-function isRoomEffectiveLeader(room: TourRoom | null | undefined, uid?: string | null): boolean {
-  if (!room || !uid) return false;
-  if (room.coMutawwifUids?.includes(uid)) return true;
-  if (room.leaderTroubleActive && room.actingLeaderUid) {
-    return room.actingLeaderUid === uid;
-  }
-  return room.leaderUid === uid;
-}
-
-function isRoomCreatorUser(
-  room: TourRoom | null | undefined,
-  uid?: string | null,
-  fallbackRole?: UserRole | null
-): boolean {
-  if (!room) return false;
-  if (room.isSyncedRoom) {
-    return Boolean(uid && room.leaderUid && room.leaderUid === uid);
-  }
-  const selfMember = room.members.find((m) => m.isCurrentUser);
-  if (room.leaderUid && selfMember) {
-    return selfMember.id === room.leaderUid && fallbackRole !== 'MEMBER';
-  }
-  if (selfMember) {
-    return selfMember.role === 'TOUR_LEADER' && fallbackRole !== 'MEMBER';
-  }
-  return fallbackRole === 'TOUR_LEADER';
-}
-
-function landmarkForProgress(progress: number): string {
-  if (progress < 0.3) return 'Hotel Area Ajyad';
-  if (progress < 0.5) return 'Jalur Menuju Bab Al-Malik';
-  if (progress < 0.7) return 'Pelataran Selatan Haram';
-  return 'Gerbang Masjidil Haram';
-}
-
-function generateUniqueRoomId(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const values = new Uint32Array(4);
-    crypto.getRandomValues(values);
-    for (let i = 0; i < 4; i++) {
-      suffix += chars[values[i] % chars.length];
-    }
-  } else {
-    for (let i = 0; i < 4; i++) {
-      suffix += chars[Math.floor(Math.random() * chars.length)];
-    }
-  }
-  return `UMR-${suffix}`;
-}
-
-function extractRoomId(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const queryMatch = trimmed.match(/[?&]room=([A-Za-z0-9_-]{4,32})/i);
-  if (queryMatch?.[1]) {
-    return queryMatch[1].toUpperCase();
-  }
-  const joinPathMatch = trimmed.match(/\/join\/([A-Za-z0-9_-]{4,32})/i);
-  if (joinPathMatch?.[1]) {
-    return joinPathMatch[1].toUpperCase();
-  }
-  const withoutQuery = trimmed.split('?')[0].replace(/\/+$/, '');
-  const segments = withoutQuery.split('/');
-  const candidate = (segments[segments.length - 1] || trimmed).trim().toUpperCase();
-  return /^[A-Za-z0-9_-]{4,32}$/.test(candidate) ? candidate : '';
-}
-
-const DEFAULT_TRIP_HISTORY: TripHistoryRecord[] = [
-  {
-    id: 'trip-seed-1',
-    roomId: 'UMR-7391',
-    tourTitle: 'Safar Subuh Masjidil Haram',
-    dateLabel: '08 Nov 2026',
-    timeRangeLabel: '04:15 - 06:30',
-    durationLabel: '2j 15m',
-    durationMinutes: 135,
-    distanceKm: 4.8,
-    avgSpeedKmh: 18,
-    maxSpeedKmh: 36,
-    userRole: 'TOUR_LEADER',
-    destinationName: "Masjidil Haram (Ka'bah)",
-    destinationAddress: 'Al Haram, Makkah 24231 · 21.4225, 39.8262',
-    waypoints: downsampleRoutePoints(
-      [
-        { lat: 21.4152, lng: 39.8286 },
-        { lat: 21.4161, lng: 39.8282 },
-        { lat: 21.417, lng: 39.8278 },
-        { lat: 21.418, lng: 39.8275 },
-        { lat: 21.4189, lng: 39.8273 },
-        { lat: 21.4198, lng: 39.827 },
-        { lat: 21.4207, lng: 39.8267 },
-        { lat: 21.4216, lng: 39.8264 },
-        { lat: 21.4225, lng: 39.8262 },
-      ],
-      60
-    ),
-    visitedCheckpoints: [
-      {
-        id: 'cp-s1',
-        name: 'Pos Kumpul Gerbang Ajyad',
-        arrivedAtLabel: '04:40',
-        xFraction: 0.36,
-        yFraction: 0.62,
-        latitude: 21.418,
-        longitude: 39.8275,
-      },
-      {
-        id: 'cp-s2',
-        name: 'Pelataran Bab Al-Malik Abdul Aziz',
-        arrivedAtLabel: '05:15',
-        xFraction: 0.66,
-        yFraction: 0.36,
-        latitude: 21.4207,
-        longitude: 39.8267,
-      },
-    ],
-    participants: [
-      {
-        id: 'p1',
-        fullName: 'Anda (Mutawwif)',
-        vehicleType: 'MOBIL',
-        vehicleDetail: 'Bus Rombongan 01',
-        licensePlate: 'JKT-01 / KMR 402',
-        role: 'TOUR_LEADER',
-        avatarPreset: 'RIDER_CAPTAIN',
-      },
-      {
-        id: 'p2',
-        fullName: 'Hj. Siti Aminah',
-        vehicleType: 'MOTOR',
-        vehicleDetail: 'Jalan Kaki · Sektor A',
-        licensePlate: 'JKT-01 / KMR 405',
-        role: 'MEMBER',
-        isSweeper: true,
-        avatarPreset: 'HELMET_TOURING',
-      },
-      {
-        id: 'p3',
-        fullName: 'Bpk. H. Rahmat',
-        vehicleType: 'MOTOR',
-        vehicleDetail: 'Jalan Kaki · Sektor B',
-        licensePlate: 'JKT-01 / KMR 410',
-        role: 'MEMBER',
-        avatarPreset: 'HELMET_SPORT',
-      },
-      {
-        id: 'p4',
-        fullName: 'Ibu Nadia Kusuma',
-        vehicleType: 'MOBIL',
-        vehicleDetail: 'Bus Rombongan 02',
-        licensePlate: 'JKT-02 / KMR 312',
-        role: 'MEMBER',
-        avatarPreset: 'PILOT_CLASSIC',
-      },
-    ],
-  },
-  {
-    id: 'trip-seed-2',
-    roomId: 'UMR-4120',
-    tourTitle: 'Ziarah Kota Makkah & Arafah',
-    dateLabel: '01 Nov 2026',
-    timeRangeLabel: '07:00 - 10:20',
-    durationLabel: '3j 20m',
-    durationMinutes: 200,
-    distanceKm: 24.6,
-    avgSpeedKmh: 44,
-    maxSpeedKmh: 72,
-    userRole: 'MEMBER',
-    destinationName: 'Jabal Rahmah · Arafah',
-    destinationAddress: 'Arafah, Makkah · 21.3549, 39.9841',
-    waypoints: downsampleRoutePoints(
-      [
-        { lat: 21.418, lng: 39.8275 },
-        { lat: 21.414, lng: 39.852 },
-        { lat: 21.411, lng: 39.882 },
-        { lat: 21.402, lng: 39.914 },
-        { lat: 21.388, lng: 39.941 },
-        { lat: 21.372, lng: 39.964 },
-        { lat: 21.3549, lng: 39.9841 },
-      ],
-      60
-    ),
-    visitedCheckpoints: [
-      {
-        id: 'cp-s3',
-        name: "Masjid Tan'im (Miqat)",
-        arrivedAtLabel: '08:05',
-        xFraction: 0.38,
-        yFraction: 0.68,
-        latitude: 21.411,
-        longitude: 39.882,
-      },
-      {
-        id: 'cp-s4',
-        name: 'Pos Kumpul Mina & Muzdalifah',
-        arrivedAtLabel: '09:10',
-        xFraction: 0.52,
-        yFraction: 0.44,
-        latitude: 21.388,
-        longitude: 39.941,
-      },
-    ],
-    participants: [
-      {
-        id: 'p5',
-        fullName: 'Ust. H. Ahmad Fauzi',
-        vehicleType: 'MOBIL',
-        vehicleDetail: 'Bus Rombongan 01',
-        licensePlate: 'JKT-01 / KMR 402',
-        role: 'TOUR_LEADER',
-        avatarPreset: 'RALLY_PRO',
-      },
-      {
-        id: 'p6',
-        fullName: 'Anda',
-        vehicleType: 'MOTOR',
-        vehicleDetail: 'Jalan Kaki · Sektor A',
-        licensePlate: 'JKT-01 / KMR 408',
-        role: 'MEMBER',
-        avatarPreset: 'HELMET_TOURING',
-      },
-      {
-        id: 'p7',
-        fullName: 'Hj. Siti Aminah',
-        vehicleType: 'MOTOR',
-        vehicleDetail: 'Jalan Kaki · Sektor B',
-        licensePlate: 'JKT-01 / KMR 405',
-        role: 'MEMBER',
-        isSweeper: true,
-        avatarPreset: 'HELMET_SPORT',
-      },
-    ],
-  },
-];
-
-const ROUTE_STEPS: Array<{ route: ScreenRoute; label: string }> = [
-  { route: 'login', label: '0. Masuk' },
-  { route: 'role_selection', label: '1. Beranda' },
-  { route: 'manasik_guide', label: 'Manasik' },
-  { route: 'tour_leader', label: 'Mutawwif' },
-  { route: 'join_tour', label: 'Gabung' },
-  { route: 'live_map', label: 'Peta Live' },
-  { route: 'ai_assistant', label: 'Tanya AI' },
-  { route: 'trip_history', label: 'Riwayat' },
-  { route: 'customize_profile', label: 'Profil' },
-  { route: 'vehicle_profile', label: 'Identitas' },
-];
+import {
+  DEFAULT_CONVOY_TEMPLATES,
+  DEFAULT_TRIP_HISTORY,
+  DESTINATION_PRESETS,
+  INITIAL_PROFILE,
+  INITIAL_ROUTE_CONFIG,
+  ROUTE_STEPS,
+} from './data/convoyPresets';
+import {
+  buildMultiStopPolyline,
+  createInitialMessages,
+  currentClock,
+  estimateMultiStopMeters,
+  evaluateRoomSafety,
+  extractRoomId,
+  generateUniqueRoomId,
+  getEffectiveDestinationStops,
+  interpolateAlongPolyline,
+  isRoomCreatorUser,
+  isRoomEffectiveLeader,
+  landmarkForProgress,
+  loadPersistedSyncedRoom,
+  savePersistedSyncedRoom,
+} from './utils/convoyHelpers';
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
@@ -984,6 +288,12 @@ export default function App() {
     getStoredRadioServerUrl()
   );
   const [isRegisteredTourLeader, setIsRegisteredTourLeader] = useState(false);
+  const [myStaffAccess, setMyStaffAccess] = useState<MyStaffAccessState>({
+    role: 'MEMBER',
+    active: false,
+    label: '',
+    permissions: { ...EMPTY_STAFF_PERMISSIONS },
+  });
   const [mySubscription, setMySubscription] = useState<UserSubscription | null>(null);
   const [monthlyRoomUsage, setMonthlyRoomUsage] = useState<RoomCreationUsage | null>(null);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -1059,6 +369,9 @@ export default function App() {
     loadManasikProgressLocal('default')
   );
   const [manasikInitialTab, setManasikInitialTab] = useState<'manasik' | 'doa' | 'activities'>('manasik');
+  const [myUmrahBookings, setMyUmrahBookings] = useState<UmrahBooking[]>([]);
+  const [umrahBookingInitialTab, setUmrahBookingInitialTab] =
+    useState<UmrahBookingSectionTab>('overview');
   const [draftRoomActivities, setDraftRoomActivities] = useState<RoomActivityItem[]>(() =>
     createStarterRoomUmrahActivities('leader')
   );
@@ -1151,6 +464,10 @@ export default function App() {
     clientId: authUser?.uid || localUserEmail || 'web-client',
     serverUrl: radioServerUrl,
   });
+
+  useEffect(() => {
+    void testFirestoreConnection();
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -1594,10 +911,10 @@ export default function App() {
     });
   }, [globalConfig.publicWebBaseUrl]);
 
-  // Auto-register public Cloud Run web base URL into Global Config when verified Admin visits deployed URL
+  // Auto-register public Cloud Run web base URL into Global Config when verified Full Admin visits deployed URL
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!authUser || !isVerifiedAdminSession(authUser)) return;
+    if (!authUser || !isVerifiedFullAdmin(authUser, myStaffAccess)) return;
     const { origin, hostname } = window.location;
     if (!origin.startsWith('https://')) return;
     const isProxyOrLocal =
@@ -1615,9 +932,9 @@ export default function App() {
     }).catch(() => {
       autoPublishedOriginRef.current = null;
     });
-  }, [authUser, globalConfig]);
+  }, [authUser, myStaffAccess, globalConfig]);
 
-  // Subscribe to Registered Tour Leader Eligibility (/tour_leader_hashes/{sha256(email)})
+  // Subscribe to Multi-Role Staff Access & Tour Leader Eligibility
   useEffect(() => {
     const cloudEmail =
       authUser && !isDeviceCloudGuestEmail(authUser.email)
@@ -1625,12 +942,28 @@ export default function App() {
         : null;
     if (!cloudEmail) {
       setIsRegisteredTourLeader(false);
+      setMyStaffAccess({
+        role: 'MEMBER',
+        active: false,
+        label: '',
+        permissions: { ...EMPTY_STAFF_PERMISSIONS },
+      });
       return;
     }
-    const unsub = subscribeToTourLeaderEligibility(cloudEmail, (eligible) => {
+    const unsubLeader = subscribeToTourLeaderEligibility(cloudEmail, (eligible) => {
       setIsRegisteredTourLeader(eligible);
     });
-    return () => unsub();
+    const unsubStaff = subscribeToMyStaffAccess(
+      cloudEmail,
+      Boolean(authUser?.emailVerified),
+      (access) => {
+        setMyStaffAccess(access);
+      }
+    );
+    return () => {
+      unsubLeader();
+      unsubStaff();
+    };
   }, [authUser]);
 
   // Subscribe to current user's subscription tier & UTC monthly room creation usage
@@ -1638,13 +971,16 @@ export default function App() {
     if (!authUser?.uid || isDeviceCloudGuestEmail(authUser.email)) {
       setMySubscription(null);
       setMonthlyRoomUsage(null);
+      setMyUmrahBookings([]);
       return;
     }
     const unsubSub = subscribeToMySubscription(authUser.uid, setMySubscription);
     const unsubUsage = subscribeToMonthlyRoomUsage(authUser.uid, setMonthlyRoomUsage);
+    const unsubUmrah = subscribeToMyUmrahBookings(authUser.uid, setMyUmrahBookings);
     return () => {
       unsubSub();
       unsubUsage();
+      unsubUmrah();
     };
   }, [authUser?.uid, authUser?.email]);
 
@@ -2310,9 +1646,30 @@ export default function App() {
   const hasAuthenticatedCloudEmailSession = Boolean(
     authUser && !isDeviceCloudGuestEmail(authUser.email)
   );
-  const isAdminUser =
+  const isPrimarySuperAdminUser =
     !isFamilyAccount &&
     isAdminEmailAddress(authUser?.email || vehicleProfile.email || localUserEmail);
+  const isCoSuperAdminUser =
+    !isFamilyAccount &&
+    hasAuthenticatedCloudEmailSession &&
+    isVerifiedFullAdmin(authUser, myStaffAccess) &&
+    !isAdminEmailAddress(authUser?.email);
+  const isAdminUser = isPrimarySuperAdminUser || isCoSuperAdminUser;
+  const isTravelAdminUser =
+    !isFamilyAccount &&
+    !isAdminUser &&
+    hasAuthenticatedCloudEmailSession &&
+    isVerifiedTravelAdmin(authUser, myStaffAccess);
+  const travelAdminPermCount = useMemo(
+    () =>
+      Object.values(myStaffAccess.permissions).filter(Boolean).length,
+    [myStaffAccess.permissions]
+  );
+  const staffRoleBadge = isPrimarySuperAdminUser
+    ? 'Super Admin'
+    : isCoSuperAdminUser
+      ? 'Co Super Admin'
+      : undefined;
   const effectivePlanTier = useMemo(
     () => resolveEffectivePlanTier(mySubscription, isAdminUser, nowTickMs),
     [mySubscription, isAdminUser, nowTickMs]
@@ -2471,9 +1828,16 @@ export default function App() {
   ]);
   const canCreateRoom =
     !isFamilyAccount &&
-    (isVerifiedAdminSession(authUser) ||
+    (isVerifiedFullAdmin(authUser, myStaffAccess) ||
       (hasAuthenticatedCloudEmailSession &&
-        (isAdminEmailAddress(authUser?.email) || isRegisteredTourLeader)));
+        (isAdminEmailAddress(authUser?.email) ||
+          isRegisteredTourLeader ||
+          (myStaffAccess.active &&
+            Boolean(authUser?.emailVerified) &&
+            (myStaffAccess.role === 'MUTAWWIF' ||
+              myStaffAccess.role === 'CO_SUPER_ADMIN' ||
+              (myStaffAccess.role === 'ADMIN_TRAVEL' &&
+                myStaffAccess.permissions.canCreateRooms))))));
   const isRegisteredLeaderUnverified = Boolean(
     !isFamilyAccount &&
       hasAuthenticatedCloudEmailSession &&
@@ -2483,14 +1847,46 @@ export default function App() {
       !isVerifiedAdminSession(authUser)
   );
 
+  const isRouteHiddenByConfig = (route: ScreenRoute): boolean => {
+    if (route === 'toko_safar') return Boolean(globalConfig.hideStore);
+    if (route === 'manasik_guide') return Boolean(globalConfig.hideManasikGuide);
+    if (route === 'ai_assistant') return Boolean(globalConfig.hideManasikAssistant);
+    if (route === 'trip_history' || route === 'trip_detail') {
+      return Boolean(globalConfig.hideTripHistory);
+    }
+    return false;
+  };
+
   const visibleRouteSteps = isFamilyAccount
     ? [{ route: 'family_monitor' as ScreenRoute, label: 'Pantauan Keluarga' }]
-    : canCreateRoom
-      ? ROUTE_STEPS
-      : ROUTE_STEPS.filter((step) => step.route !== 'tour_leader');
+    : (canCreateRoom
+        ? ROUTE_STEPS
+        : ROUTE_STEPS.filter((step) => step.route !== 'tour_leader')
+      ).filter((step) => !isRouteHiddenByConfig(step.route));
   const navSteps = isAdminUser
     ? [...visibleRouteSteps, { route: 'admin_backend' as ScreenRoute, label: '6. Admin Backend' }]
-    : visibleRouteSteps;
+    : isTravelAdminUser
+      ? [...visibleRouteSteps, { route: 'admin_travel_backend' as ScreenRoute, label: '6. Admin Travel' }]
+      : visibleRouteSteps;
+
+  useEffect(() => {
+    const currentlyHidden =
+      (currentRoute === 'toko_safar' && Boolean(globalConfig.hideStore)) ||
+      (currentRoute === 'manasik_guide' && Boolean(globalConfig.hideManasikGuide)) ||
+      (currentRoute === 'ai_assistant' && Boolean(globalConfig.hideManasikAssistant)) ||
+      ((currentRoute === 'trip_history' || currentRoute === 'trip_detail') &&
+        Boolean(globalConfig.hideTripHistory));
+    if (currentlyHidden) {
+      setNavDirection(-1);
+      setCurrentRoute('role_selection');
+    }
+  }, [
+    currentRoute,
+    globalConfig.hideStore,
+    globalConfig.hideManasikGuide,
+    globalConfig.hideManasikAssistant,
+    globalConfig.hideTripHistory,
+  ]);
 
   const navigateTo = (next: ScreenRoute, direction: 1 | -1 = 1) => {
     if (
@@ -2511,6 +1907,11 @@ export default function App() {
     ) {
       setNavDirection(1);
       setCurrentRoute('family_monitor');
+      return;
+    }
+    if (isRouteHiddenByConfig(next)) {
+      setNavDirection(-1);
+      setCurrentRoute('role_selection');
       return;
     }
     if (next === 'tour_leader' && !canCreateRoom) {
@@ -3313,7 +2714,7 @@ export default function App() {
     if (
       role === 'TOUR_LEADER' &&
       globalConfig.allowNewRooms === false &&
-      !isVerifiedAdminSession(authUser)
+      !isVerifiedFullAdmin(authUser, myStaffAccess)
     ) {
       setAuthError('Pembuatan grup rombongan baru sedang dijeda sementara oleh Admin Backend.');
       return;
@@ -3548,7 +2949,7 @@ export default function App() {
     }
     if (
       globalConfig.allowNewRooms === false &&
-      !isVerifiedAdminSession(authUser)
+      !isVerifiedFullAdmin(authUser, myStaffAccess)
     ) {
       setJoinError('Pembuatan grup rombongan baru sedang dijeda oleh Admin Backend.');
       return;
@@ -3688,9 +3089,9 @@ export default function App() {
         if (authUser && !authUser.emailVerified) {
           finalErrMsg =
             `Gagal membuat room (Izin Ditolak): Email akun Anda belum terverifikasi. Masuk dengan Google agar terverifikasi otomatis.${diagSuffix}`;
-        } else if (!isAdminEmailAddress(authUser?.email) && !isRegisteredTourLeader) {
+        } else if (!canCreateRoom) {
           finalErrMsg =
-            `Gagal membuat room (Izin Ditolak): Email Anda belum terdaftar di daftar Ketua Rombongan oleh Admin.${diagSuffix}`;
+            `Gagal membuat room (Izin Ditolak): Email Anda belum terdaftar sebagai Mutawwif/Admin yang berhak membuat room.${diagSuffix}`;
         } else {
           finalErrMsg =
             `Gagal membuat room (Izin Ditolak oleh Firestore). Pastikan Anda masuk dengan akun Google terdaftar, kuota room aktif belum penuh, dan jam perangkat sesuai waktu aktual.${diagSuffix}`;
@@ -6059,18 +5460,20 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => navigateTo('manasik_guide', 1)}
-              className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
-                currentRoute === 'manasik_guide'
-                  ? 'bg-[#047857] text-white border-[#047857]'
-                  : 'bg-[#ECFDF5] dark:bg-[#064E3B]/70 border-[#A7F3D0] dark:border-[#059669] text-[#047857] dark:text-[#6EE7B7] hover:bg-[#D1FAE5] dark:hover:bg-[#065F46]'
-              }`}
-            >
-              <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Menu Manasik</span>
-            </button>
+            {!globalConfig.hideManasikGuide && (
+              <button
+                type="button"
+                onClick={() => navigateTo('manasik_guide', 1)}
+                className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
+                  currentRoute === 'manasik_guide'
+                    ? 'bg-[#047857] text-white border-[#047857]'
+                    : 'bg-[#ECFDF5] dark:bg-[#064E3B]/70 border-[#A7F3D0] dark:border-[#059669] text-[#047857] dark:text-[#6EE7B7] hover:bg-[#D1FAE5] dark:hover:bg-[#065F46]'
+                }`}
+              >
+                <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Menu Manasik</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleResetDemo}
@@ -6307,6 +5710,9 @@ export default function App() {
                         isSigningIn={isSigningIn}
                         globalConfig={globalConfig}
                         isAdminUser={isAdminUser}
+                        isTravelAdmin={isTravelAdminUser}
+                        travelAdminPermCount={travelAdminPermCount}
+                        staffRoleBadge={staffRoleBadge}
                         canCreateRoom={canCreateRoom}
                         isRegisteredLeaderUnverified={isRegisteredLeaderUnverified}
                         onGoogleSignIn={handleGoogleSignIn}
@@ -6317,6 +5723,7 @@ export default function App() {
                           navigateTo('customize_profile', 1);
                         }}
                         onOpenAdminBackend={() => navigateTo('admin_backend', 1)}
+                        onOpenAdminTravelBackend={() => navigateTo('admin_travel_backend', 1)}
                         onSelectRole={handleSelectRole}
                         onResumeCurrentConvoy={() => {
                           if (activeRoom) {
@@ -6340,6 +5747,16 @@ export default function App() {
                         onOpenAssistant={() =>
                           openManasikAssistant('role_selection')
                         }
+                        onOpenTokoSafar={() => navigateTo('toko_safar', 1)}
+                        myUmrahBooking={
+                          myUmrahBookings.find((b) => b.bookingStatus !== 'CANCELED') ??
+                          myUmrahBookings[0] ??
+                          null
+                        }
+                        onOpenUmrahBooking={(tab) => {
+                          setUmrahBookingInitialTab(tab || 'overview');
+                          navigateTo('umrah_booking', 1);
+                        }}
                         manasikProgress={manasikProgress}
                         roomActivities={roomActivities}
                         roomActivityProgress={roomActivityProgress}
@@ -6371,6 +5788,18 @@ export default function App() {
                     {currentRoute === 'admin_backend' && (
                       <AdminBackendView
                         authUser={authUser}
+                        staffAccess={myStaffAccess}
+                        globalConfig={globalConfig}
+                        isSigningIn={isSigningIn}
+                        onGoogleSignIn={handleGoogleSignIn}
+                        onBack={() => navigateTo('role_selection', -1)}
+                      />
+                    )}
+
+                    {currentRoute === 'admin_travel_backend' && (
+                      <AdminTravelBackendView
+                        authUser={authUser}
+                        staffAccess={myStaffAccess}
                         globalConfig={globalConfig}
                         isSigningIn={isSigningIn}
                         onGoogleSignIn={handleGoogleSignIn}
@@ -6603,8 +6032,10 @@ export default function App() {
                         onToggleManasikStep={handleToggleManasikStep}
                         onCheckInManasikStep={handleCheckInManasikStep}
                         onResetManasikGuide={handleResetManasikGuide}
-                        onOpenManasikAssistant={(prompt) =>
-                          openManasikAssistant('live_map', prompt)
+                        onOpenManasikAssistant={
+                          globalConfig.hideManasikAssistant
+                            ? undefined
+                            : (prompt) => openManasikAssistant('live_map', prompt)
                         }
                         roomActivities={roomActivities}
                         roomActivityProgress={roomActivityProgress}
@@ -6804,6 +6235,39 @@ export default function App() {
                       />
                     )}
 
+                    {currentRoute === 'toko_safar' && (
+                      <TokoSafarView
+                        authUser={authUser}
+                        userProfile={vehicleProfile}
+                        onBack={() => navigateTo('role_selection', -1)}
+                        onGoogleSignIn={handleGoogleSignIn}
+                      />
+                    )}
+
+                    {currentRoute === 'umrah_booking' && (
+                      <UmrahBookingView
+                        authUser={authUser}
+                        userProfile={vehicleProfile}
+                        initialTab={umrahBookingInitialTab}
+                        onJoinLinkedRoom={(roomId) => {
+                          const normalizedRoom = roomId.trim().toUpperCase();
+                          if (
+                            activeRoom &&
+                            activeRoom.roomId.toUpperCase() === normalizedRoom
+                          ) {
+                            navigateTo('live_map', 1);
+                          } else {
+                            setJoinInput(normalizedRoom);
+                            setJoinError(null);
+                            setSelectedRole('MEMBER');
+                            navigateTo('join_tour', 1);
+                          }
+                        }}
+                        onGoogleSignIn={handleGoogleSignIn}
+                        onBack={() => navigateTo('role_selection', -1)}
+                      />
+                    )}
+
                     {currentRoute === 'about_app' && (
                       <AboutAppView
                         onBack={() => navigateTo(aboutReturnRoute, -1)}
@@ -6818,99 +6282,135 @@ export default function App() {
                   !isFamilyAccount &&
                   currentRoute !== 'family_monitor' &&
                   currentRoute !== 'login' &&
-                  currentRoute !== 'live_map' && (
-                    <nav
-                      aria-label="Navigasi Utama Aplikasi"
-                      className="relative z-20 shrink-0 grid grid-cols-5 bg-white/95 dark:bg-[#0C1E17]/95 backdrop-blur-md border-t border-[#D8E6DD] dark:border-[#1B3B2E]"
-                    >
-                      {(
-                        [
-                          {
-                            id: 'role_selection',
-                            label: 'Beranda',
-                            active:
-                              currentRoute === 'role_selection' ||
-                              currentRoute === 'vehicle_profile' ||
-                              currentRoute === 'tour_leader' ||
-                              currentRoute === 'join_tour',
-                            icon: <Compass className="w-4 h-4 shrink-0" />,
-                            onClick: () => navigateTo('role_selection', -1),
+                  currentRoute !== 'live_map' && (() => {
+                    const bottomNavItems = (
+                      [
+                        {
+                          id: 'role_selection',
+                          label: 'Beranda',
+                          active:
+                            currentRoute === 'role_selection' ||
+                            currentRoute === 'vehicle_profile' ||
+                            currentRoute === 'tour_leader' ||
+                            currentRoute === 'join_tour',
+                          icon: <Compass className="w-4 h-4 shrink-0" />,
+                          onClick: () => navigateTo('role_selection', -1),
+                        },
+                        {
+                          id: 'live_map',
+                          label: 'Peta',
+                          active: false,
+                          icon: <MapPin className="w-4 h-4 shrink-0" />,
+                          onClick: () => {
+                            ensureDemoRoom(selectedRole);
+                            navigateTo('live_map', 1);
                           },
-                          {
-                            id: 'live_map',
-                            label: 'Peta Live',
-                            active: false,
-                            icon: <MapPin className="w-4 h-4 shrink-0" />,
-                            onClick: () => {
-                              ensureDemoRoom(selectedRole);
-                              navigateTo('live_map', 1);
-                            },
-                          },
-                          {
-                            id: 'manasik_guide',
-                            label: 'Manasik',
-                            subLabel: `${manasikProgress.umrah.length}/${MANASIK_GUIDE_MAP.umrah.length}`,
-                            active: currentRoute === 'manasik_guide',
-                            icon: <BookOpenCheck className="w-4 h-4 shrink-0" />,
-                            onClick: () => {
-                              setManasikInitialTab('manasik');
-                              navigateTo('manasik_guide', 1);
-                            },
-                          },
-                          {
-                            id: 'ai_assistant',
-                            label: 'Tanya AI',
-                            active: currentRoute === 'ai_assistant',
-                            icon: <Sparkles className="w-4 h-4 shrink-0" />,
-                            onClick: () =>
-                              openManasikAssistant(
-                                currentRoute === 'ai_assistant'
-                                  ? assistantReturnRoute
-                                  : currentRoute
-                              ),
-                          },
-                          {
-                            id: 'trip_history',
-                            label: 'Riwayat',
-                            active:
-                              currentRoute === 'trip_history' ||
-                              currentRoute === 'trip_detail',
-                            icon: <History className="w-4 h-4 shrink-0" />,
-                            onClick: () => navigateTo('trip_history', 1),
-                          },
-                        ] as Array<{
-                          id: string;
-                          label: string;
-                          subLabel?: string;
-                          active: boolean;
-                          icon: React.ReactNode;
-                          onClick: () => void;
-                        }>
-                      ).map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={item.onClick}
-                          aria-current={item.active ? 'page' : undefined}
-                          className={`min-h-[54px] px-1 py-1.5 flex flex-col items-center justify-center gap-0.5 border-t-2 transition-colors cursor-pointer ${
-                            item.active
-                              ? 'border-[#047857] dark:border-[#34D399] bg-[#ECFDF5]/60 dark:bg-[#064E3B]/35 text-[#047857] dark:text-[#34D399]'
-                              : 'border-transparent text-[#4D6659] dark:text-[#9CC2AE] hover:text-[#047857] dark:hover:text-[#A7F3D0] hover:bg-[#F4F8F5]/70 dark:hover:bg-[#091812]/60'
-                          }`}
-                        >
-                          {item.icon}
-                          <span className="text-[10px] font-semibold leading-tight truncate max-w-full">
-                            {item.label}
-                          </span>
-                          {item.subLabel && (
-                            <span className="text-[9px] font-mono tabular-nums leading-none opacity-80">
-                              {item.subLabel}
+                        },
+                        ...(globalConfig.hideStore
+                          ? []
+                          : [
+                              {
+                                id: 'toko_safar',
+                                label: 'Toko',
+                                active: currentRoute === 'toko_safar',
+                                icon: <ShoppingBag className="w-4 h-4 shrink-0" />,
+                                onClick: () => navigateTo('toko_safar', 1),
+                              },
+                            ]),
+                        ...(globalConfig.hideManasikGuide
+                          ? []
+                          : [
+                              {
+                                id: 'manasik_guide',
+                                label: 'Manasik',
+                                subLabel: `${manasikProgress.umrah.length}/${MANASIK_GUIDE_MAP.umrah.length}`,
+                                active: currentRoute === 'manasik_guide',
+                                icon: <BookOpenCheck className="w-4 h-4 shrink-0" />,
+                                onClick: () => {
+                                  setManasikInitialTab('manasik');
+                                  navigateTo('manasik_guide', 1);
+                                },
+                              },
+                            ]),
+                        ...(globalConfig.hideManasikAssistant
+                          ? []
+                          : [
+                              {
+                                id: 'ai_assistant',
+                                label: 'Tanya AI',
+                                active: currentRoute === 'ai_assistant',
+                                icon: <Sparkles className="w-4 h-4 shrink-0" />,
+                                onClick: () =>
+                                  openManasikAssistant(
+                                    currentRoute === 'ai_assistant'
+                                      ? assistantReturnRoute
+                                      : currentRoute
+                                  ),
+                              },
+                            ]),
+                        ...(globalConfig.hideTripHistory
+                          ? []
+                          : [
+                              {
+                                id: 'trip_history',
+                                label: 'Riwayat',
+                                active:
+                                  currentRoute === 'trip_history' ||
+                                  currentRoute === 'trip_detail',
+                                icon: <History className="w-4 h-4 shrink-0" />,
+                                onClick: () => navigateTo('trip_history', 1),
+                              },
+                            ]),
+                      ] as Array<{
+                        id: string;
+                        label: string;
+                        subLabel?: string;
+                        active: boolean;
+                        icon: React.ReactNode;
+                        onClick: () => void;
+                      }>
+                    );
+                    const gridColsClass =
+                      bottomNavItems.length >= 6
+                        ? 'grid-cols-6'
+                        : bottomNavItems.length === 5
+                          ? 'grid-cols-5'
+                          : bottomNavItems.length === 4
+                            ? 'grid-cols-4'
+                            : bottomNavItems.length === 3
+                              ? 'grid-cols-3'
+                              : 'grid-cols-2';
+                    return (
+                      <nav
+                        aria-label="Navigasi Utama Aplikasi"
+                        className={`relative z-20 shrink-0 grid ${gridColsClass} bg-white/95 dark:bg-[#0C1E17]/95 backdrop-blur-md border-t border-[#D8E6DD] dark:border-[#1B3B2E]`}
+                      >
+                        {bottomNavItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={item.onClick}
+                            aria-current={item.active ? 'page' : undefined}
+                            className={`min-h-[54px] px-1 py-1.5 flex flex-col items-center justify-center gap-0.5 border-t-2 transition-colors cursor-pointer ${
+                              item.active
+                                ? 'border-[#047857] dark:border-[#34D399] bg-[#ECFDF5]/60 dark:bg-[#064E3B]/35 text-[#047857] dark:text-[#34D399]'
+                                : 'border-transparent text-[#4D6659] dark:text-[#9CC2AE] hover:text-[#047857] dark:hover:text-[#A7F3D0] hover:bg-[#F4F8F5]/70 dark:hover:bg-[#091812]/60'
+                            }`}
+                          >
+                            {item.icon}
+                            <span className="text-[10px] font-semibold leading-tight truncate max-w-full">
+                              {item.label}
                             </span>
-                          )}
-                        </button>
-                      ))}
-                    </nav>
-                  )}
+                            {item.subLabel && (
+                              <span className="text-[9px] font-mono tabular-nums leading-none opacity-80">
+                                {item.subLabel}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </nav>
+                    );
+                  })()}
               </div>
 
               {/* Android Gesture Navigation Pill */}

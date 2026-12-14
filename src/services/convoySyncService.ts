@@ -24,6 +24,7 @@ import {
 } from '../firebase';
 import {
   AdminRoomOverview,
+  AdminTravelPermissions,
   AdminUserSummary,
   AuthProviderId,
   AvatarPreset,
@@ -37,8 +38,8 @@ import {
   FamilyMonitorSnapshot,
   GlobalAppConfig,
   MemberConditionStatus,
+  MyStaffAccessState,
   PlanTier,
-  RegisteredTourLeader,
   RestCheckpoint,
   RoomActivityItem,
   RoomActivityMemberProgress,
@@ -48,6 +49,8 @@ import {
   RoutePoint,
   RoutePreference,
   SosEmergencyState,
+  StaffAccessEntry,
+  StaffAccessRole,
   SubscriptionPaymentSource,
   SubscriptionStatus,
   TourRoom,
@@ -389,7 +392,7 @@ export async function createSyncedRoom(params: {
       // ignore token reload hiccup and proceed with active session
     }
   }
-  const isAdminUser = isVerifiedAdminSession(auth.currentUser);
+  const isAdminUser = await checkCallerHasFullAdminPrivilege();
   let loadedSub: UserSubscription | null = null;
   if (!isAdminUser) {
     try {
@@ -1492,7 +1495,7 @@ export async function removeSyncedMember(
   const roomRef = doc(db, 'rooms', cleanRoomId);
   const memberRef = doc(db, 'rooms', cleanRoomId, 'members', memberUid);
   const callerUid = auth.currentUser?.uid || '';
-  const isAdminCaller = isVerifiedAdminSession(auth.currentUser);
+  const isAdminCaller = await checkCallerHasConvoyMonitorPrivilege();
   try {
     await runTransaction(db, async (tx) => {
       const roomSnap = await tx.get(roomRef);
@@ -2050,6 +2053,112 @@ export function isVerifiedAdminSession(
   );
 }
 
+export const FULL_STAFF_PERMISSIONS: AdminTravelPermissions = {
+  umrahBookings: true,
+  umrahPackages: true,
+  storeOrders: true,
+  storeCatalog: true,
+  convoyMonitor: true,
+  featureVisibility: true,
+  canCreateRooms: true,
+};
+
+export const EMPTY_STAFF_PERMISSIONS: AdminTravelPermissions = {
+  umrahBookings: false,
+  umrahPackages: false,
+  storeOrders: false,
+  storeCatalog: false,
+  convoyMonitor: false,
+  featureVisibility: false,
+  canCreateRooms: false,
+};
+
+export const DEFAULT_ADMIN_TRAVEL_PERMISSIONS: AdminTravelPermissions = {
+  umrahBookings: true,
+  umrahPackages: true,
+  storeOrders: true,
+  storeCatalog: true,
+  convoyMonitor: false,
+  featureVisibility: false,
+  canCreateRooms: false,
+};
+
+export function normalizeAdminTravelPermissions(
+  raw?: Partial<AdminTravelPermissions> | Record<string, unknown> | null
+): AdminTravelPermissions {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    umrahBookings: Boolean(src.umrahBookings),
+    umrahPackages: Boolean(src.umrahPackages),
+    storeOrders: Boolean(src.storeOrders),
+    storeCatalog: Boolean(src.storeCatalog),
+    convoyMonitor: Boolean(src.convoyMonitor),
+    featureVisibility: Boolean(src.featureVisibility),
+    canCreateRooms: Boolean(src.canCreateRooms),
+  };
+}
+
+export function isVerifiedFullAdmin(
+  user?: { email?: string | null; emailVerified?: boolean } | null,
+  staffAccess?: MyStaffAccessState | null
+): boolean {
+  if (isVerifiedAdminSession(user)) return true;
+  return Boolean(
+    user &&
+      user.emailVerified === true &&
+      staffAccess &&
+      staffAccess.active &&
+      staffAccess.role === 'CO_SUPER_ADMIN'
+  );
+}
+
+export function isVerifiedTravelAdmin(
+  user?: { email?: string | null; emailVerified?: boolean } | null,
+  staffAccess?: MyStaffAccessState | null
+): boolean {
+  return Boolean(
+    user &&
+      user.emailVerified === true &&
+      staffAccess &&
+      staffAccess.active &&
+      staffAccess.role === 'ADMIN_TRAVEL'
+  );
+}
+
+async function checkCallerHasFullAdminPrivilege(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  if (isVerifiedAdminSession(user)) return true;
+  if (!user.emailVerified || !user.email) return false;
+  try {
+    const hash = await computeEmailSha256Hex(user.email);
+    const snap = await getDoc(doc(db, 'staff_access_hashes', hash));
+    if (!snap.exists()) return false;
+    const d = snap.data();
+    return d?.active === true && d?.role === 'CO_SUPER_ADMIN';
+  } catch {
+    return false;
+  }
+}
+
+async function checkCallerHasConvoyMonitorPrivilege(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  if (isVerifiedAdminSession(user)) return true;
+  if (!user.emailVerified || !user.email) return false;
+  try {
+    const hash = await computeEmailSha256Hex(user.email);
+    const snap = await getDoc(doc(db, 'staff_access_hashes', hash));
+    if (!snap.exists()) return false;
+    const d = snap.data();
+    if (d?.active !== true) return false;
+    if (d?.role === 'CO_SUPER_ADMIN') return true;
+    return d?.role === 'ADMIN_TRAVEL' && Boolean(d?.permissions?.convoyMonitor);
+  } catch {
+    return false;
+  }
+}
+
 export const DEFAULT_GLOBAL_APP_CONFIG: GlobalAppConfig = {
   configId: 'global',
   defaultOffRouteToleranceMeters: 75,
@@ -2064,6 +2173,12 @@ export const DEFAULT_GLOBAL_APP_CONFIG: GlobalAppConfig = {
   allowGuestMode: true,
   allowNewRooms: true,
   publicWebBaseUrl: '',
+  hideStore: false,
+  hideManasikGuide: false,
+  hidePrayerGuide: false,
+  hideManasikAssistant: false,
+  hideTripHistory: false,
+  hideUmrahBooking: false,
 };
 
 function sanitizePublicWebBaseUrl(raw: unknown): string {
@@ -2111,6 +2226,12 @@ export function subscribeToGlobalAppConfig(
         allowGuestMode: Boolean(d.allowGuestMode ?? true),
         allowNewRooms: Boolean(d.allowNewRooms ?? true),
         publicWebBaseUrl: sanitizePublicWebBaseUrl(d.publicWebBaseUrl),
+        hideStore: Boolean(d.hideStore ?? false),
+        hideManasikGuide: Boolean(d.hideManasikGuide ?? false),
+        hidePrayerGuide: Boolean(d.hidePrayerGuide ?? false),
+        hideManasikAssistant: Boolean(d.hideManasikAssistant ?? false),
+        hideTripHistory: Boolean(d.hideTripHistory ?? false),
+        hideUmrahBooking: Boolean(d.hideUmrahBooking ?? false),
         updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
         updatedAtLabel: toClockLabel(d.updatedAt, 'Baru saja'),
       });
@@ -2147,6 +2268,12 @@ export async function saveGlobalAppConfig(
       allowGuestMode: Boolean(config.allowGuestMode),
       allowNewRooms: Boolean(config.allowNewRooms),
       publicWebBaseUrl: sanitizePublicWebBaseUrl(config.publicWebBaseUrl),
+      hideStore: Boolean(config.hideStore),
+      hideManasikGuide: Boolean(config.hideManasikGuide),
+      hidePrayerGuide: Boolean(config.hidePrayerGuide),
+      hideManasikAssistant: Boolean(config.hideManasikAssistant),
+      hideTripHistory: Boolean(config.hideTripHistory),
+      hideUmrahBooking: Boolean(config.hideUmrahBooking),
       updatedByUid: uid,
       updatedAt: serverTimestamp(),
     });
@@ -2445,85 +2572,6 @@ export async function computeEmailSha256Hex(rawEmail: string): Promise<string> {
   throw new Error('Web Crypto SHA-256 tidak tersedia pada browser ini.');
 }
 
-export function subscribeToRegisteredTourLeaders(
-  onUpdate: (leaders: RegisteredTourLeader[]) => void,
-  onError: (msg: string) => void
-): () => void {
-  return onSnapshot(
-    collection(db, 'tour_leaders'),
-    (snap) => {
-      const items = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          const createdMs = toMillis(d.createdAt);
-          return {
-            id: String(d.id || docSnap.id),
-            email: normalizeProfileEmail(String(d.email || '')),
-            label: String(d.label || ''),
-            addedByUid: String(d.addedByUid || ''),
-            createdAtLabel: toClockLabel(d.createdAt, 'Baru saja'),
-            createdAtMs: createdMs,
-          } satisfies RegisteredTourLeader;
-        })
-        .sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onUpdate(items);
-    },
-    (err) => {
-      onError(`Gagal memuat daftar Ketua Rombongan: ${err.message}`);
-    }
-  );
-}
-
-export async function addRegisteredTourLeader(
-  adminUid: string,
-  rawEmail: string,
-  rawLabel = ''
-): Promise<void> {
-  const email = normalizeProfileEmail(rawEmail);
-  if (!isValidTourLeaderEmail(email)) {
-    throw new Error('Format email Ketua Rombongan tidak valid.');
-  }
-  const label = rawLabel.trim().slice(0, 80);
-  const hash = await computeEmailSha256Hex(email);
-  const path = `tour_leaders/${hash}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'tour_leaders', hash), {
-      id: hash,
-      email,
-      label,
-      addedByUid: adminUid.slice(0, 128),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'tour_leader_hashes', hash), {
-      emailHash: hash,
-      active: true,
-      updatedByUid: adminUid.slice(0, 128),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function removeRegisteredTourLeader(leaderId: string): Promise<void> {
-  const cleanId = leaderId.trim().toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(cleanId)) {
-    throw new Error('ID Ketua Rombongan tidak valid.');
-  }
-  const path = `tour_leaders/${cleanId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'tour_leaders', cleanId));
-    batch.delete(doc(db, 'tour_leader_hashes', cleanId));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
 export function subscribeToTourLeaderEligibility(
   rawEmail: string | null | undefined,
   callback: (isEligible: boolean) => void
@@ -2559,6 +2607,373 @@ export function subscribeToTourLeaderEligibility(
   return () => {
     cancelled = true;
     unsubSnap?.();
+  };
+}
+
+function sanitizeStaffAccessRole(raw: unknown): StaffAccessRole {
+  if (raw === 'ADMIN_TRAVEL') return 'ADMIN_TRAVEL';
+  if (raw === 'CO_SUPER_ADMIN') return 'CO_SUPER_ADMIN';
+  return 'MUTAWWIF';
+}
+
+function resolveDefaultPermissionsForRole(
+  role: StaffAccessRole,
+  rawPerms?: Partial<AdminTravelPermissions> | Record<string, unknown> | null
+): AdminTravelPermissions {
+  if (role === 'CO_SUPER_ADMIN') return { ...FULL_STAFF_PERMISSIONS };
+  if (role === 'MUTAWWIF') return { ...EMPTY_STAFF_PERMISSIONS, canCreateRooms: true };
+  return normalizeAdminTravelPermissions(rawPerms ?? DEFAULT_ADMIN_TRAVEL_PERMISSIONS);
+}
+
+export function subscribeToStaffAccessList(
+  onUpdate: (entries: StaffAccessEntry[]) => void,
+  onError: (msg: string) => void
+): () => void {
+  const staffMap = new Map<string, StaffAccessEntry>();
+  const legacyMap = new Map<string, StaffAccessEntry>();
+
+  const emit = () => {
+    const merged = new Map<string, StaffAccessEntry>();
+    for (const [key, legacy] of legacyMap.entries()) {
+      merged.set(key, legacy);
+    }
+    for (const [key, staff] of staffMap.entries()) {
+      merged.set(key, staff);
+    }
+    const list = Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    onUpdate(list);
+  };
+
+  const unsubStaff = onSnapshot(
+    collection(db, 'staff_access'),
+    (snap) => {
+      staffMap.clear();
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        const role = sanitizeStaffAccessRole(d.role);
+        staffMap.set(docSnap.id, {
+          id: String(d.id || docSnap.id),
+          email: normalizeProfileEmail(String(d.email || '')),
+          label: String(d.label || ''),
+          role,
+          permissions: resolveDefaultPermissionsForRole(role, d.permissions),
+          active: d.active !== false,
+          addedByUid: String(d.addedByUid || ''),
+          createdAtLabel: toClockLabel(d.createdAt, 'Baru saja'),
+          createdAtMs: toMillis(d.createdAt),
+          source: 'STAFF_ACCESS',
+        });
+      });
+      emit();
+    },
+    (err) => {
+      onError(`Gagal memuat daftar akses staff: ${err.message}`);
+    }
+  );
+
+  const unsubLegacy = onSnapshot(
+    collection(db, 'tour_leaders'),
+    (snap) => {
+      legacyMap.clear();
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        legacyMap.set(docSnap.id, {
+          id: String(d.id || docSnap.id),
+          email: normalizeProfileEmail(String(d.email || '')),
+          label: String(d.label || ''),
+          role: 'MUTAWWIF',
+          permissions: { ...EMPTY_STAFF_PERMISSIONS, canCreateRooms: true },
+          active: true,
+          addedByUid: String(d.addedByUid || ''),
+          createdAtLabel: toClockLabel(d.createdAt, 'Baru saja'),
+          createdAtMs: toMillis(d.createdAt),
+          source: 'LEGACY_MUTAWWIF',
+        });
+      });
+      emit();
+    },
+    (err) => {
+      onError(`Gagal memuat daftar mutawwif: ${err.message}`);
+    }
+  );
+
+  return () => {
+    unsubStaff();
+    unsubLegacy();
+  };
+}
+
+export async function saveStaffAccessEntry(
+  adminUid: string,
+  input: {
+    email: string;
+    label?: string;
+    role: StaffAccessRole;
+    permissions?: Partial<AdminTravelPermissions>;
+    active?: boolean;
+  }
+): Promise<void> {
+  const email = normalizeProfileEmail(input.email);
+  if (!isValidTourLeaderEmail(email)) {
+    throw new Error('Format email staff tidak valid.');
+  }
+  if (isAdminEmailAddress(email)) {
+    throw new Error('Email Super Admin Utama tidak perlu ditambahkan ke daftar staff.');
+  }
+  const label = (input.label || '').trim().slice(0, 80);
+  const role = sanitizeStaffAccessRole(input.role);
+  const permissions = resolveDefaultPermissionsForRole(role, input.permissions);
+  const active = input.active !== false;
+  const hash = await computeEmailSha256Hex(email);
+  const path = `staff_access/${hash}`;
+
+  try {
+    const staffRef = doc(db, 'staff_access', hash);
+    const staffHashRef = doc(db, 'staff_access_hashes', hash);
+    const leaderRef = doc(db, 'tour_leaders', hash);
+    const leaderHashRef = doc(db, 'tour_leader_hashes', hash);
+
+    const [existingStaffSnap, existingLeaderSnap] = await Promise.all([
+      getDoc(staffRef),
+      getDoc(leaderRef),
+    ]);
+
+    const batch = writeBatch(db);
+    if (existingStaffSnap.exists()) {
+      batch.update(staffRef, {
+        email,
+        label,
+        role,
+        permissions,
+        active,
+        addedByUid: adminUid.slice(0, 128),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(staffRef, {
+        id: hash,
+        email,
+        label,
+        role,
+        permissions,
+        active,
+        addedByUid: adminUid.slice(0, 128),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(staffHashRef, {
+      emailHash: hash,
+      role,
+      permissions,
+      active,
+      updatedByUid: adminUid.slice(0, 128),
+      updatedAt: serverTimestamp(),
+    });
+
+    const shouldMirrorLeader =
+      active &&
+      (role === 'MUTAWWIF' ||
+        role === 'CO_SUPER_ADMIN' ||
+        (role === 'ADMIN_TRAVEL' && permissions.canCreateRooms));
+
+    if (shouldMirrorLeader) {
+      if (existingLeaderSnap.exists()) {
+        batch.update(leaderRef, {
+          email,
+          label,
+          addedByUid: adminUid.slice(0, 128),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(leaderRef, {
+          id: hash,
+          email,
+          label,
+          addedByUid: adminUid.slice(0, 128),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(leaderHashRef, {
+        emailHash: hash,
+        active: true,
+        updatedByUid: adminUid.slice(0, 128),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      if (existingLeaderSnap.exists()) {
+        batch.delete(leaderRef);
+      }
+      batch.delete(leaderHashRef);
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeStaffAccessEntry(accessId: string): Promise<void> {
+  const cleanId = accessId.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanId)) {
+    throw new Error('ID akses staff tidak valid.');
+  }
+  const path = `staff_access/${cleanId}`;
+  try {
+    const staffRef = doc(db, 'staff_access', cleanId);
+    const staffHashRef = doc(db, 'staff_access_hashes', cleanId);
+    const leaderRef = doc(db, 'tour_leaders', cleanId);
+    const leaderHashRef = doc(db, 'tour_leader_hashes', cleanId);
+
+    const [staffSnap, staffHashSnap, leaderSnap] = await Promise.all([
+      getDoc(staffRef),
+      getDoc(staffHashRef),
+      getDoc(leaderRef),
+    ]);
+
+    const batch = writeBatch(db);
+    if (staffSnap.exists()) batch.delete(staffRef);
+    if (staffHashSnap.exists()) batch.delete(staffHashRef);
+    if (leaderSnap.exists()) batch.delete(leaderRef);
+    batch.delete(leaderHashRef);
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToMyStaffAccess(
+  rawEmail: string | null | undefined,
+  emailVerified: boolean,
+  callback: (state: MyStaffAccessState) => void
+): () => void {
+  const email = normalizeProfileEmail(rawEmail);
+  if (!email || !emailVerified) {
+    callback({
+      role: 'MEMBER',
+      active: false,
+      label: '',
+      permissions: { ...EMPTY_STAFF_PERMISSIONS },
+    });
+    return () => {};
+  }
+  if (isAdminEmailAddress(email)) {
+    callback({
+      role: 'SUPER_ADMIN',
+      active: true,
+      label: 'Super Admin Utama',
+      permissions: { ...FULL_STAFF_PERMISSIONS },
+    });
+    return () => {};
+  }
+
+  let cancelled = false;
+  let unsubStaff: (() => void) | null = null;
+  let unsubLeader: (() => void) | null = null;
+  let hasStaffDoc = false;
+  let staffState: MyStaffAccessState | null = null;
+  let hasLegacyLeader = false;
+
+  const emit = () => {
+    if (cancelled) return;
+    if (hasStaffDoc && staffState) {
+      callback(staffState);
+      return;
+    }
+    if (hasLegacyLeader) {
+      callback({
+        role: 'MUTAWWIF',
+        active: true,
+        label: 'Mutawwif Terdaftar',
+        permissions: { ...EMPTY_STAFF_PERMISSIONS, canCreateRooms: true },
+      });
+      return;
+    }
+    callback({
+      role: 'MEMBER',
+      active: false,
+      label: '',
+      permissions: { ...EMPTY_STAFF_PERMISSIONS },
+    });
+  };
+
+  computeEmailSha256Hex(email)
+    .then((hash) => {
+      if (cancelled) return;
+      unsubStaff = onSnapshot(
+        doc(db, 'staff_access_hashes', hash),
+        (snap) => {
+          if (cancelled) return;
+          if (snap.exists()) {
+            const d = snap.data();
+            hasStaffDoc = true;
+            const role = sanitizeStaffAccessRole(d.role);
+            const active = d.active === true;
+            staffState = active
+              ? {
+                  role,
+                  active: true,
+                  label:
+                    role === 'CO_SUPER_ADMIN'
+                      ? 'Co Super Admin'
+                      : role === 'ADMIN_TRAVEL'
+                        ? 'Admin Travel'
+                        : 'Mutawwif / Ketua Rombongan',
+                  permissions: resolveDefaultPermissionsForRole(role, d.permissions),
+                }
+              : {
+                  role: 'MEMBER',
+                  active: false,
+                  label: '',
+                  permissions: { ...EMPTY_STAFF_PERMISSIONS },
+                };
+          } else {
+            hasStaffDoc = false;
+            staffState = null;
+          }
+          emit();
+        },
+        () => {
+          if (!cancelled) {
+            hasStaffDoc = false;
+            staffState = null;
+            emit();
+          }
+        }
+      );
+
+      unsubLeader = onSnapshot(
+        doc(db, 'tour_leader_hashes', hash),
+        (snap) => {
+          if (cancelled) return;
+          hasLegacyLeader = snap.exists() && snap.data()?.active !== false;
+          emit();
+        },
+        () => {
+          if (!cancelled) {
+            hasLegacyLeader = false;
+            emit();
+          }
+        }
+      );
+    })
+    .catch(() => {
+      if (!cancelled) {
+        callback({
+          role: 'MEMBER',
+          active: false,
+          label: '',
+          permissions: { ...EMPTY_STAFF_PERMISSIONS },
+        });
+      }
+    });
+
+  return () => {
+    cancelled = true;
+    unsubStaff?.();
+    unsubLeader?.();
   };
 }
 

@@ -170,6 +170,7 @@ import com.konvoiku.touring.model.ConvoyMember
 import com.konvoiku.touring.model.ConvoyRouteConfig
 import com.konvoiku.touring.model.DestinationEtaInfo
 import com.konvoiku.touring.model.FamilyLinkInfo
+import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.model.GpsTrackingStatus
 import com.konvoiku.touring.model.MemberConditionStatus
 import com.konvoiku.touring.model.MissingPilgrimAlertState
@@ -248,6 +249,7 @@ fun LiveTrackingMapScreen(
     planEntitlements: PlanEntitlements = SubscriptionPlanCatalog.entitlements(PlanTier.FREE),
     expiryEval: RoomExpiryEvaluation = RoomExpiryEvaluation(),
     upgradeWarningMsg: String? = null,
+    globalConfig: GlobalAppConfig = GlobalAppConfig(),
     onOpenUpgradeModal: (String?) -> Unit = {},
     pendingOpenChatFromAlert: Boolean = false,
     onConsumePendingOpenChatFromAlert: () -> Unit = {},
@@ -1651,36 +1653,40 @@ fun LiveTrackingMapScreen(
 
                         // Compact Non-Overlapping Quick Entry to Manasik, Checklist Kegiatan & Tanya AI
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Surface(
-                                onClick = { onOpenManasik("manasik") },
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xEB047857),
-                                contentColor = Color.White,
-                                shadowElevation = 3.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (!globalConfig.hideManasikGuide) {
+                                Surface(
+                                    onClick = { onOpenManasik("manasik") },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xEB047857),
+                                    contentColor = Color.White,
+                                    shadowElevation = 3.dp
                                 ) {
-                                    Icon(Icons.Rounded.MenuBook, contentDescription = "Panduan Manasik", modifier = Modifier.size(13.dp))
-                                    Text("Manasik", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.MenuBook, contentDescription = "Panduan Manasik", modifier = Modifier.size(13.dp))
+                                        Text("Manasik", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
-                            Surface(
-                                onClick = { onOpenManasik("doa") },
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xEB0F766E),
-                                contentColor = Color.White,
-                                shadowElevation = 3.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (!globalConfig.hidePrayerGuide) {
+                                Surface(
+                                    onClick = { onOpenManasik("doa") },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xEB0F766E),
+                                    contentColor = Color.White,
+                                    shadowElevation = 3.dp
                                 ) {
-                                    Icon(Icons.Rounded.Verified, contentDescription = "Doa Kemenag MUI", modifier = Modifier.size(13.dp))
-                                    Text("Doa", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Verified, contentDescription = "Doa Kemenag MUI", modifier = Modifier.size(13.dp))
+                                        Text("Doa", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                             Surface(
@@ -1699,20 +1705,22 @@ fun LiveTrackingMapScreen(
                                     Text("Kegiatan $myActivitiesDoneCount/$totalActivitiesCount", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Surface(
-                                onClick = onOpenAssistant,
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xEB065F46),
-                                contentColor = Color.White,
-                                shadowElevation = 3.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (!globalConfig.hideManasikAssistant) {
+                                Surface(
+                                    onClick = onOpenAssistant,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xEB065F46),
+                                    contentColor = Color.White,
+                                    shadowElevation = 3.dp
                                 ) {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = "Tanya Mutawwif AI", modifier = Modifier.size(13.dp))
-                                    Text("Tanya AI", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = "Tanya Mutawwif AI", modifier = Modifier.size(13.dp))
+                                        Text("Tanya AI", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -2829,18 +2837,20 @@ fun LiveTrackingMapScreen(
                                                 .padding(top = 4.dp),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    showSideInfoDrawer = false
-                                                    onOpenManasik("manasik")
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                                shape = RoundedCornerShape(10.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Manasik", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            if (!globalConfig.hideManasikGuide) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        showSideInfoDrawer = false
+                                                        onOpenManasik("manasik")
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Manasik", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                }
                                             }
                                             Button(
                                                 onClick = {
@@ -2857,18 +2867,20 @@ fun LiveTrackingMapScreen(
                                                 Text("Kegiatan $myActivitiesDoneCount/$totalActivitiesCount", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                         }
-                                        OutlinedButton(
-                                            onClick = {
-                                                showSideInfoDrawer = false
-                                                onOpenManasik("doa")
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Doa Travel & Harian (Kemenag/MUI)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        if (!globalConfig.hidePrayerGuide) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    showSideInfoDrawer = false
+                                                    onOpenManasik("doa")
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Doa Travel & Harian (Kemenag/MUI)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
                                         OutlinedButton(
                                             onClick = {

@@ -49,12 +49,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.konvoiku.touring.R
+import com.konvoiku.touring.model.ResolvedStaffRole
+import com.konvoiku.touring.model.UmrahBookingStatus
 import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.ui.components.AlertPopupNotificationDialog
 import com.konvoiku.touring.ui.components.FloatingTopNotificationBanner
 import com.konvoiku.touring.ui.components.SubscriptionPlansDialog
 import com.konvoiku.touring.ui.screens.AboutAppScreen
 import com.konvoiku.touring.ui.screens.AdminBackendScreen
+import com.konvoiku.touring.ui.screens.AdminTravelBackendScreen
 import com.konvoiku.touring.ui.screens.CustomizeProfileScreen
 import com.konvoiku.touring.ui.screens.FamilyMonitorScreen
 import com.konvoiku.touring.ui.screens.JoinTourScreen
@@ -63,9 +66,11 @@ import com.konvoiku.touring.ui.screens.LoginScreen
 import com.konvoiku.touring.ui.screens.ManasikChatbotScreen
 import com.konvoiku.touring.ui.screens.ManasikGuideScreen
 import com.konvoiku.touring.ui.screens.RoleSelectionScreen
+import com.konvoiku.touring.ui.screens.SafarStoreScreen
 import com.konvoiku.touring.ui.screens.TourLeaderScreen
 import com.konvoiku.touring.ui.screens.TripDetailScreen
 import com.konvoiku.touring.ui.screens.TripHistoryScreen
+import com.konvoiku.touring.ui.screens.UmrahBookingScreen
 import com.konvoiku.touring.ui.screens.VehicleProfileScreen
 import com.konvoiku.touring.viewmodel.ConvoyViewModel
 
@@ -74,6 +79,7 @@ sealed class ConvoyRoute(val route: String) {
     data object RoleSelection : ConvoyRoute("role_selection")
     data object CustomizeProfile : ConvoyRoute("customize_profile")
     data object AdminBackend : ConvoyRoute("admin_backend")
+    data object AdminTravelBackend : ConvoyRoute("admin_travel_backend")
     data object VehicleProfile : ConvoyRoute("vehicle_profile")
     data object TourLeader : ConvoyRoute("tour_leader")
     data object JoinTour : ConvoyRoute("join_tour")
@@ -86,6 +92,10 @@ sealed class ConvoyRoute(val route: String) {
         fun createRoute(tab: String = "manasik") = "manasik_guide/$tab"
     }
     data object ManasikChatbot : ConvoyRoute("manasik_chatbot")
+    data object SafarStore : ConvoyRoute("safar_store")
+    data object UmrahBooking : ConvoyRoute("umrah_booking/{initialTab}") {
+        fun createRoute(tab: String = "overview") = "umrah_booking/$tab"
+    }
 }
 
 @Composable
@@ -169,6 +179,24 @@ fun ConvoyNavGraph(
             navController.navigate(ConvoyRoute.JoinTour.route) {
                 launchSingleTop = true
             }
+        }
+    }
+
+    LaunchedEffect(currentNavRoute, uiState.globalConfig) {
+        val cfg = uiState.globalConfig
+        val isOnHiddenRoute = when {
+            currentNavRoute == ConvoyRoute.SafarStore.route && cfg.hideStore -> true
+            currentNavRoute == ConvoyRoute.UmrahBooking.route && cfg.hideUmrahBooking -> true
+            currentNavRoute == ConvoyRoute.ManasikChatbot.route && cfg.hideManasikAssistant -> true
+            (currentNavRoute == ConvoyRoute.TripHistory.route || currentNavRoute == ConvoyRoute.TripDetail.route) && cfg.hideTripHistory -> true
+            currentNavRoute == ConvoyRoute.ManasikGuide.route -> {
+                val tabArg = currentBackStackEntry?.arguments?.getString("initialTab") ?: "manasik"
+                (tabArg == "manasik" && cfg.hideManasikGuide) || (tabArg == "doa" && cfg.hidePrayerGuide)
+            }
+            else -> false
+        }
+        if (isOnHiddenRoute) {
+            navController.popBackStack(ConvoyRoute.RoleSelection.route, inclusive = false)
         }
     }
 
@@ -372,6 +400,14 @@ fun ConvoyNavGraph(
                 globalConfig = uiState.globalConfig,
                 isAdminUser = uiState.isVerifiedAdmin || viewModel.isAdminEmailSession(),
                 isVerifiedAdmin = uiState.isVerifiedAdmin,
+                isTravelAdmin = viewModel.isTravelAdminSession(),
+                travelAdminPermCount = uiState.myStaffAccess.permissions.activeCount(),
+                staffRoleBadge = when (uiState.myStaffAccess.role) {
+                    ResolvedStaffRole.SUPER_ADMIN -> "SUPER ADMIN"
+                    ResolvedStaffRole.CO_SUPER_ADMIN -> "CO SUPER ADMIN"
+                    ResolvedStaffRole.ADMIN_TRAVEL -> "ADMIN TRAVEL"
+                    else -> null
+                },
                 canCreateRoom = viewModel.canCreateRoom(),
                 isCloudSyncConnected = uiState.isCloudSyncConnected,
                 manasikProgress = uiState.manasikProgress,
@@ -408,6 +444,18 @@ fun ConvoyNavGraph(
                 onOpenManasikAssistant = {
                     navController.navigate(ConvoyRoute.ManasikChatbot.route)
                 },
+                onOpenSafarStore = {
+                    viewModel.clearStoreMessages()
+                    navController.navigate(ConvoyRoute.SafarStore.route)
+                },
+                storeCartCount = uiState.storeCart.sumOf { it.quantity },
+                myUmrahBooking = uiState.myUmrahBookings.firstOrNull {
+                    it.bookingStatus != UmrahBookingStatus.CANCELED
+                } ?: uiState.myUmrahBookings.firstOrNull(),
+                onOpenUmrahBooking = { tab ->
+                    viewModel.clearUmrahMessages()
+                    navController.navigate(ConvoyRoute.UmrahBooking.createRoute(tab))
+                },
                 onOpenCustomizeProfile = {
                     viewModel.clearProfileSyncMessage()
                     navController.navigate(ConvoyRoute.CustomizeProfile.route)
@@ -415,6 +463,10 @@ fun ConvoyNavGraph(
                 onOpenAdminBackend = {
                     viewModel.clearGlobalConfigFeedback()
                     navController.navigate(ConvoyRoute.AdminBackend.route)
+                },
+                onOpenAdminTravelBackend = {
+                    viewModel.clearGlobalConfigFeedback()
+                    navController.navigate(ConvoyRoute.AdminTravelBackend.route)
                 },
                 onOpenTripHistory = {
                     navController.navigate(ConvoyRoute.TripHistory.route)
@@ -434,6 +486,8 @@ fun ConvoyNavGraph(
         composable(ConvoyRoute.AdminBackend.route) {
             AdminBackendScreen(
                 isVerifiedAdmin = uiState.isVerifiedAdmin,
+                isPrimarySuperAdmin = uiState.isPrimarySuperAdmin,
+                staffAccess = uiState.myStaffAccess,
                 authUserEmail = uiState.authUserEmail,
                 isCloudConnected = uiState.isCloudSyncConnected,
                 isAuthLoading = uiState.isAuthLoading,
@@ -446,6 +500,7 @@ fun ConvoyNavGraph(
                 rooms = uiState.adminRooms,
                 users = uiState.adminUsers,
                 tourLeaders = uiState.adminTourLeaders,
+                staffEntries = uiState.adminStaffList,
                 monitorError = uiState.adminMonitorError,
                 isSavingConfig = uiState.isSavingGlobalConfig,
                 configFeedback = uiState.globalConfigFeedback,
@@ -468,10 +523,94 @@ fun ConvoyNavGraph(
                 onSaveGlobalConfig = viewModel::saveGlobalConfig,
                 onAddTourLeader = viewModel::addRegisteredTourLeader,
                 onRemoveTourLeader = viewModel::removeRegisteredTourLeader,
+                onSaveStaffAccess = viewModel::saveStaffAccessEntry,
+                onRemoveStaffAccess = viewModel::removeStaffAccessEntry,
                 onToggleRoomStatus = viewModel::adminToggleRoomStatus,
                 onResolveRoomSos = viewModel::adminResolveSos,
                 onRemoveRoomMember = viewModel::adminRemoveRoomMember,
                 onDeleteRoom = viewModel::adminDeleteRoom,
+                storeProducts = uiState.storeProducts,
+                storeDiscounts = uiState.storeDiscounts,
+                storeOrders = uiState.adminStoreOrders,
+                storeSettings = uiState.storeSettings,
+                isStoreBusy = uiState.isStoreBusy,
+                storeFeedback = uiState.storeFeedback,
+                storeError = uiState.storeError,
+                onClearStoreMessages = viewModel::clearStoreMessages,
+                onSeedStarterCatalog = viewModel::adminSeedInitialStoreCatalog,
+                onSaveStoreProduct = { product, isNew -> viewModel.adminSaveStoreProduct(product, isNew) },
+                onDeleteStoreProduct = viewModel::adminDeleteStoreProduct,
+                onSaveStoreDiscount = { disc, isNew -> viewModel.adminSaveStoreDiscount(disc, isNew) },
+                onDeleteStoreDiscount = viewModel::adminDeleteStoreDiscount,
+                onSaveStoreSettings = viewModel::adminSaveStoreSettings,
+                onUpdateStoreOrderFulfillment = viewModel::adminUpdateStoreOrderFulfillment,
+                umrahPackages = uiState.umrahPackages,
+                adminUmrahBookings = uiState.adminUmrahBookings,
+                isUmrahBusy = uiState.isUmrahBusy,
+                umrahFeedback = uiState.umrahFeedback,
+                umrahError = uiState.umrahError,
+                onClearUmrahMessages = viewModel::clearUmrahMessages,
+                onSeedUmrahPackages = viewModel::adminSeedInitialUmrahPackages,
+                onSaveUmrahPackage = { pkg, isNew -> viewModel.adminSaveUmrahPackage(pkg, isNew) },
+                onDeleteUmrahPackage = viewModel::adminDeleteUmrahPackage,
+                onAdminUpdateUmrahBooking = { booking -> viewModel.adminUpdateUmrahBooking(booking) },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(ConvoyRoute.AdminTravelBackend.route) {
+            AdminTravelBackendScreen(
+                isTravelAdminActive = viewModel.isTravelAdminSession() || viewModel.isFullAdminSession(),
+                staffAccess = uiState.myStaffAccess,
+                authUserEmail = uiState.authUserEmail,
+                isCloudConnected = uiState.isCloudSyncConnected,
+                isAuthLoading = uiState.isAuthLoading,
+                authError = uiState.authError,
+                authInfoMessage = uiState.authInfoMessage,
+                isMonitoringLoading = uiState.isAdminMonitoringLoading,
+                globalConfig = uiState.globalConfig,
+                presenceList = uiState.adminPresenceList,
+                rooms = uiState.adminRooms,
+                users = uiState.adminUsers,
+                monitorError = uiState.adminMonitorError,
+                isSavingConfig = uiState.isSavingGlobalConfig,
+                configFeedback = uiState.globalConfigFeedback,
+                subscriptionsByUid = uiState.adminSubscriptionsByUid,
+                savingSubscriptionUid = uiState.isSavingAdminSubscriptionUid,
+                onAssignSubscription = viewModel::adminAssignUserSubscription,
+                onGoogleSignIn = { activity -> viewModel.signInWithGoogle(activity) },
+                onOpenGoogleBrowserSync = { viewModel.openGoogleBrowserSync(appContext) },
+                onStartMonitoring = viewModel::startAdminMonitoring,
+                onStopMonitoring = viewModel::stopAdminMonitoring,
+                onSaveGlobalConfig = viewModel::saveGlobalConfig,
+                onToggleRoomStatus = viewModel::adminToggleRoomStatus,
+                onResolveRoomSos = viewModel::adminResolveSos,
+                onRemoveRoomMember = viewModel::adminRemoveRoomMember,
+                storeProducts = uiState.storeProducts,
+                storeDiscounts = uiState.storeDiscounts,
+                storeOrders = uiState.adminStoreOrders,
+                storeSettings = uiState.storeSettings,
+                isStoreBusy = uiState.isStoreBusy,
+                storeFeedback = uiState.storeFeedback,
+                storeError = uiState.storeError,
+                onClearStoreMessages = viewModel::clearStoreMessages,
+                onSeedStarterCatalog = viewModel::adminSeedInitialStoreCatalog,
+                onSaveStoreProduct = { product, isNew -> viewModel.adminSaveStoreProduct(product, isNew) },
+                onDeleteStoreProduct = viewModel::adminDeleteStoreProduct,
+                onSaveStoreDiscount = { disc, isNew -> viewModel.adminSaveStoreDiscount(disc, isNew) },
+                onDeleteStoreDiscount = viewModel::adminDeleteStoreDiscount,
+                onSaveStoreSettings = viewModel::adminSaveStoreSettings,
+                onUpdateStoreOrderFulfillment = viewModel::adminUpdateStoreOrderFulfillment,
+                umrahPackages = uiState.umrahPackages,
+                adminUmrahBookings = uiState.adminUmrahBookings,
+                isUmrahBusy = uiState.isUmrahBusy,
+                umrahFeedback = uiState.umrahFeedback,
+                umrahError = uiState.umrahError,
+                onClearUmrahMessages = viewModel::clearUmrahMessages,
+                onSeedUmrahPackages = viewModel::adminSeedInitialUmrahPackages,
+                onSaveUmrahPackage = { pkg, isNew -> viewModel.adminSaveUmrahPackage(pkg, isNew) },
+                onDeleteUmrahPackage = viewModel::adminDeleteUmrahPackage,
+                onAdminUpdateUmrahBooking = { booking -> viewModel.adminUpdateUmrahBooking(booking) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -662,6 +801,7 @@ fun ConvoyNavGraph(
                 planEntitlements = uiState.planEntitlements,
                 expiryEval = uiState.activeRoomExpiryEval,
                 upgradeWarningMsg = uiState.activeUpgradeWarningMsg,
+                globalConfig = uiState.globalConfig,
                 onOpenUpgradeModal = { reason -> viewModel.openUpgradePlansModal(reason) },
                 pendingOpenChatFromAlert = uiState.pendingOpenChatFromAlert,
                 onConsumePendingOpenChatFromAlert = viewModel::consumePendingOpenChatFromAlert,
@@ -862,6 +1002,83 @@ fun ConvoyNavGraph(
                 onSendMessage = viewModel::sendManasikChatMessage,
                 onUpdateServerUrl = viewModel::updateCustomWebBaseUrl,
                 onClearHistory = viewModel::clearManasikChatHistory,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(ConvoyRoute.SafarStore.route) {
+            SafarStoreScreen(
+                products = uiState.storeProducts,
+                productsLoaded = uiState.storeProductsLoaded,
+                discounts = uiState.storeDiscounts,
+                settings = uiState.storeSettings,
+                myOrders = uiState.myStoreOrders,
+                cartItems = uiState.storeCart,
+                appliedPromoCode = uiState.storeAppliedPromoCode,
+                defaultBuyerName = uiState.authUserName.ifBlank { uiState.vehicleProfile.fullName },
+                defaultBuyerPhone = uiState.vehicleProfile.emergencyContact,
+                isBusy = uiState.isStoreBusy,
+                feedbackMessage = uiState.storeFeedback,
+                errorMessage = uiState.storeError,
+                onClearMessages = viewModel::clearStoreMessages,
+                onAddToCart = viewModel::addToStoreCart,
+                onUpdateCartQty = viewModel::updateStoreCartQty,
+                onRemoveFromCart = viewModel::removeFromStoreCart,
+                onApplyPromoCode = viewModel::applyStorePromoCode,
+                onSubmitOrder = { bName, bPhone, courier, addr, roamTarget, payMethod, note, onSuccess ->
+                    viewModel.submitStoreOrder(
+                        buyerName = bName,
+                        buyerPhone = bPhone,
+                        shippingCourier = courier,
+                        shippingAddress = addr,
+                        roamingTargetNumber = roamTarget,
+                        paymentMethod = payMethod,
+                        buyerNote = note
+                    ) {
+                        onSuccess()
+                    }
+                },
+                onSubmitPaymentProof = viewModel::submitStorePaymentProof,
+                onCancelOrder = viewModel::cancelStoreOrder,
+                onConfirmOrderCompleted = viewModel::confirmStoreOrderCompleted,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = ConvoyRoute.UmrahBooking.route,
+            arguments = listOf(navArgument("initialTab") {
+                type = NavType.StringType
+                defaultValue = "overview"
+            })
+        ) { backStackEntry ->
+            val tabArg = backStackEntry.arguments?.getString("initialTab") ?: "overview"
+            UmrahBookingScreen(
+                initialTab = tabArg,
+                packages = uiState.umrahPackages,
+                packagesLoaded = uiState.umrahPackagesLoaded,
+                myBookings = uiState.myUmrahBookings,
+                defaultPilgrimName = uiState.authUserName.ifBlank { uiState.vehicleProfile.fullName },
+                defaultPilgrimPhone = uiState.vehicleProfile.emergencyContact,
+                defaultPassportNumber = uiState.vehicleProfile.passportNumber,
+                isBusy = uiState.isUmrahBusy,
+                feedbackMessage = uiState.umrahFeedback,
+                errorMessage = uiState.umrahError,
+                onClearMessages = viewModel::clearUmrahMessages,
+                onCreateBooking = viewModel::createUmrahBooking,
+                onSubmitPaymentConfirmation = viewModel::submitUmrahPaymentConfirmation,
+                onUpdateDocuments = viewModel::updateUmrahDocuments,
+                onCancelBooking = viewModel::cancelUmrahBooking,
+                onJoinLinkedRoom = { roomId ->
+                    val currentActive = uiState.activeRoom
+                    if (currentActive != null && currentActive.roomId.equals(roomId, ignoreCase = true)) {
+                        navController.navigate(ConvoyRoute.LiveMap.route)
+                    } else {
+                        viewModel.updateJoinInput(roomId)
+                        viewModel.selectRole(UserRole.MEMBER)
+                        navController.navigate(ConvoyRoute.JoinTour.route)
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
         }

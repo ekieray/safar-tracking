@@ -24,6 +24,7 @@ import {
   ManasikProgressState,
   ManasikStepCategory,
 } from '../types/convoy';
+import { currentClock } from '../utils/convoyHelpers';
 import { formatDistanceLabel } from '../utils/geo';
 
 interface ManasikChecklistPanelProps {
@@ -55,13 +56,6 @@ const CATEGORY_LABEL: Record<ManasikStepCategory, string> = {
   WAJIB: 'Wajib',
   SUNNAH: 'Sunnah',
 };
-
-function currentClockLabel(): string {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(
-    now.getMinutes()
-  ).padStart(2, '0')}`;
-}
 
 export function ManasikChecklistPanel({
   progress,
@@ -187,7 +181,7 @@ export function ManasikChecklistPanel({
     onCheckInStep(activeGuide, {
       stepId,
       landmarkName: prox.landmark.name,
-      checkedInAtLabel: currentClockLabel(),
+      checkedInAtLabel: currentClock(),
       distanceMeters: prox.distanceMeters,
       latitude: effectiveCoords.latitude,
       longitude: effectiveCoords.longitude,

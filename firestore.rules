@@ -27,18 +27,65 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdminEmail() {
+    function hasVerifiedTokenEmail() {
       return isSignedIn() &&
         ('email' in request.auth.token) &&
         ('email_verified' in request.auth.token) &&
         request.auth.token.email is string &&
-        request.auth.token.email.lower() == 'ekie.ray@gmail.com' &&
         request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
+    function isAdminEmail() {
+      return hasVerifiedTokenEmail() &&
+        request.auth.token.email.lower() == 'ekie.ray@gmail.com';
+    }
+
+    function callerEmailHash() {
+      return hashing.sha256(request.auth.token.email.lower()).toHexString().lower();
+    }
+
+    function primaryAdminEmailHash() {
+      return hashing.sha256('ekie.ray@gmail.com').toHexString().lower();
+    }
+
+    function isPrimarySuperAdmin() {
       return isAdminEmail() ||
         (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function hasStaffHashDoc() {
+      return hasVerifiedTokenEmail() &&
+        exists(/databases/$(database)/documents/staff_access_hashes/$(callerEmailHash()));
+    }
+
+    function staffHashData() {
+      return get(/databases/$(database)/documents/staff_access_hashes/$(callerEmailHash())).data;
+    }
+
+    function isCoSuperAdmin() {
+      return hasStaffHashDoc() &&
+        staffHashData().active == true &&
+        staffHashData().role == 'CO_SUPER_ADMIN';
+    }
+
+    function isAdmin() {
+      return isPrimarySuperAdmin() || isCoSuperAdmin();
+    }
+
+    function isActiveTravelAdmin() {
+      return hasStaffHashDoc() &&
+        staffHashData().active == true &&
+        staffHashData().role == 'ADMIN_TRAVEL';
+    }
+
+    function hasTravelPerm(permKey) {
+      return isAdmin() || (
+        isActiveTravelAdmin() &&
+        ('permissions' in staffHashData()) &&
+        (staffHashData().permissions is map) &&
+        (permKey in staffHashData().permissions) &&
+        staffHashData().permissions[permKey] == true
+      );
     }
 
     function isValidSha256Hex(id) {
@@ -46,13 +93,26 @@ service cloud.firestore {
     }
 
     function isRegisteredTourLeader() {
-      return isSignedIn() &&
-        ('email' in request.auth.token) &&
-        ('email_verified' in request.auth.token) &&
-        request.auth.token.email is string &&
-        request.auth.token.email_verified == true &&
-        exists(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower())) &&
-        get(/databases/$(database)/documents/tour_leader_hashes/$(hashing.sha256(request.auth.token.email.lower()).toHexString().lower())).data.active == true;
+      return hasVerifiedTokenEmail() && (
+        (
+          exists(/databases/$(database)/documents/tour_leader_hashes/$(callerEmailHash())) &&
+          get(/databases/$(database)/documents/tour_leader_hashes/$(callerEmailHash())).data.active == true
+        ) ||
+        (
+          hasStaffHashDoc() &&
+          staffHashData().active == true &&
+          (
+            staffHashData().role in ['MUTAWWIF', 'CO_SUPER_ADMIN'] ||
+            (
+              staffHashData().role == 'ADMIN_TRAVEL' &&
+              ('permissions' in staffHashData()) &&
+              (staffHashData().permissions is map) &&
+              ('canCreateRooms' in staffHashData().permissions) &&
+              staffHashData().permissions.canCreateRooms == true
+            )
+          )
+        )
+      );
     }
 
     function isPaidSubDocActive(subData) {
@@ -657,6 +717,12 @@ service cloud.firestore {
         'allowGuestMode',
         'allowNewRooms',
         'publicWebBaseUrl',
+        'hideStore',
+        'hideManasikGuide',
+        'hidePrayerGuide',
+        'hideManasikAssistant',
+        'hideTripHistory',
+        'hideUmrahBooking',
         'updatedByUid',
         'updatedAt'
       ]) &&
@@ -680,6 +746,12 @@ service cloud.firestore {
         data.publicWebBaseUrl.size() <= 200 &&
         (data.publicWebBaseUrl == '' || data.publicWebBaseUrl.matches('^https?://.*'))
       )) &&
+      (!('hideStore' in data) || data.hideStore is bool) &&
+      (!('hideManasikGuide' in data) || data.hideManasikGuide is bool) &&
+      (!('hidePrayerGuide' in data) || data.hidePrayerGuide is bool) &&
+      (!('hideManasikAssistant' in data) || data.hideManasikAssistant is bool) &&
+      (!('hideTripHistory' in data) || data.hideTripHistory is bool) &&
+      (!('hideUmrahBooking' in data) || data.hideUmrahBooking is bool) &&
       data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
       data.updatedAt is timestamp;
     }
@@ -740,6 +812,99 @@ service cloud.firestore {
       data.keys().hasOnly(['emailHash', 'active', 'updatedByUid', 'updatedAt']) &&
       isValidSha256Hex(emailHash) &&
       data.emailHash is string && data.emailHash == emailHash &&
+      data.active is bool &&
+      data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPermissions(perms) {
+      return perms is map &&
+        perms.keys().hasAll([
+          'umrahBookings',
+          'umrahPackages',
+          'storeOrders',
+          'storeCatalog',
+          'convoyMonitor',
+          'featureVisibility',
+          'canCreateRooms'
+        ]) &&
+        perms.keys().hasOnly([
+          'umrahBookings',
+          'umrahPackages',
+          'storeOrders',
+          'storeCatalog',
+          'convoyMonitor',
+          'featureVisibility',
+          'canCreateRooms'
+        ]) &&
+        perms.umrahBookings is bool &&
+        perms.umrahPackages is bool &&
+        perms.storeOrders is bool &&
+        perms.storeCatalog is bool &&
+        perms.convoyMonitor is bool &&
+        perms.featureVisibility is bool &&
+        perms.canCreateRooms is bool;
+    }
+
+    function isValidStaffAccess(data, accessId) {
+      return data.keys().hasAll([
+        'id',
+        'email',
+        'label',
+        'role',
+        'permissions',
+        'active',
+        'addedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'email',
+        'label',
+        'role',
+        'permissions',
+        'active',
+        'addedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidSha256Hex(accessId) &&
+      data.id is string && data.id == accessId &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.email.lower() != 'ekie.ray@gmail.com' &&
+      accessId == hashing.sha256(data.email.lower()).toHexString().lower() &&
+      data.label is string && data.label.size() <= 80 &&
+      data.role in ['MUTAWWIF', 'ADMIN_TRAVEL', 'CO_SUPER_ADMIN'] &&
+      isValidStaffPermissions(data.permissions) &&
+      data.active is bool &&
+      data.addedByUid is string && data.addedByUid == request.auth.uid && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccessHash(data, emailHash) {
+      return data.keys().hasAll([
+        'emailHash',
+        'role',
+        'permissions',
+        'active',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'emailHash',
+        'role',
+        'permissions',
+        'active',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      isValidSha256Hex(emailHash) &&
+      emailHash != primaryAdminEmailHash() &&
+      data.emailHash is string && data.emailHash == emailHash &&
+      data.role in ['MUTAWWIF', 'ADMIN_TRAVEL', 'CO_SUPER_ADMIN'] &&
+      isValidStaffPermissions(data.permissions) &&
       data.active is bool &&
       data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
       data.updatedAt is timestamp;
@@ -949,7 +1114,7 @@ service cloud.firestore {
 
     function canReadRoom(roomId) {
       return isSignedIn() && (
-        isAdmin() ||
+        hasTravelPerm('convoyMonitor') ||
         isRoomLeader(roomId) ||
         isEffectiveRoomLeader(roomId) ||
         isRoomMember(roomId) ||
@@ -991,10 +1156,436 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidPromoCodeId(codeId) {
+      return codeId is string && codeId.size() >= 3 && codeId.size() <= 32 && codeId.matches('^[A-Z0-9_-]+$');
+    }
+
+    function isValidStoreProduct(data, productId) {
+      return data.keys().hasAll([
+        'id',
+        'sku',
+        'title',
+        'category',
+        'productType',
+        'priceIdr',
+        'stock',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'sku',
+        'title',
+        'subtitle',
+        'description',
+        'category',
+        'productType',
+        'priceIdr',
+        'compareAtPriceIdr',
+        'discountPercent',
+        'stock',
+        'weightGrams',
+        'imageKey',
+        'imageUrl',
+        'countryCode',
+        'countryName',
+        'quotaLabel',
+        'validityDays',
+        'operatorNames',
+        'roamingType',
+        'variantOptions',
+        'isFeatured',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.id is string && data.id == productId && isValidId(data.id) &&
+      data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 160)) &&
+      (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+      data.category in ['PERLENGKAPAN', 'OLEH_OLEH', 'ROAMING'] &&
+      data.productType in ['PHYSICAL', 'DIGITAL_ROAMING'] &&
+      data.priceIdr is number && data.priceIdr >= 0 && data.priceIdr <= 100000000 &&
+      (!('compareAtPriceIdr' in data) || (data.compareAtPriceIdr is number && data.compareAtPriceIdr >= 0 && data.compareAtPriceIdr <= 100000000)) &&
+      (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 95)) &&
+      data.stock is number && data.stock >= 0 && data.stock <= 100000 &&
+      (!('weightGrams' in data) || (data.weightGrams is number && data.weightGrams >= 0 && data.weightGrams <= 100000)) &&
+      (!('imageKey' in data) || (data.imageKey is string && data.imageKey.size() <= 64)) &&
+      (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 512)) &&
+      (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 8)) &&
+      (!('countryName' in data) || (data.countryName is string && data.countryName.size() <= 60)) &&
+      (!('quotaLabel' in data) || (data.quotaLabel is string && data.quotaLabel.size() <= 40)) &&
+      (!('validityDays' in data) || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 365)) &&
+      (!('operatorNames' in data) || (data.operatorNames is string && data.operatorNames.size() <= 80)) &&
+      (!('roamingType' in data) || (data.roamingType is string && data.roamingType.size() <= 24)) &&
+      (!('variantOptions' in data) || (data.variantOptions is list && data.variantOptions.size() <= 12)) &&
+      (!('isFeatured' in data) || data.isFeatured is bool) &&
+      data.active is bool &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStoreDiscount(data, discountId) {
+      return data.keys().hasAll([
+        'id',
+        'code',
+        'title',
+        'discountType',
+        'discountValue',
+        'appliesToCategory',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'code',
+        'title',
+        'discountType',
+        'discountValue',
+        'minSubtotalIdr',
+        'maxDiscountIdr',
+        'appliesToCategory',
+        'validUntilMs',
+        'usageLimit',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidPromoCodeId(discountId) &&
+      data.id is string && data.id == discountId &&
+      data.code is string && data.code == discountId &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+      data.discountType in ['PERCENT', 'FIXED'] &&
+      data.discountValue is number && data.discountValue >= 1 && data.discountValue <= 50000000 &&
+      (data.discountType != 'PERCENT' || data.discountValue <= 95) &&
+      (!('minSubtotalIdr' in data) || (data.minSubtotalIdr is number && data.minSubtotalIdr >= 0 && data.minSubtotalIdr <= 100000000)) &&
+      (!('maxDiscountIdr' in data) || (data.maxDiscountIdr is number && data.maxDiscountIdr >= 0 && data.maxDiscountIdr <= 50000000)) &&
+      data.appliesToCategory in ['ALL', 'PERLENGKAPAN', 'OLEH_OLEH', 'ROAMING'] &&
+      (!('validUntilMs' in data) || (data.validUntilMs is number && data.validUntilMs >= 0)) &&
+      (!('usageLimit' in data) || (data.usageLimit is number && data.usageLimit >= 0 && data.usageLimit <= 1000000)) &&
+      data.active is bool &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStoreOrder(data, orderId) {
+      return data.keys().hasAll([
+        'id',
+        'orderCode',
+        'buyerUid',
+        'buyerName',
+        'orderType',
+        'items',
+        'subtotalIdr',
+        'discountAmountIdr',
+        'shippingCostIdr',
+        'totalIdr',
+        'orderStatus',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'orderCode',
+        'buyerUid',
+        'buyerName',
+        'buyerEmail',
+        'buyerPhone',
+        'orderType',
+        'items',
+        'subtotalIdr',
+        'discountCode',
+        'discountAmountIdr',
+        'shippingCostIdr',
+        'totalIdr',
+        'shippingCourier',
+        'shippingAddress',
+        'trackingNumber',
+        'roamingTargetNumber',
+        'roamingActivationCode',
+        'roamingActivationNote',
+        'paymentMethod',
+        'paymentProofNote',
+        'buyerNote',
+        'adminNotes',
+        'orderStatus',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.id is string && data.id == orderId && isValidId(data.id) &&
+      data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32 &&
+      data.buyerUid is string && data.buyerUid.size() >= 1 && data.buyerUid.size() <= 128 &&
+      data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 80 &&
+      (!('buyerEmail' in data) || (data.buyerEmail is string && data.buyerEmail.size() <= 160)) &&
+      (!('buyerPhone' in data) || (data.buyerPhone is string && data.buyerPhone.size() <= 32)) &&
+      data.orderType in ['PHYSICAL', 'ROAMING', 'MIXED'] &&
+      data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
+      data.subtotalIdr is number && data.subtotalIdr >= 0 && data.subtotalIdr <= 500000000 &&
+      (!('discountCode' in data) || (data.discountCode is string && data.discountCode.size() <= 32)) &&
+      data.discountAmountIdr is number && data.discountAmountIdr >= 0 && data.discountAmountIdr <= data.subtotalIdr &&
+      data.shippingCostIdr is number && data.shippingCostIdr >= 0 && data.shippingCostIdr <= 50000000 &&
+      data.totalIdr is number && data.totalIdr >= 0 && data.totalIdr <= 550000000 &&
+      (!('shippingCourier' in data) || (data.shippingCourier is string && data.shippingCourier.size() <= 60)) &&
+      (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 300)) &&
+      (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 64)) &&
+      (!('roamingTargetNumber' in data) || (data.roamingTargetNumber is string && data.roamingTargetNumber.size() <= 40)) &&
+      (!('roamingActivationCode' in data) || (data.roamingActivationCode is string && data.roamingActivationCode.size() <= 240)) &&
+      (!('roamingActivationNote' in data) || (data.roamingActivationNote is string && data.roamingActivationNote.size() <= 300)) &&
+      (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60)) &&
+      (!('paymentProofNote' in data) || (data.paymentProofNote is string && data.paymentProofNote.size() <= 240)) &&
+      (!('buyerNote' in data) || (data.buyerNote is string && data.buyerNote.size() <= 240)) &&
+      (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 300)) &&
+      data.orderStatus in ['PENDING_PAYMENT', 'PAID', 'PROCESSING', 'SHIPPED', 'ACTIVATED', 'COMPLETED', 'CANCELED'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettings(data, settingId) {
+      return settingId == 'config' &&
+      data.keys().hasAll([
+        'settingId',
+        'storeOpen',
+        'freeShippingThresholdIdr',
+        'jneRateIdr',
+        'jntRateIdr',
+        'sicepatRateIdr',
+        'haramainCargoRateIdr',
+        'roamingInstantFeeIdr',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'settingId',
+        'storeOpen',
+        'storeHeadline',
+        'whatsappContact',
+        'paymentInstructions',
+        'freeShippingThresholdIdr',
+        'jneRateIdr',
+        'jntRateIdr',
+        'sicepatRateIdr',
+        'haramainCargoRateIdr',
+        'roamingInstantFeeIdr',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.settingId == 'config' &&
+      data.storeOpen is bool &&
+      (!('storeHeadline' in data) || (data.storeHeadline is string && data.storeHeadline.size() <= 160)) &&
+      (!('whatsappContact' in data) || (data.whatsappContact is string && data.whatsappContact.size() <= 40)) &&
+      (!('paymentInstructions' in data) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 400)) &&
+      data.freeShippingThresholdIdr is number && data.freeShippingThresholdIdr >= 0 && data.freeShippingThresholdIdr <= 50000000 &&
+      data.jneRateIdr is number && data.jneRateIdr >= 0 && data.jneRateIdr <= 5000000 &&
+      data.jntRateIdr is number && data.jntRateIdr >= 0 && data.jntRateIdr <= 5000000 &&
+      data.sicepatRateIdr is number && data.sicepatRateIdr >= 0 && data.sicepatRateIdr <= 5000000 &&
+      data.haramainCargoRateIdr is number && data.haramainCargoRateIdr >= 0 && data.haramainCargoRateIdr <= 10000000 &&
+      data.roamingInstantFeeIdr is number && data.roamingInstantFeeIdr >= 0 && data.roamingInstantFeeIdr <= 1000000 &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUmrahPackage(data, packageId) {
+      return data.keys().hasAll([
+        'id',
+        'code',
+        'title',
+        'packageType',
+        'durationDays',
+        'airlineName',
+        'departureCity',
+        'priceQuadIdr',
+        'priceTripleIdr',
+        'priceDoubleIdr',
+        'minDpIdr',
+        'installmentMonthsMax',
+        'quotaTotal',
+        'quotaRemaining',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'code',
+        'title',
+        'packageType',
+        'durationDays',
+        'airlineName',
+        'departureCity',
+        'departureAirport',
+        'departureDateLabel',
+        'returnDateLabel',
+        'gatheringTimeLabel',
+        'kloterCode',
+        'linkedRoomId',
+        'hotelMakkah',
+        'hotelMadinah',
+        'mutawwifName',
+        'priceQuadIdr',
+        'priceTripleIdr',
+        'priceDoubleIdr',
+        'minDpIdr',
+        'installmentMonthsMax',
+        'quotaTotal',
+        'quotaRemaining',
+        'highlights',
+        'isFeatured',
+        'active',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.id is string && data.id == packageId && isValidId(data.id) && data.id.size() <= 64 &&
+      data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.packageType in ['REGULER', 'PLUS_WISATA', 'VIP_RAMADHAN', 'PRIVATE_KELUARGA', 'HAJI_KHUSUS'] &&
+      data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 60 &&
+      data.airlineName is string && data.airlineName.size() <= 80 &&
+      data.departureCity is string && data.departureCity.size() <= 80 &&
+      (!('departureAirport' in data) || (data.departureAirport is string && data.departureAirport.size() <= 120)) &&
+      (!('departureDateLabel' in data) || (data.departureDateLabel is string && data.departureDateLabel.size() <= 40)) &&
+      (!('returnDateLabel' in data) || (data.returnDateLabel is string && data.returnDateLabel.size() <= 40)) &&
+      (!('gatheringTimeLabel' in data) || (data.gatheringTimeLabel is string && data.gatheringTimeLabel.size() <= 80)) &&
+      (!('kloterCode' in data) || (data.kloterCode is string && data.kloterCode.size() <= 32)) &&
+      (!('linkedRoomId' in data) || (data.linkedRoomId is string && data.linkedRoomId.size() <= 32)) &&
+      (!('hotelMakkah' in data) || (data.hotelMakkah is string && data.hotelMakkah.size() <= 120)) &&
+      (!('hotelMadinah' in data) || (data.hotelMadinah is string && data.hotelMadinah.size() <= 120)) &&
+      (!('mutawwifName' in data) || (data.mutawwifName is string && data.mutawwifName.size() <= 80)) &&
+      data.priceQuadIdr is number && data.priceQuadIdr >= 0 && data.priceQuadIdr <= 1000000000 &&
+      data.priceTripleIdr is number && data.priceTripleIdr >= 0 && data.priceTripleIdr <= 1000000000 &&
+      data.priceDoubleIdr is number && data.priceDoubleIdr >= 0 && data.priceDoubleIdr <= 1000000000 &&
+      data.minDpIdr is number && data.minDpIdr >= 0 && data.minDpIdr <= 500000000 &&
+      data.installmentMonthsMax is number && data.installmentMonthsMax >= 0 && data.installmentMonthsMax <= 36 &&
+      data.quotaTotal is number && data.quotaTotal >= 0 && data.quotaTotal <= 1000 &&
+      data.quotaRemaining is number && data.quotaRemaining >= 0 && data.quotaRemaining <= 1000 &&
+      (!('highlights' in data) || (data.highlights is list && data.highlights.size() <= 8)) &&
+      (!('isFeatured' in data) || data.isFeatured is bool) &&
+      data.active is bool &&
+      data.updatedByUid is string && data.updatedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUmrahBookingCore(data, bookingId) {
+      return data.id is string && data.id == bookingId &&
+      data.bookingCode is string && data.bookingCode.size() >= 4 && data.bookingCode.size() <= 32 &&
+      data.pilgrimUid is string && data.pilgrimUid.size() >= 1 && data.pilgrimUid.size() <= 128 &&
+      data.pilgrimName is string && data.pilgrimName.size() >= 1 && data.pilgrimName.size() <= 80 &&
+      data.pilgrimEmail is string && data.pilgrimEmail.size() <= 160 &&
+      data.pilgrimPhone is string && data.pilgrimPhone.size() <= 32 &&
+      data.packageId is string && isValidId(data.packageId) && data.packageId.size() <= 64 &&
+      data.packageCode is string && data.packageCode.size() <= 32 &&
+      data.packageTitle is string && data.packageTitle.size() >= 1 && data.packageTitle.size() <= 120 &&
+      data.packageType in ['REGULER', 'PLUS_WISATA', 'VIP_RAMADHAN', 'PRIVATE_KELUARGA', 'HAJI_KHUSUS'] &&
+      data.roomType in ['QUAD', 'TRIPLE', 'DOUBLE'] &&
+      data.paxCount is number && data.paxCount >= 1 && data.paxCount <= 12 &&
+      data.bookingStatus in ['BOOKED', 'WAITING_DOCS', 'READY_TO_DEPART', 'DEPARTED', 'COMPLETED', 'CANCELED'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUmrahBookingPayment(data) {
+      return data.totalPriceIdr is number && data.totalPriceIdr >= 0 && data.totalPriceIdr <= 10000000000 &&
+      data.dpAmountIdr is number && data.dpAmountIdr >= 0 && data.dpAmountIdr <= 10000000000 &&
+      data.paidAmountIdr is number && data.paidAmountIdr >= 0 && data.paidAmountIdr <= 10000000000 &&
+      data.remainingAmountIdr is number && data.remainingAmountIdr >= 0 && data.remainingAmountIdr <= 10000000000 &&
+      data.installmentPlanType in ['FULL', 'DP_CICILAN'] &&
+      data.installmentTargetCount is number && data.installmentTargetCount >= 1 && data.installmentTargetCount <= 36 &&
+      data.paidInstallmentCount is number && data.paidInstallmentCount >= 0 && data.paidInstallmentCount <= 36 &&
+      data.nextDueDateLabel is string && data.nextDueDateLabel.size() <= 40 &&
+      data.paymentStatus in ['UNPAID', 'PENDING_VERIFICATION', 'DP_PAID', 'INSTALLMENT', 'PAID_FULL', 'CANCELED'] &&
+      data.paymentMethod is string && data.paymentMethod.size() <= 60 &&
+      data.reportedPaymentAmountIdr is number && data.reportedPaymentAmountIdr >= 0 && data.reportedPaymentAmountIdr <= 10000000000 &&
+      data.paymentProofNote is string && data.paymentProofNote.size() <= 240 &&
+      data.paymentVerifiedNote is string && data.paymentVerifiedNote.size() <= 240;
+    }
+
+    function isValidUmrahBookingDocs(data) {
+      return data.passportStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+      data.passportNumber is string && data.passportNumber.size() <= 32 &&
+      data.passportExpiryLabel is string && data.passportExpiryLabel.size() <= 32 &&
+      data.visaStatus in ['NOT_APPLIED', 'PROCESSING', 'ISSUED', 'REJECTED'] &&
+      data.visaNumber is string && data.visaNumber.size() <= 40 &&
+      data.vaccineStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+      data.vaccineTypeNote is string && data.vaccineTypeNote.size() <= 80 &&
+      data.ktpKkStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+      data.photoStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+      data.manasikEquipmentReady is bool &&
+      data.documentAdminNote is string && data.documentAdminNote.size() <= 300 &&
+      data.pilgrimNote is string && data.pilgrimNote.size() <= 240 &&
+      data.adminNotes is string && data.adminNotes.size() <= 300;
+    }
+
+    function isValidUmrahBookingTravel(data) {
+      return data.kloterCode is string && data.kloterCode.size() <= 32 &&
+      data.linkedRoomId is string && data.linkedRoomId.size() <= 32 &&
+      data.departureDateLabel is string && data.departureDateLabel.size() <= 40 &&
+      data.returnDateLabel is string && data.returnDateLabel.size() <= 40 &&
+      data.departureAirport is string && data.departureAirport.size() <= 120 &&
+      data.gatheringTimeLabel is string && data.gatheringTimeLabel.size() <= 80 &&
+      data.hotelMakkah is string && data.hotelMakkah.size() <= 120 &&
+      data.hotelMadinah is string && data.hotelMadinah.size() <= 120 &&
+      data.mutawwifName is string && data.mutawwifName.size() <= 80 &&
+      data.ticketStatus in ['NOT_ISSUED', 'BOOKED_PNR', 'ISSUED'] &&
+      data.airlineName is string && data.airlineName.size() <= 80 &&
+      data.bookingPnrCode is string && data.bookingPnrCode.size() <= 24 &&
+      data.flightNumberOut is string && data.flightNumberOut.size() <= 24 &&
+      data.flightNumberReturn is string && data.flightNumberReturn.size() <= 24 &&
+      data.ticketNumber is string && data.ticketNumber.size() <= 40 &&
+      data.seatNumber is string && data.seatNumber.size() <= 24;
+    }
+
+    function isPilgrimDocStatusTransitionValid(inc, ex) {
+      return (inc.passportStatus in ['MISSING', 'SUBMITTED'] || inc.passportStatus == ex.passportStatus) &&
+        (inc.vaccineStatus in ['MISSING', 'SUBMITTED'] || inc.vaccineStatus == ex.vaccineStatus) &&
+        (inc.ktpKkStatus in ['MISSING', 'SUBMITTED'] || inc.ktpKkStatus == ex.ktpKkStatus) &&
+        (inc.photoStatus in ['MISSING', 'SUBMITTED'] || inc.photoStatus == ex.photoStatus);
+    }
+
+    function isValidPilgrimUmrahPaymentUpdate(inc) {
+      return inc.paymentMethod is string && inc.paymentMethod.size() <= 60 &&
+        inc.reportedPaymentAmountIdr is number && inc.reportedPaymentAmountIdr >= 1 && inc.reportedPaymentAmountIdr <= 10000000000 &&
+        inc.paymentProofNote is string && inc.paymentProofNote.size() >= 3 && inc.paymentProofNote.size() <= 240 &&
+        inc.paymentStatus == 'PENDING_VERIFICATION' &&
+        inc.pilgrimNote is string && inc.pilgrimNote.size() <= 240;
+    }
+
+    function isValidPilgrimUmrahDocsUpdate(inc, ex) {
+      return inc.pilgrimPhone is string && inc.pilgrimPhone.size() <= 32 &&
+        inc.passportStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+        inc.passportNumber is string && inc.passportNumber.size() <= 32 &&
+        inc.passportExpiryLabel is string && inc.passportExpiryLabel.size() <= 32 &&
+        inc.vaccineStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+        inc.vaccineTypeNote is string && inc.vaccineTypeNote.size() <= 80 &&
+        inc.ktpKkStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+        inc.photoStatus in ['MISSING', 'SUBMITTED', 'VERIFIED', 'ISSUE'] &&
+        inc.manasikEquipmentReady is bool &&
+        inc.pilgrimNote is string && inc.pilgrimNote.size() <= 240 &&
+        isPilgrimDocStatusTransitionValid(inc, ex);
+    }
+
+    function isValidUmrahBooking(data, bookingId) {
+      return data.keys().size() == 57 &&
+      isValidUmrahBookingCore(data, bookingId) &&
+      isValidUmrahBookingPayment(data) &&
+      isValidUmrahBookingDocs(data) &&
+      isValidUmrahBookingTravel(data);
+    }
+
     // Owner-Only Private User Profile (PII isolated, plus Admin Backend read)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdminEmail();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasTravelPerm('convoyMonitor'));
+      allow list: if hasTravelPerm('convoyMonitor');
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserPrivateProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
@@ -1023,10 +1614,10 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /trips/{tripId} {
-        allow get: if isValidId(userId) && isValidId(tripId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(tripId) && (isOwner(userId) || hasTravelPerm('convoyMonitor'));
         allow list: if isValidId(userId) && (
           (isOwner(userId) && resource.data.ownerUid == request.auth.uid) ||
-          isAdminEmail()
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isValidId(userId) && isValidId(tripId) && isOwner(userId) &&
           isValidTripRecord(incoming(), userId) &&
@@ -1035,10 +1626,10 @@ service cloud.firestore {
       }
 
       match /manasik/{guideId} {
-        allow get: if isValidId(userId) && guideId in ['umrah', 'haji'] && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && guideId in ['umrah', 'haji'] && (isOwner(userId) || hasTravelPerm('convoyMonitor'));
         allow list: if isValidId(userId) && (
           (isOwner(userId) && resource.data.ownerUid == request.auth.uid) ||
-          isAdminEmail()
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isValidId(userId) && guideId in ['umrah', 'haji'] && isOwner(userId) &&
           isValidManasikProgress(incoming(), userId, guideId) &&
@@ -1053,11 +1644,11 @@ service cloud.firestore {
       }
     }
 
-    // Server-Protected User Subscriptions (Readable by owner or Admin, writable strictly by Admin)
+    // Server-Protected User Subscriptions (Readable by owner or Admin, writable strictly by Admin/convoyMonitor)
     match /subscriptions/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdminEmail();
-      allow create, update: if isValidId(userId) && isAdmin() &&
+      allow get: if isValidId(userId) && (isOwner(userId) || hasTravelPerm('convoyMonitor'));
+      allow list: if hasTravelPerm('convoyMonitor');
+      allow create, update: if isValidId(userId) && hasTravelPerm('convoyMonitor') &&
         isValidUserSubscription(incoming(), userId) &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time;
@@ -1067,11 +1658,11 @@ service cloud.firestore {
     // Monthly Room Creation Usage Counter ({uid}_{YYYY-MM})
     match /room_creation_usage/{usageId} {
       allow get: if isValidUsageId(usageId) && isSignedIn() && (
-        isAdmin() ||
+        hasTravelPerm('convoyMonitor') ||
         (usageId.size() > request.auth.uid.size() &&
           usageId[0:request.auth.uid.size() + 1] == request.auth.uid + '_')
       );
-      allow list: if isAdminEmail();
+      allow list: if hasTravelPerm('convoyMonitor');
       allow create: if isValidUsageId(usageId) && isSignedIn() &&
         (isAdmin() || isRegisteredTourLeader()) &&
         isValidRoomCreationUsage(incoming(), usageId) &&
@@ -1099,13 +1690,13 @@ service cloud.firestore {
       allow delete: if isValidUsageId(usageId) && isAdmin();
     }
 
-    // Global App Settings managed by Admin Backend
+    // Global App Settings managed by Super Admin or Admin Travel with featureVisibility permission
     match /app_config/{configId} {
       allow get: if isValidId(configId) && configId == 'global';
-      allow create: if isValidId(configId) && isAdmin() &&
+      allow create: if isValidId(configId) && hasTravelPerm('featureVisibility') &&
         isValidGlobalAppConfig(incoming(), configId) &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(configId) && isAdmin() &&
+      allow update: if isValidId(configId) && hasTravelPerm('featureVisibility') &&
         isValidGlobalAppConfig(incoming(), configId) &&
         incoming().configId == existing().configId &&
         incoming().updatedAt == request.time;
@@ -1114,28 +1705,28 @@ service cloud.firestore {
 
     // Real-time User Online & Traveling Presence Heartbeat
     match /presence/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdminEmail();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasTravelPerm('convoyMonitor'));
+      allow list: if hasTravelPerm('convoyMonitor');
       allow create, update: if isValidId(userId) && isOwner(userId) &&
         isValidUserPresence(incoming(), userId) &&
         incoming().lastSeenAt == request.time;
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
-    // Explicit Admin Operators Allowlist
+    // Explicit Primary Super Admin Operators Allowlist (Managed strictly by Primary Super Admin)
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isAdminEmail();
-      allow create, update: if isValidId(adminId) && isAdmin() &&
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isPrimarySuperAdmin());
+      allow list: if isPrimarySuperAdmin();
+      allow create, update: if isValidId(adminId) && isPrimarySuperAdmin() &&
         isValidAdminEntry(incoming(), adminId) &&
         incoming().grantedAt == request.time;
-      allow delete: if isValidId(adminId) && isAdmin();
+      allow delete: if isValidId(adminId) && isPrimarySuperAdmin();
     }
 
     // Admin-only Registered Tour Leaders Directory (PII-isolated)
     match /tour_leaders/{leaderId} {
       allow get: if isValidSha256Hex(leaderId) && isAdmin();
-      allow list: if isAdminEmail();
+      allow list: if isAdmin();
       allow create: if isValidSha256Hex(leaderId) && isAdmin() &&
         isValidTourLeader(incoming(), leaderId) &&
         incoming().createdAt == request.time &&
@@ -1151,11 +1742,76 @@ service cloud.firestore {
     // PII-free SHA-256 Email Hash Allowlist for Tour Leader Eligibility Checks
     match /tour_leader_hashes/{emailHash} {
       allow get: if isSignedIn() && isValidSha256Hex(emailHash);
-      allow list: if isAdminEmail();
+      allow list: if isAdmin();
       allow create, update: if isValidSha256Hex(emailHash) && isAdmin() &&
         isValidTourLeaderHash(incoming(), emailHash) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidSha256Hex(emailHash) && isAdmin();
+    }
+
+    // Multi-Role Staff Access Directory (MUTAWWIF, ADMIN_TRAVEL, CO_SUPER_ADMIN - Admin PII-isolated)
+    match /staff_access/{accessId} {
+      allow get: if isValidSha256Hex(accessId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidSha256Hex(accessId) &&
+        isValidStaffAccess(incoming(), accessId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isPrimarySuperAdmin() ||
+          (isCoSuperAdmin() && incoming().role in ['MUTAWWIF', 'ADMIN_TRAVEL'])
+        );
+      allow update: if isValidSha256Hex(accessId) &&
+        isValidStaffAccess(incoming(), accessId) &&
+        incoming().id == existing().id &&
+        incoming().email.lower() == existing().email.lower() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isPrimarySuperAdmin() ||
+          (
+            isCoSuperAdmin() &&
+            existing().role in ['MUTAWWIF', 'ADMIN_TRAVEL'] &&
+            incoming().role in ['MUTAWWIF', 'ADMIN_TRAVEL']
+          )
+        );
+      allow delete: if isValidSha256Hex(accessId) && (
+        isPrimarySuperAdmin() ||
+        (isCoSuperAdmin() && existing().role in ['MUTAWWIF', 'ADMIN_TRAVEL'])
+      );
+    }
+
+    // PII-free SHA-256 Email Hash Permissions Mirror for Fast Role & Permission Enforcement
+    match /staff_access_hashes/{emailHash} {
+      allow get: if isValidSha256Hex(emailHash) && (
+        isAdmin() ||
+        (hasVerifiedTokenEmail() && callerEmailHash() == emailHash)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidSha256Hex(emailHash) &&
+        isValidStaffAccessHash(incoming(), emailHash) &&
+        incoming().updatedAt == request.time &&
+        (
+          isPrimarySuperAdmin() ||
+          (isCoSuperAdmin() && incoming().role in ['MUTAWWIF', 'ADMIN_TRAVEL'])
+        );
+      allow update: if isValidSha256Hex(emailHash) &&
+        isValidStaffAccessHash(incoming(), emailHash) &&
+        incoming().emailHash == existing().emailHash &&
+        incoming().updatedAt == request.time &&
+        (
+          isPrimarySuperAdmin() ||
+          (
+            isCoSuperAdmin() &&
+            existing().role in ['MUTAWWIF', 'ADMIN_TRAVEL'] &&
+            incoming().role in ['MUTAWWIF', 'ADMIN_TRAVEL']
+          )
+        );
+      allow delete: if isValidSha256Hex(emailHash) &&
+        emailHash != primaryAdminEmailHash() && (
+        isPrimarySuperAdmin() ||
+        (isCoSuperAdmin() && existing().role in ['MUTAWWIF', 'ADMIN_TRAVEL'])
+      );
     }
 
     // Personal Family Invite Links issued by a single joined jamaah/leader
@@ -1164,7 +1820,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         resource.data.targetUid == request.auth.uid ||
         resource.data.claimedByUid == request.auth.uid ||
-        isAdminEmail()
+        hasTravelPerm('convoyMonitor')
       );
       allow create: if isSignedIn() &&
         isValidFamilyInviteCode(inviteCode) &&
@@ -1216,8 +1872,8 @@ service cloud.firestore {
 
     // Redeemed Family Monitoring Grants (binds 1 family account to 1 targetUid in 1 room)
     match /family_grants/{familyUid} {
-      allow get: if isValidId(familyUid) && (isOwner(familyUid) || isAdmin());
-      allow list: if isAdminEmail();
+      allow get: if isValidId(familyUid) && (isOwner(familyUid) || hasTravelPerm('convoyMonitor'));
+      allow list: if hasTravelPerm('convoyMonitor');
       allow create: if isValidId(familyUid) && isOwner(familyUid) &&
         isValidFamilyGrant(incoming(), familyUid) &&
         incoming().active == true &&
@@ -1256,7 +1912,7 @@ service cloud.firestore {
     // Minimal non-PII pre-join room verification metadata
     match /room_join_meta/{roomId} {
       allow get: if isSignedIn() && isValidRoomId(roomId);
-      allow list: if isAdminEmail();
+      allow list: if hasTravelPerm('convoyMonitor');
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
         (isAdmin() || isRegisteredTourLeader() || isRoomLeader(roomId)) &&
         isValidRoomJoinMeta(incoming(), roomId) &&
@@ -1267,14 +1923,14 @@ service cloud.firestore {
         incoming().roomId == existing().roomId &&
         incoming().leaderUid == existing().leaderUid &&
         incoming().updatedAt == request.time &&
-        (existing().leaderUid == request.auth.uid || isAdmin());
+        (existing().leaderUid == request.auth.uid || hasTravelPerm('convoyMonitor'));
       allow delete: if isValidRoomId(roomId) && isAdmin();
     }
 
     // Shared Convoy Rooms
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidRoomId(roomId) && canReadRoom(roomId);
-      allow list: if isAdminEmail() || (isSignedIn() && resource.data.leaderUid == request.auth.uid);
+      allow list: if (isSignedIn() && resource.data.leaderUid == request.auth.uid) || hasTravelPerm('convoyMonitor');
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
         isAdmin() &&
         isValidConvoyRoom(incoming(), roomId) &&
@@ -1508,7 +2164,7 @@ service cloud.firestore {
               )
             )
           ) ||
-          (isAdmin() && isValidConvoyRoom(incoming(), roomId))
+          (hasTravelPerm('convoyMonitor') && isValidConvoyRoom(incoming(), roomId))
         );
       allow delete: if isValidRoomId(roomId) && isAdmin();
 
@@ -1517,15 +2173,15 @@ service cloud.firestore {
           request.auth.uid == memberId ||
           isRoomMember(roomId) ||
           isRoomLeader(roomId) ||
-          isAdmin() ||
+          hasTravelPerm('convoyMonitor') ||
           hasActiveFamilyGrantFor(roomId, memberId)
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isAdmin() ||
           (
             resource.data.roomId == roomId &&
             (isRoomMember(roomId) || isRoomLeader(roomId))
-          )
+          ) ||
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           request.auth.uid == memberId &&
@@ -1570,17 +2226,17 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['isSweeper', 'updatedAt']) &&
               isEffectiveRoomLeader(roomId)
             ) ||
-            isAdmin()
+            hasTravelPerm('convoyMonitor')
           );
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
-          (request.auth.uid == memberId || isRoomLeader(roomId) || isAdmin());
+          (request.auth.uid == memberId || isRoomLeader(roomId) || hasTravelPerm('convoyMonitor'));
       }
 
       match /checkpoints/{checkpointId} {
         allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) && canReadRoom(roomId);
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isAdmin() ||
-          (resource.data.roomId == roomId && canReadRoom(roomId))
+          (resource.data.roomId == roomId && canReadRoom(roomId)) ||
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(checkpointId) &&
           isValidRoomCheckpoint(incoming(), roomId) &&
@@ -1594,8 +2250,8 @@ service cloud.firestore {
       match /activities/{activityId} {
         allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) && canReadRoom(roomId);
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isAdmin() ||
-          (resource.data.roomId == roomId && canReadRoom(roomId))
+          (resource.data.roomId == roomId && canReadRoom(roomId)) ||
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(activityId) &&
           isValidRoomActivity(incoming(), roomId, activityId) &&
@@ -1630,15 +2286,15 @@ service cloud.firestore {
           request.auth.uid == memberId ||
           isRoomMember(roomId) ||
           isRoomLeader(roomId) ||
-          isAdmin() ||
+          hasTravelPerm('convoyMonitor') ||
           hasActiveFamilyGrantFor(roomId, memberId)
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isAdmin() ||
           (
             resource.data.roomId == roomId &&
             (isRoomMember(roomId) || isRoomLeader(roomId))
-          )
+          ) ||
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(memberId) &&
           request.auth.uid == memberId &&
@@ -1668,14 +2324,14 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && (
           isRoomMember(roomId) ||
           isRoomLeader(roomId) ||
-          isAdmin()
+          hasTravelPerm('convoyMonitor')
         );
         allow list: if isSignedIn() && isValidRoomId(roomId) && (
-          isAdmin() ||
           (
             resource.data.roomId == roomId &&
             (isRoomMember(roomId) || isRoomLeader(roomId))
-          )
+          ) ||
+          hasTravelPerm('convoyMonitor')
         );
         allow create: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) &&
           isValidRoomMessage(incoming(), roomId) &&
@@ -1684,6 +2340,226 @@ service cloud.firestore {
           (isRoomMember(roomId) || isRoomLeader(roomId) || isAdmin()) &&
           (incoming().type != 'BROADCAST' || isEffectiveRoomLeader(roomId) || isAdmin());
       }
+    }
+
+    // Toko Safar Products (Hajj/Umrah Gear, Oleh-Oleh, & International Roaming)
+    match /store_products/{productId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(productId) && hasTravelPerm('storeCatalog') &&
+        isValidStoreProduct(incoming(), productId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(productId) && hasTravelPerm('storeCatalog') &&
+        isValidStoreProduct(incoming(), productId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && hasTravelPerm('storeCatalog');
+    }
+
+    // Toko Safar Discount & Promo Codes
+    match /store_discounts/{discountId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidPromoCodeId(discountId) && hasTravelPerm('storeCatalog') &&
+        isValidStoreDiscount(incoming(), discountId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidPromoCodeId(discountId) && hasTravelPerm('storeCatalog') &&
+        isValidStoreDiscount(incoming(), discountId) &&
+        incoming().id == existing().id &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidPromoCodeId(discountId) && hasTravelPerm('storeCatalog');
+    }
+
+    // Toko Safar Orders (Buyer-owned PII, Admin/Admin Travel fulfillment & shipping/roaming control)
+    match /store_orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        existing().buyerUid == request.auth.uid || hasTravelPerm('storeOrders')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        hasTravelPerm('storeOrders')
+      );
+      allow create: if isSignedIn() && isValidId(orderId) &&
+        isValidStoreOrder(incoming(), orderId) &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().orderStatus == 'PENDING_PAYMENT' &&
+        (!('trackingNumber' in incoming()) || incoming().trackingNumber == '') &&
+        (!('roamingActivationCode' in incoming()) || incoming().roamingActivationCode == '') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(orderId) &&
+        isValidStoreOrder(incoming(), orderId) &&
+        incoming().id == existing().id &&
+        incoming().orderCode == existing().orderCode &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          hasTravelPerm('storeOrders') ||
+          (
+            existing().buyerUid == request.auth.uid &&
+            (
+              (
+                existing().orderStatus in ['PENDING_PAYMENT', 'PAID'] &&
+                incoming().orderStatus == 'CANCELED' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'buyerNote', 'updatedAt'])
+              ) ||
+              (
+                existing().orderStatus in ['SHIPPED', 'ACTIVATED'] &&
+                incoming().orderStatus == 'COMPLETED' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+              ) ||
+              (
+                existing().orderStatus == 'PENDING_PAYMENT' &&
+                incoming().orderStatus == 'PENDING_PAYMENT' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['paymentProofNote', 'paymentMethod', 'buyerNote', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Toko Safar Global Settings & Courier Shipping Rates
+    match /store_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'config';
+      allow create: if isSignedIn() && settingId == 'config' && hasTravelPerm('storeCatalog') &&
+        isValidStoreSettings(incoming(), settingId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && settingId == 'config' && hasTravelPerm('storeCatalog') &&
+        isValidStoreSettings(incoming(), settingId) &&
+        incoming().settingId == existing().settingId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Umrah Packages Catalog (Managed by Super Admin, Co Super Admin, or Admin Travel with umrahPackages permission)
+    match /umrah_packages/{packageId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(packageId) && hasTravelPerm('umrahPackages') &&
+        isValidUmrahPackage(incoming(), packageId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(packageId) && hasTravelPerm('umrahPackages') &&
+        isValidUmrahPackage(incoming(), packageId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(packageId) && hasTravelPerm('umrahPackages');
+    }
+
+    // Pilgrim Umrah Bookings (Owner-isolated PII, DP/installment, docs/visa/vaccine, departure & tickets)
+    match /umrah_bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (
+        existing().pilgrimUid == request.auth.uid || hasTravelPerm('umrahBookings')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.pilgrimUid == request.auth.uid ||
+        hasTravelPerm('umrahBookings')
+      );
+      allow create: if isSignedIn() && isValidId(bookingId) &&
+        isValidUmrahBooking(incoming(), bookingId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().pilgrimUid == request.auth.uid &&
+            incoming().paidAmountIdr == 0 &&
+            incoming().remainingAmountIdr == incoming().totalPriceIdr &&
+            incoming().paidInstallmentCount == 0 &&
+            (
+              incoming().paymentStatus == 'UNPAID' ||
+              (
+                incoming().paymentStatus == 'PENDING_VERIFICATION' &&
+                incoming().reportedPaymentAmountIdr >= 1 &&
+                incoming().paymentProofNote.size() >= 3
+              )
+            ) &&
+            incoming().bookingStatus == 'BOOKED' &&
+            incoming().passportStatus in ['MISSING', 'SUBMITTED'] &&
+            incoming().vaccineStatus in ['MISSING', 'SUBMITTED'] &&
+            incoming().ktpKkStatus in ['MISSING', 'SUBMITTED'] &&
+            incoming().photoStatus in ['MISSING', 'SUBMITTED'] &&
+            incoming().visaStatus == 'NOT_APPLIED' &&
+            incoming().ticketStatus == 'NOT_ISSUED' &&
+            incoming().visaNumber == '' &&
+            incoming().bookingPnrCode == '' &&
+            incoming().ticketNumber == ''
+          ) ||
+          hasTravelPerm('umrahBookings')
+        );
+      allow update: if isSignedIn() && isValidId(bookingId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().pilgrimUid == request.auth.uid &&
+            (
+              (
+                existing().paidAmountIdr == 0 &&
+                existing().bookingStatus in ['BOOKED', 'WAITING_DOCS'] &&
+                incoming().bookingStatus == 'CANCELED' &&
+                incoming().paymentStatus == 'CANCELED' &&
+                incoming().pilgrimNote is string && incoming().pilgrimNote.size() <= 240 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'bookingStatus',
+                  'paymentStatus',
+                  'pilgrimNote',
+                  'updatedAt'
+                ])
+              ) ||
+              (
+                existing().paymentStatus != 'PAID_FULL' &&
+                existing().bookingStatus != 'CANCELED' &&
+                isValidPilgrimUmrahPaymentUpdate(incoming()) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paymentMethod',
+                  'reportedPaymentAmountIdr',
+                  'paymentProofNote',
+                  'paymentStatus',
+                  'pilgrimNote',
+                  'updatedAt'
+                ])
+              ) ||
+              (
+                existing().bookingStatus != 'CANCELED' &&
+                isValidPilgrimUmrahDocsUpdate(incoming(), existing()) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'pilgrimPhone',
+                  'passportStatus',
+                  'passportNumber',
+                  'passportExpiryLabel',
+                  'vaccineStatus',
+                  'vaccineTypeNote',
+                  'ktpKkStatus',
+                  'photoStatus',
+                  'manasikEquipmentReady',
+                  'pilgrimNote',
+                  'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            hasTravelPerm('umrahBookings') &&
+            isValidUmrahBooking(incoming(), bookingId) &&
+            incoming().id == existing().id &&
+            incoming().bookingCode == existing().bookingCode &&
+            incoming().pilgrimUid == existing().pilgrimUid &&
+            incoming().createdAt == existing().createdAt
+          )
+        );
+      allow delete: if isValidId(bookingId) && isAdmin();
     }
   }
 }

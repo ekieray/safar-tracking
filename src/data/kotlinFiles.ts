@@ -8,8 +8,17 @@ import liveTrackingMapKt from '../../android/app/src/main/java/com/konvoiku/tour
 import tripHistoryKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/TripHistoryScreen.kt?raw';
 import tripDetailKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/TripDetailScreen.kt?raw';
 import manasikGuideKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/ManasikGuideScreen.kt?raw';
+import manasikChatbotKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/ManasikChatbotScreen.kt?raw';
+import familyMonitorKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/FamilyMonitorScreen.kt?raw';
 import aboutAppKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/AboutAppScreen.kt?raw';
 import adminBackendKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/AdminBackendScreen.kt?raw';
+import adminTravelBackendKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/AdminTravelBackendScreen.kt?raw';
+import safarStoreKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/SafarStoreScreen.kt?raw';
+import umrahBookingKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/screens/UmrahBookingScreen.kt?raw';
+import adminStoreBackendPanelKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/AdminStoreBackendPanel.kt?raw';
+import adminUmrahBackendPanelKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/AdminUmrahBackendPanel.kt?raw';
+import alertNotificationOverlaysKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/AlertNotificationOverlays.kt?raw';
+import subscriptionPlansDialogKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/SubscriptionPlansDialog.kt?raw';
 import tripSummaryCardRendererKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/TripSummaryCardRenderer.kt?raw';
 import touringAtmosphereKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/TouringAtmosphereBackground.kt?raw';
 import navGraphKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/navigation/ConvoyNavGraph.kt?raw';
@@ -18,10 +27,15 @@ import tomTomConvoyMapKt from '../../android/app/src/main/java/com/konvoiku/tour
 import viewModelKt from '../../android/app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyViewModel.kt?raw';
 import modelsKt from '../../android/app/src/main/java/com/konvoiku/touring/model/ConvoyModels.kt?raw';
 import geoUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/GeoUtils.kt?raw';
+import timezoneClockUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/TimezoneClockUtils.kt?raw';
 import gpsLocationTrackerKt from '../../android/app/src/main/java/com/konvoiku/touring/location/GpsLocationTracker.kt?raw';
+import safarBackgroundServiceKt from '../../android/app/src/main/java/com/konvoiku/touring/location/SafarBackgroundService.kt?raw';
 import firestoreConvoyRepositoryKt from '../../android/app/src/main/java/com/konvoiku/touring/data/FirestoreConvoyRepository.kt?raw';
+import liveRadioClientKt from '../../android/app/src/main/java/com/konvoiku/touring/data/LiveRadioClient.kt?raw';
+import localBrowserGoogleAuthServerKt from '../../android/app/src/main/java/com/konvoiku/touring/data/LocalBrowserGoogleAuthServer.kt?raw';
 import tomTomApiServiceKt from '../../android/app/src/main/java/com/konvoiku/touring/data/TomTomApiService.kt?raw';
 import manasikGuideDataKt from '../../android/app/src/main/java/com/konvoiku/touring/data/ManasikGuideData.kt?raw';
+import prayerLibraryDataKt from '../../android/app/src/main/java/com/konvoiku/touring/data/PrayerLibraryData.kt?raw';
 import themeKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/theme/Theme.kt?raw';
 import mainActivityKt from '../../android/app/src/main/java/com/konvoiku/touring/MainActivity.kt?raw';
 import settingsGradleKts from '../../android/settings.gradle.kts?raw';
@@ -138,6 +152,22 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     code: manasikGuideKt,
   },
   {
+    id: 'ai_assistant',
+    name: 'ManasikChatbotScreen.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/screens/ManasikChatbotScreen.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'ai_assistant',
+    code: manasikChatbotKt,
+  },
+  {
+    id: 'family_monitor',
+    name: 'FamilyMonitorScreen.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/screens/FamilyMonitorScreen.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'family_monitor',
+    code: familyMonitorKt,
+  },
+  {
     id: 'about_app',
     name: 'AboutAppScreen.kt',
     path: 'app/src/main/java/com/konvoiku/touring/ui/screens/AboutAppScreen.kt',
@@ -152,6 +182,46 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     category: 'Layar Compose',
     linkedRoute: 'admin_backend',
     code: adminBackendKt,
+  },
+  {
+    id: 'admin_travel_backend',
+    name: 'AdminTravelBackendScreen.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/screens/AdminTravelBackendScreen.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'admin_travel_backend',
+    code: adminTravelBackendKt,
+  },
+  {
+    id: 'safar_store',
+    name: 'SafarStoreScreen.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/screens/SafarStoreScreen.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'toko_safar',
+    code: safarStoreKt,
+  },
+  {
+    id: 'admin_store_panel',
+    name: 'AdminStoreBackendPanel.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/components/AdminStoreBackendPanel.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'admin_backend',
+    code: adminStoreBackendPanelKt,
+  },
+  {
+    id: 'umrah_booking',
+    name: 'UmrahBookingScreen.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/screens/UmrahBookingScreen.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'umrah_booking',
+    code: umrahBookingKt,
+  },
+  {
+    id: 'admin_umrah_panel',
+    name: 'AdminUmrahBackendPanel.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/components/AdminUmrahBackendPanel.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'admin_backend',
+    code: adminUmrahBackendPanelKt,
   },
   {
     id: 'convoy_avatar',
@@ -175,6 +245,20 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     category: 'Layar Compose',
     linkedRoute: 'role_selection',
     code: touringAtmosphereKt,
+  },
+  {
+    id: 'alert_notification_overlays',
+    name: 'AlertNotificationOverlays.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/components/AlertNotificationOverlays.kt',
+    category: 'Layar Compose',
+    code: alertNotificationOverlaysKt,
+  },
+  {
+    id: 'subscription_plans_dialog',
+    name: 'SubscriptionPlansDialog.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/components/SubscriptionPlansDialog.kt',
+    category: 'Layar Compose',
+    code: subscriptionPlansDialogKt,
   },
   {
     id: 'nav_graph',
@@ -205,6 +289,13 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     code: geoUtilsKt,
   },
   {
+    id: 'timezone_clock_utils',
+    name: 'TimezoneClockUtils.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/util/TimezoneClockUtils.kt',
+    category: 'Navigasi & State',
+    code: timezoneClockUtilsKt,
+  },
+  {
     id: 'gps_tracker',
     name: 'GpsLocationTracker.kt',
     path: 'app/src/main/java/com/konvoiku/touring/location/GpsLocationTracker.kt',
@@ -212,11 +303,32 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     code: gpsLocationTrackerKt,
   },
   {
+    id: 'safar_background_service',
+    name: 'SafarBackgroundService.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/location/SafarBackgroundService.kt',
+    category: 'Navigasi & State',
+    code: safarBackgroundServiceKt,
+  },
+  {
     id: 'firestore_repo',
     name: 'FirestoreConvoyRepository.kt',
     path: 'app/src/main/java/com/konvoiku/touring/data/FirestoreConvoyRepository.kt',
     category: 'Navigasi & State',
     code: firestoreConvoyRepositoryKt,
+  },
+  {
+    id: 'live_radio_client',
+    name: 'LiveRadioClient.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/data/LiveRadioClient.kt',
+    category: 'Navigasi & State',
+    code: liveRadioClientKt,
+  },
+  {
+    id: 'local_browser_google_auth_server',
+    name: 'LocalBrowserGoogleAuthServer.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/data/LocalBrowserGoogleAuthServer.kt',
+    category: 'Navigasi & State',
+    code: localBrowserGoogleAuthServerKt,
   },
   {
     id: 'tomtom_api_service',
@@ -232,6 +344,14 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     category: 'Navigasi & State',
     linkedRoute: 'manasik_guide',
     code: manasikGuideDataKt,
+  },
+  {
+    id: 'prayer_library_data',
+    name: 'PrayerLibraryData.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/data/PrayerLibraryData.kt',
+    category: 'Navigasi & State',
+    linkedRoute: 'manasik_guide',
+    code: prayerLibraryDataKt,
   },
   {
     id: 'theme',

@@ -15,6 +15,7 @@ export type ScreenRoute =
   | 'role_selection'
   | 'customize_profile'
   | 'admin_backend'
+  | 'admin_travel_backend'
   | 'vehicle_profile'
   | 'tour_leader'
   | 'join_tour'
@@ -24,6 +25,8 @@ export type ScreenRoute =
   | 'manasik_guide'
   | 'ai_assistant'
   | 'family_monitor'
+  | 'toko_safar'
+  | 'umrah_booking'
   | 'about_app';
 
 export type AvatarPreset =
@@ -302,17 +305,48 @@ export interface GlobalAppConfig {
   allowGuestMode: boolean;
   allowNewRooms: boolean;
   publicWebBaseUrl?: string;
+  hideStore?: boolean;
+  hideManasikGuide?: boolean;
+  hidePrayerGuide?: boolean;
+  hideManasikAssistant?: boolean;
+  hideTripHistory?: boolean;
+  hideUmrahBooking?: boolean;
   updatedByUid?: string;
   updatedAtLabel?: string;
 }
 
-export interface RegisteredTourLeader {
+export type StaffAccessRole = 'MUTAWWIF' | 'ADMIN_TRAVEL' | 'CO_SUPER_ADMIN';
+
+export type ResolvedStaffRole = 'SUPER_ADMIN' | StaffAccessRole | 'MEMBER';
+
+export interface AdminTravelPermissions {
+  umrahBookings: boolean;
+  umrahPackages: boolean;
+  storeOrders: boolean;
+  storeCatalog: boolean;
+  convoyMonitor: boolean;
+  featureVisibility: boolean;
+  canCreateRooms: boolean;
+}
+
+export interface StaffAccessEntry {
   id: string;
   email: string;
   label: string;
+  role: StaffAccessRole;
+  permissions: AdminTravelPermissions;
+  active: boolean;
   addedByUid: string;
   createdAtLabel: string;
   createdAtMs: number;
+  source?: 'STAFF_ACCESS' | 'LEGACY_MUTAWWIF';
+}
+
+export interface MyStaffAccessState {
+  role: ResolvedStaffRole;
+  active: boolean;
+  label: string;
+  permissions: AdminTravelPermissions;
 }
 
 export interface UserPresenceRecord {

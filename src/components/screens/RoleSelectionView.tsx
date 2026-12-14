@@ -4,18 +4,24 @@ import {
   BadgeCheck,
   BookOpen,
   BookOpenCheck,
+  Briefcase,
   Bus,
+  Calendar,
   CheckCircle2,
   ClipboardCheck,
+  CreditCard,
   Crown,
+  FileCheck2,
   Footprints,
   History,
   Info,
   Link2,
   LogOut,
   Megaphone,
+  Plane,
   RotateCcw,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   UserCog,
   Users,
@@ -24,7 +30,16 @@ import {
 } from 'lucide-react';
 import safarTrackingIcon from '../../assets/images/safar_tracking_icon_1795599322033.jpg';
 import { MANASIK_GUIDE_MAP } from '../../data/manasikGuideData';
+import { formatIdr } from '../../data/storeCatalogSeed';
+import {
+  computeUmrahReadiness,
+  UMRAH_PACKAGE_TYPE_LABELS,
+  UMRAH_PAYMENT_STATUS_META,
+  UMRAH_TICKET_STATUS_LABELS,
+  UMRAH_VISA_STATUS_LABELS,
+} from '../../data/umrahPackagesSeed';
 import { AuthProviderId, GlobalAppConfig, ManasikProgressState, PlanEntitlements, RoomActivityItem, RoomActivityMemberProgress, TourRoom, TripHistoryRecord, UserRole, UserSubscription, VehicleProfile } from '../../types/convoy';
+import { UmrahBooking } from '../../types/umrahBooking';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { DualTimezoneClockBar } from '../DualTimezoneClockBar';
 import {
@@ -46,12 +61,16 @@ interface RoleSelectionViewProps {
   isSigningIn?: boolean;
   globalConfig?: GlobalAppConfig;
   isAdminUser?: boolean;
+  isTravelAdmin?: boolean;
+  travelAdminPermCount?: number;
+  staffRoleBadge?: string;
   canCreateRoom?: boolean;
   isRegisteredLeaderUnverified?: boolean;
   onGoogleSignIn: () => void;
   onGoogleSignOut: () => void;
   onOpenCustomizeProfile: () => void;
   onOpenAdminBackend?: () => void;
+  onOpenAdminTravelBackend?: () => void;
   onSelectRole: (role: UserRole) => void;
   onResumeCurrentConvoy: () => void;
   onRepeatTour?: (trip: TripHistoryRecord) => void;
@@ -60,6 +79,9 @@ interface RoleSelectionViewProps {
   onOpenPrayerGuide?: () => void;
   onOpenRoomActivities?: () => void;
   onOpenAssistant?: () => void;
+  onOpenTokoSafar?: () => void;
+  myUmrahBooking?: UmrahBooking | null;
+  onOpenUmrahBooking?: (tab?: 'overview' | 'payment' | 'documents' | 'schedule') => void;
   manasikProgress?: ManasikProgressState;
   roomActivities?: RoomActivityItem[];
   roomActivityProgress?: Record<string, RoomActivityMemberProgress>;
@@ -94,12 +116,16 @@ export function RoleSelectionView({
   isSigningIn,
   globalConfig,
   isAdminUser = false,
+  isTravelAdmin = false,
+  travelAdminPermCount = 0,
+  staffRoleBadge,
   canCreateRoom = false,
   isRegisteredLeaderUnverified = false,
   onGoogleSignIn,
   onGoogleSignOut,
   onOpenCustomizeProfile,
   onOpenAdminBackend,
+  onOpenAdminTravelBackend,
   onSelectRole,
   onResumeCurrentConvoy,
   onRepeatTour,
@@ -108,6 +134,9 @@ export function RoleSelectionView({
   onOpenPrayerGuide,
   onOpenRoomActivities,
   onOpenAssistant,
+  onOpenTokoSafar,
+  myUmrahBooking = null,
+  onOpenUmrahBooking,
   manasikProgress,
   roomActivities = [],
   roomActivityProgress = {},
@@ -170,7 +199,17 @@ export function RoleSelectionView({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {onOpenManasikGuide && (
+          {onOpenTokoSafar && !globalConfig?.hideStore && (
+            <button
+              type="button"
+              onClick={onOpenTokoSafar}
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span>Toko</span>
+            </button>
+          )}
+          {onOpenManasikGuide && !globalConfig?.hideManasikGuide && (
             <button
               type="button"
               onClick={onOpenManasikGuide}
@@ -180,14 +219,16 @@ export function RoleSelectionView({
               <span>Manasik</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={onOpenTripHistory}
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/70 text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#D1FAE5] dark:hover:bg-[#065F46] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <History className="w-3.5 h-3.5 shrink-0" />
-            <span>Riwayat ({tripHistoryCount})</span>
-          </button>
+          {!globalConfig?.hideTripHistory && (
+            <button
+              type="button"
+              onClick={onOpenTripHistory}
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/70 text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#D1FAE5] dark:hover:bg-[#065F46] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span>({tripHistoryCount})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenAboutApp}
@@ -363,7 +404,169 @@ export function RoleSelectionView({
             </div>
           )}
 
-          {/* Admin Backend Console Quick Access */}
+          {/* Toko Safar & Kuota Roaming Card */}
+          {onOpenTokoSafar && !globalConfig?.hideStore && (
+            <button
+              type="button"
+              onClick={onOpenTokoSafar}
+              className="w-full text-left rounded-[20px] bg-gradient-to-r from-[#B45309] to-[#78350F] text-white border border-[#F59E0B]/45 p-4 shadow-sm flex items-center gap-3 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-[13px] bg-white/15 flex items-center justify-center shrink-0">
+                <ShoppingBag className="w-5 h-5 text-[#FDE68A]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold truncate">
+                  Toko Safar &amp; Kuota Roaming
+                </p>
+                <p className="text-[11px] text-[#FEF3C7] truncate">
+                  Oleh-oleh, Ihram/Mukena &amp; eSIM Arab Saudi / Global
+                </p>
+              </div>
+              <ArrowRight className="w-4 h-4 text-[#FDE68A] shrink-0" />
+            </button>
+          )}
+
+          {/* Flow Pemesanan Paket Umroh, Cicilan, Dokumen & Tiket Pesawat */}
+          {onOpenUmrahBooking && !globalConfig?.hideUmrahBooking && (
+            myUmrahBooking ? (() => {
+              const readiness = computeUmrahReadiness(myUmrahBooking);
+              return (
+                <div className="rounded-[22px] bg-white dark:bg-[#0C1E17] border border-[#047857]/45 dark:border-[#10B981]/50 p-4 shadow-xs space-y-3">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold text-[#B45309] dark:text-[#FCD34D] tabular-nums">
+                        {myUmrahBooking.bookingCode} ·{' '}
+                        {UMRAH_PACKAGE_TYPE_LABELS[myUmrahBooking.packageType]}
+                      </p>
+                      <h2 className="text-sm font-bold leading-snug text-[#0B1F16] dark:text-[#ECFDF5] truncate">
+                        {myUmrahBooking.packageTitle}
+                      </h2>
+                    </div>
+                    <span
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
+                        myUmrahBooking.paymentStatus === 'PENDING_VERIFICATION'
+                          ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800'
+                          : 'bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7]'
+                      }`}
+                    >
+                      {UMRAH_PAYMENT_STATUS_META[myUmrahBooking.paymentStatus].shortLabel}
+                    </span>
+                  </div>
+
+                  {/* 4 Quick Status Tiles */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => onOpenUmrahBooking('payment')}
+                      className="text-left rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 hover:border-[#047857] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 text-[#047857] dark:text-[#34D399] font-bold">
+                        <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                        <span>Pembayaran</span>
+                      </div>
+                      <p className="font-bold tabular-nums mt-0.5 truncate">
+                        {readiness.isPaymentSettled
+                          ? 'Lunas 100%'
+                          : readiness.hasPendingPaymentProof
+                            ? readiness.estimatedRemainingAfterPendingIdr === 0
+                              ? 'Est. Lunas (Menunggu Cek)'
+                              : `Est. Sisa ${formatIdr(readiness.estimatedRemainingAfterPendingIdr)}`
+                            : `Sisa ${formatIdr(myUmrahBooking.remainingAmountIdr)}`}
+                      </p>
+                      <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] tabular-nums truncate">
+                        {readiness.hasPendingPaymentProof
+                          ? `+${formatIdr(readiness.pendingPaymentAmountIdr)} menunggu verifikasi`
+                          : `Terbayar ${readiness.paymentProgressPercent}% (${myUmrahBooking.paidInstallmentCount}/${myUmrahBooking.installmentTargetCount})`}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenUmrahBooking('documents')}
+                      className="text-left rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 hover:border-[#047857] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 text-[#047857] dark:text-[#34D399] font-bold">
+                        <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Dokumen &amp; Syarat</span>
+                      </div>
+                      <p className="font-bold tabular-nums mt-0.5 truncate">
+                        {readiness.docsReadyCount}/{readiness.docsTotalCount} Syarat Siap
+                      </p>
+                      <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                        Visa: {UMRAH_VISA_STATUS_LABELS[myUmrahBooking.visaStatus]}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenUmrahBooking('schedule')}
+                      className="text-left rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 hover:border-[#047857] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 text-[#B45309] dark:text-[#FCD34D] font-bold">
+                        <Calendar className="w-3.5 h-3.5 shrink-0" />
+                        <span>Keberangkatan</span>
+                      </div>
+                      <p className="font-bold tabular-nums mt-0.5 truncate">
+                        {myUmrahBooking.departureDateLabel || 'Menyusul'}
+                      </p>
+                      <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                        {myUmrahBooking.kloterCode || 'Kloter segera ditetapkan'}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenUmrahBooking('schedule')}
+                      className="text-left rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 hover:border-[#047857] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 text-[#B45309] dark:text-[#FCD34D] font-bold">
+                        <Plane className="w-3.5 h-3.5 shrink-0" />
+                        <span>Tiket Pesawat</span>
+                      </div>
+                      <p className="font-bold mt-0.5 truncate">
+                        {UMRAH_TICKET_STATUS_LABELS[myUmrahBooking.ticketStatus]}
+                      </p>
+                      <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate font-mono">
+                        {myUmrahBooking.bookingPnrCode
+                          ? `PNR: ${myUmrahBooking.bookingPnrCode}`
+                          : myUmrahBooking.airlineName || 'Menunggu issued'}
+                      </p>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenUmrahBooking('overview')}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span>Kelola Pemesanan, Cicilan, Berkas &amp; Tiket</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
+              );
+            })() : (
+              <button
+                type="button"
+                onClick={() => onOpenUmrahBooking('overview')}
+                className="w-full text-left rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#047857]/50 dark:border-[#10B981]/50 p-4 shadow-xs flex items-center gap-3 hover:border-[#047857] active:scale-[0.99] transition-all cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-[13px] bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#34D399] flex items-center justify-center shrink-0">
+                  <Plane className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-[#0B1F16] dark:text-[#ECFDF5] truncate">
+                    Pesan Paket Umroh &amp; Pantau Kesiapan
+                  </p>
+                  <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                    Reguler, Plus Wisata, VIP · Cicilan, Paspor/Visa/Vaksin &amp; Tiket
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
+              </button>
+            )
+          )}
+
+          {/* Admin Backend Console Quick Access (Super Admin & Co Super Admin) */}
           {isAdminUser && onOpenAdminBackend && (
             <button
               type="button"
@@ -374,9 +577,41 @@ export function RoleSelectionView({
                 <ShieldCheck className="w-5 h-5 text-[#FCD34D]" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold truncate">Admin Backend Console</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <p className="text-sm font-bold truncate">Admin Backend Console</p>
+                  {staffRoleBadge && (
+                    <span className="px-1.5 py-0.5 rounded bg-white/15 text-[#FCD34D] text-[10px] font-bold">
+                      {staffRoleBadge}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-[#A7F3D0] truncate">
-                  Pantau jamaah aktif, grup berjalan, &amp; atur konfigurasi global
+                  Kelola akses staff, pantau jamaah, umroh, toko &amp; fitur
+                </p>
+              </div>
+              <ArrowRight className="w-4 h-4 text-[#FCD34D] shrink-0" />
+            </button>
+          )}
+
+          {/* Dedicated Admin Travel Backend Quick Access */}
+          {!isAdminUser && isTravelAdmin && onOpenAdminTravelBackend && (
+            <button
+              type="button"
+              onClick={onOpenAdminTravelBackend}
+              className="w-full text-left rounded-[20px] bg-gradient-to-r from-[#1E3A2F] to-[#0F241D] text-white border border-[#34D399]/45 p-4 shadow-sm flex items-center gap-3 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-[13px] bg-white/15 flex items-center justify-center shrink-0">
+                <Briefcase className="w-5 h-5 text-[#FCD34D]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <p className="text-sm font-bold truncate">Backend Admin Travel</p>
+                  <span className="px-1.5 py-0.5 rounded bg-white/15 text-[#A7F3D0] text-[10px] font-bold">
+                    {travelAdminPermCount} Modul Aktif
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#D1FAE5] truncate">
+                  Akses operasional travel sesuai izin dari Super Admin
                 </p>
               </div>
               <ArrowRight className="w-4 h-4 text-[#FCD34D] shrink-0" />
@@ -637,17 +872,19 @@ export function RoleSelectionView({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCompletedModal(false);
-                      onOpenTripHistory();
-                    }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/50 border border-[#A7F3D0] dark:border-[#059669] text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#D1FAE5] transition-colors cursor-pointer"
-                  >
-                    <History className="w-4 h-4 shrink-0" />
-                    <span>Masuk ke Riwayat Safar</span>
-                  </button>
+                  {!globalConfig?.hideTripHistory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCompletedModal(false);
+                        onOpenTripHistory();
+                      }}
+                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#ECFDF5] dark:bg-[#064E3B]/50 border border-[#A7F3D0] dark:border-[#059669] text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#D1FAE5] transition-colors cursor-pointer"
+                    >
+                      <History className="w-4 h-4 shrink-0" />
+                      <span>Masuk ke Riwayat Safar</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -662,64 +899,70 @@ export function RoleSelectionView({
           )}
 
           {/* Bagian "Riwayat Safar & Ekspor Log" */}
-          <div className="pt-1 space-y-2.5">
-            <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#ECFDF5]">
-              Riwayat Safar &amp; Ekspor Log
-            </h3>
-
-            <button
-              type="button"
-              onClick={onOpenTripHistory}
-              className="w-full text-left rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 flex items-center gap-3 hover:border-[#B45309] transition-colors cursor-pointer"
-            >
-              <div className="w-11 h-11 rounded-[12px] bg-[#FFFBEB] dark:bg-[#451A03] flex items-center justify-center text-[#B45309] dark:text-[#FCD34D] shrink-0">
-                <History className="w-5 h-5" />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold truncate">
-                  Riwayat Perjalanan ({tripHistoryCount})
-                </p>
-                <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
-                  {latestTripTitle
-                    ? `Terakhir: ${latestTripTitle}`
-                    : 'Rekam jejak rute Makkah/Madinah & ekspor GPX'}
-                </p>
-              </div>
-
-              <ArrowRight className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
-            </button>
-          </div>
-
-          {/* Bagian "Panduan & Checklist Manasik" */}
-          {onOpenManasikGuide && (
+          {!globalConfig?.hideTripHistory && (
             <div className="pt-1 space-y-2.5">
               <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#ECFDF5]">
-                Checklist &amp; Panduan Manasik
+                Riwayat Safar &amp; Ekspor Log
               </h3>
 
               <button
                 type="button"
-                onClick={onOpenManasikGuide}
-                className="w-full text-left rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 flex items-center gap-3 hover:border-[#047857] transition-colors cursor-pointer"
+                onClick={onOpenTripHistory}
+                className="w-full text-left rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 flex items-center gap-3 hover:border-[#B45309] transition-colors cursor-pointer"
               >
-                <div className="w-11 h-11 rounded-[12px] bg-[#ECFDF5] dark:bg-[#064E3B] flex items-center justify-center text-[#047857] dark:text-[#34D399] shrink-0">
-                  <BookOpenCheck className="w-5 h-5" />
+                <div className="w-11 h-11 rounded-[12px] bg-[#FFFBEB] dark:bg-[#451A03] flex items-center justify-center text-[#B45309] dark:text-[#FCD34D] shrink-0">
+                  <History className="w-5 h-5" />
                 </div>
 
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold truncate">
-                    Checklist Langkah Umroh &amp; Haji
+                    Riwayat Perjalanan ({tripHistoryCount})
                   </p>
-                  <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate tabular-nums">
-                    Umroh {umrahDoneCount}/{umrahTotalCount} · Haji {hajiDoneCount}/{hajiTotalCount} · Ihram, Tawaf, Sa&apos;i
+                  <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                    {latestTripTitle
+                      ? `Terakhir: ${latestTripTitle}`
+                      : 'Rekam jejak rute Makkah/Madinah & ekspor GPX'}
                   </p>
                 </div>
 
                 <ArrowRight className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
               </button>
+            </div>
+          )}
 
-              {onOpenPrayerGuide && (
+          {/* Bagian "Panduan & Checklist Manasik" */}
+          {((onOpenManasikGuide && !globalConfig?.hideManasikGuide) ||
+            (onOpenPrayerGuide && !globalConfig?.hidePrayerGuide) ||
+            (onOpenAssistant && !globalConfig?.hideManasikAssistant)) && (
+            <div className="pt-1 space-y-2.5">
+              <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#ECFDF5]">
+                Checklist &amp; Panduan Manasik
+              </h3>
+
+              {onOpenManasikGuide && !globalConfig?.hideManasikGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenManasikGuide}
+                  className="w-full text-left rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 flex items-center gap-3 hover:border-[#047857] transition-colors cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-[12px] bg-[#ECFDF5] dark:bg-[#064E3B] flex items-center justify-center text-[#047857] dark:text-[#34D399] shrink-0">
+                    <BookOpenCheck className="w-5 h-5" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold truncate">
+                      Checklist Langkah Umroh &amp; Haji
+                    </p>
+                    <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate tabular-nums">
+                      Umroh {umrahDoneCount}/{umrahTotalCount} · Haji {hajiDoneCount}/{hajiTotalCount} · Ihram, Tawaf, Sa&apos;i
+                    </p>
+                  </div>
+
+                  <ArrowRight className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
+                </button>
+              )}
+
+              {onOpenPrayerGuide && !globalConfig?.hidePrayerGuide && (
                 <button
                   type="button"
                   onClick={onOpenPrayerGuide}
@@ -742,7 +985,7 @@ export function RoleSelectionView({
                 </button>
               )}
 
-              {onOpenAssistant && (
+              {onOpenAssistant && !globalConfig?.hideManasikAssistant && (
                 <button
                   type="button"
                   onClick={onOpenAssistant}

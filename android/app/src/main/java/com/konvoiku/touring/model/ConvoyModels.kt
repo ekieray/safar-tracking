@@ -761,6 +761,12 @@ data class GlobalAppConfig(
     val allowGuestMode: Boolean = true,
     val allowNewRooms: Boolean = true,
     val publicWebBaseUrl: String = "",
+    val hideStore: Boolean = false,
+    val hideUmrahBooking: Boolean = false,
+    val hideManasikGuide: Boolean = false,
+    val hidePrayerGuide: Boolean = false,
+    val hideManasikAssistant: Boolean = false,
+    val hideTripHistory: Boolean = false,
     val updatedAtLabel: String = ""
 )
 
@@ -818,6 +824,99 @@ data class RegisteredTourLeader(
     val addedByUid: String = "",
     val createdAtLabel: String = "-",
     val createdAtMs: Long = 0L
+)
+
+enum class StaffAccessRole(val id: String, val label: String) {
+    MUTAWWIF("MUTAWWIF", "Mutawwif / Ketua Rombongan"),
+    ADMIN_TRAVEL("ADMIN_TRAVEL", "Admin Travel"),
+    CO_SUPER_ADMIN("CO_SUPER_ADMIN", "Co Super Admin");
+
+    companion object {
+        fun fromId(raw: String?): StaffAccessRole =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: MUTAWWIF
+    }
+}
+
+enum class ResolvedStaffRole(val id: String, val label: String) {
+    SUPER_ADMIN("SUPER_ADMIN", "Super Admin Utama"),
+    CO_SUPER_ADMIN("CO_SUPER_ADMIN", "Co Super Admin"),
+    ADMIN_TRAVEL("ADMIN_TRAVEL", "Admin Travel"),
+    MUTAWWIF("MUTAWWIF", "Mutawwif / Ketua Rombongan"),
+    MEMBER("MEMBER", "Jamaah")
+}
+
+data class AdminTravelPermissions(
+    val umrahBookings: Boolean = false,
+    val umrahPackages: Boolean = false,
+    val storeOrders: Boolean = false,
+    val storeCatalog: Boolean = false,
+    val convoyMonitor: Boolean = false,
+    val featureVisibility: Boolean = false,
+    val canCreateRooms: Boolean = false
+) {
+    fun activeCount(): Int = listOf(
+        umrahBookings,
+        umrahPackages,
+        storeOrders,
+        storeCatalog,
+        convoyMonitor,
+        featureVisibility,
+        canCreateRooms
+    ).count { it }
+
+    fun hasPerm(key: String): Boolean = when (key) {
+        "umrahBookings" -> umrahBookings
+        "umrahPackages" -> umrahPackages
+        "storeOrders" -> storeOrders
+        "storeCatalog" -> storeCatalog
+        "convoyMonitor" -> convoyMonitor
+        "featureVisibility" -> featureVisibility
+        "canCreateRooms" -> canCreateRooms
+        else -> false
+    }
+
+    companion object {
+        val FULL = AdminTravelPermissions(
+            umrahBookings = true,
+            umrahPackages = true,
+            storeOrders = true,
+            storeCatalog = true,
+            convoyMonitor = true,
+            featureVisibility = true,
+            canCreateRooms = true
+        )
+        val EMPTY = AdminTravelPermissions()
+        val DEFAULT_TRAVEL = AdminTravelPermissions(
+            umrahBookings = true,
+            umrahPackages = true,
+            storeOrders = true,
+            storeCatalog = true,
+            convoyMonitor = false,
+            featureVisibility = false,
+            canCreateRooms = false
+        )
+    }
+}
+
+data class StaffAccessEntry(
+    val id: String = "",
+    val email: String = "",
+    val label: String = "",
+    val role: StaffAccessRole = StaffAccessRole.MUTAWWIF,
+    val permissions: AdminTravelPermissions = AdminTravelPermissions.EMPTY,
+    val active: Boolean = true,
+    val addedByUid: String = "",
+    val createdAtLabel: String = "-",
+    val createdAtMs: Long = 0L,
+    val updatedAtLabel: String = "-",
+    val isLegacyTourLeader: Boolean = false
+)
+
+data class MyStaffAccessState(
+    val role: ResolvedStaffRole = ResolvedStaffRole.MEMBER,
+    val active: Boolean = false,
+    val label: String = "",
+    val permissions: AdminTravelPermissions = AdminTravelPermissions.EMPTY
 )
 
 enum class ManasikGuideType(val id: String, val label: String) {
@@ -1063,6 +1162,9 @@ data class ConvoyUiState(
     val showGoogleBrowserFallback: Boolean = false,
     val showOwnerDevPreviewFallback: Boolean = false,
     val isVerifiedAdmin: Boolean = false,
+    val isPrimarySuperAdmin: Boolean = false,
+    val myStaffAccess: MyStaffAccessState = MyStaffAccessState(),
+    val adminStaffList: List<StaffAccessEntry> = emptyList(),
     val isSavingProfile: Boolean = false,
     val profileSyncMessage: String? = null,
     val globalConfig: GlobalAppConfig = GlobalAppConfig(),
@@ -1111,7 +1213,25 @@ data class ConvoyUiState(
     val pendingOpenChatFromAlert: Boolean = false,
     val pendingOpenLiveMapFromAlert: Boolean = false,
     val isBackgroundServiceActive: Boolean = false,
-    val isBatteryOptimizationIgnored: Boolean = false
+    val isBatteryOptimizationIgnored: Boolean = false,
+    val storeProducts: List<StoreProduct> = emptyList(),
+    val storeProductsLoaded: Boolean = false,
+    val storeDiscounts: List<StoreDiscount> = emptyList(),
+    val storeSettings: StoreSettings = StoreSettings(),
+    val myStoreOrders: List<StoreOrder> = emptyList(),
+    val adminStoreOrders: List<StoreOrder> = emptyList(),
+    val storeCart: List<StoreCartItem> = emptyList(),
+    val storeAppliedPromoCode: String = "",
+    val isStoreBusy: Boolean = false,
+    val storeFeedback: String? = null,
+    val storeError: String? = null,
+    val umrahPackages: List<UmrahPackage> = emptyList(),
+    val umrahPackagesLoaded: Boolean = false,
+    val myUmrahBookings: List<UmrahBooking> = emptyList(),
+    val adminUmrahBookings: List<UmrahBooking> = emptyList(),
+    val isUmrahBusy: Boolean = false,
+    val umrahFeedback: String? = null,
+    val umrahError: String? = null
 ) {
     val isFamilyAccount: Boolean
         get() = familyGrant?.active == true
@@ -1139,5 +1259,924 @@ data class InAppAlertNotification(
     val roomId: String = "",
     val broadcastId: String = ""
 )
+
+enum class StoreCategory(val id: String, val label: String) {
+    PERLENGKAPAN("PERLENGKAPAN", "Perlengkapan"),
+    OLEH_OLEH("OLEH_OLEH", "Oleh-Oleh"),
+    ROAMING("ROAMING", "Kuota Roaming");
+
+    companion object {
+        fun fromId(raw: String?): StoreCategory =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: PERLENGKAPAN
+    }
+}
+
+enum class StoreProductType(val id: String) {
+    PHYSICAL("PHYSICAL"),
+    DIGITAL_ROAMING("DIGITAL_ROAMING");
+
+    companion object {
+        fun fromId(raw: String?): StoreProductType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: PHYSICAL
+    }
+}
+
+enum class StoreDiscountType(val id: String) {
+    PERCENT("PERCENT"),
+    FIXED("FIXED");
+
+    companion object {
+        fun fromId(raw: String?): StoreDiscountType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: PERCENT
+    }
+}
+
+enum class StoreOrderStatus(val id: String, val label: String) {
+    PENDING_PAYMENT("PENDING_PAYMENT", "Menunggu Pembayaran"),
+    PAID("PAID", "Sudah Dibayar"),
+    PROCESSING("PROCESSING", "Sedang Diproses"),
+    SHIPPED("SHIPPED", "Dalam Pengiriman"),
+    ACTIVATED("ACTIVATED", "Roaming Aktif"),
+    COMPLETED("COMPLETED", "Selesai"),
+    CANCELED("CANCELED", "Dibatalkan");
+
+    companion object {
+        fun fromId(raw: String?): StoreOrderStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: PENDING_PAYMENT
+    }
+}
+
+enum class StoreShippingCourier(val id: String, val label: String) {
+    JNE("JNE", "JNE Reguler / YES"),
+    JNT("JNT", "J&T Express"),
+    SICEPAT("SICEPAT", "SiCepat HALU"),
+    HARAMAIN_CARGO("HARAMAIN_CARGO", "Kargo Hotel Haramain");
+
+    fun rateFrom(settings: StoreSettings): Long = when (this) {
+        JNE -> settings.jneRateIdr
+        JNT -> settings.jntRateIdr
+        SICEPAT -> settings.sicepatRateIdr
+        HARAMAIN_CARGO -> settings.haramainCargoRateIdr
+    }
+}
+
+data class StoreProduct(
+    val id: String = "",
+    val sku: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val description: String = "",
+    val category: StoreCategory = StoreCategory.PERLENGKAPAN,
+    val productType: StoreProductType = StoreProductType.PHYSICAL,
+    val priceIdr: Long = 0L,
+    val compareAtPriceIdr: Long = 0L,
+    val discountPercent: Int = 0,
+    val stock: Int = 0,
+    val weightGrams: Int = 0,
+    val imageKey: String = "ihram",
+    val imageUrl: String = "",
+    val countryCode: String = "",
+    val countryName: String = "",
+    val quotaLabel: String = "",
+    val validityDays: Int = 0,
+    val operatorNames: String = "",
+    val roamingType: String = "",
+    val variantOptions: List<String> = emptyList(),
+    val isFeatured: Boolean = false,
+    val active: Boolean = true,
+    val updatedAtMs: Long = 0L
+)
+
+data class StoreDiscount(
+    val id: String = "",
+    val code: String = "",
+    val title: String = "",
+    val discountType: StoreDiscountType = StoreDiscountType.PERCENT,
+    val discountValue: Long = 10L,
+    val minSubtotalIdr: Long = 0L,
+    val maxDiscountIdr: Long = 0L,
+    val appliesToCategory: String = "ALL",
+    val validUntilMs: Long = 0L,
+    val usageLimit: Int = 500,
+    val active: Boolean = true
+)
+
+data class StoreOrderItem(
+    val productId: String = "",
+    val sku: String = "",
+    val title: String = "",
+    val category: StoreCategory = StoreCategory.PERLENGKAPAN,
+    val productType: StoreProductType = StoreProductType.PHYSICAL,
+    val selectedVariant: String = "",
+    val quantity: Int = 1,
+    val unitPriceIdr: Long = 0L,
+    val lineTotalIdr: Long = 0L,
+    val countryName: String = "",
+    val quotaLabel: String = "",
+    val validityDays: Int = 0
+)
+
+data class StoreOrder(
+    val id: String = "",
+    val orderCode: String = "",
+    val buyerUid: String = "",
+    val buyerName: String = "",
+    val buyerEmail: String = "",
+    val buyerPhone: String = "",
+    val orderType: String = "PHYSICAL",
+    val items: List<StoreOrderItem> = emptyList(),
+    val subtotalIdr: Long = 0L,
+    val discountCode: String = "",
+    val discountAmountIdr: Long = 0L,
+    val shippingCostIdr: Long = 0L,
+    val totalIdr: Long = 0L,
+    val shippingCourier: String = "",
+    val shippingAddress: String = "",
+    val trackingNumber: String = "",
+    val roamingTargetNumber: String = "",
+    val roamingActivationCode: String = "",
+    val roamingActivationNote: String = "",
+    val paymentMethod: String = "",
+    val paymentProofNote: String = "",
+    val buyerNote: String = "",
+    val adminNotes: String = "",
+    val orderStatus: StoreOrderStatus = StoreOrderStatus.PENDING_PAYMENT,
+    val createdAtMs: Long = 0L,
+    val createdAtLabel: String = "Baru saja"
+)
+
+data class StoreSettings(
+    val settingId: String = "config",
+    val storeOpen: Boolean = true,
+    val storeHeadline: String = "Perlengkapan Ibadah, Oleh-Oleh Tanah Suci & Kuota Roaming 5G",
+    val whatsappContact: String = "6281234567890",
+    val paymentInstructions: String = "Transfer BSI 7123456789 a.n. Safar Tracking Nusantara atau QRIS SafarPay. Cantumkan Kode Pesanan pada berita transfer.",
+    val freeShippingThresholdIdr: Long = 500_000L,
+    val jneRateIdr: Long = 22_000L,
+    val jntRateIdr: Long = 20_000L,
+    val sicepatRateIdr: Long = 19_000L,
+    val haramainCargoRateIdr: Long = 85_000L,
+    val roamingInstantFeeIdr: Long = 0L
+)
+
+data class StoreCartItem(
+    val product: StoreProduct,
+    val selectedVariant: String,
+    val quantity: Int
+)
+
+data class PromoEvaluationResult(
+    val valid: Boolean = false,
+    val discountAmountIdr: Long = 0L,
+    val message: String = ""
+)
+
+object StoreStarterCatalog {
+    fun formatIdr(amount: Long): String {
+        val safe = amount.coerceAtLeast(0L)
+        val formatted = java.text.NumberFormat.getInstance(Locale("id", "ID")).format(safe)
+        return "Rp $formatted"
+    }
+
+    fun evaluatePromoDiscount(
+        cartItems: List<StoreCartItem>,
+        discount: StoreDiscount?,
+        nowMs: Long = System.currentTimeMillis()
+    ): PromoEvaluationResult {
+        if (discount == null) return PromoEvaluationResult(false, 0L, "Kode promo tidak ditemukan.")
+        if (!discount.active) return PromoEvaluationResult(false, 0L, "Kode promo sedang nonaktif.")
+        if (discount.validUntilMs > 0L && nowMs > discount.validUntilMs) {
+            return PromoEvaluationResult(false, 0L, "Masa berlaku kode promo sudah habis.")
+        }
+        val eligibleSubtotal = cartItems.sumOf { item ->
+            if (discount.appliesToCategory == "ALL" || item.product.category.id == discount.appliesToCategory) {
+                item.product.priceIdr * item.quantity
+            } else {
+                0L
+            }
+        }
+        if (eligibleSubtotal <= 0L) {
+            return PromoEvaluationResult(
+                false,
+                0L,
+                "Promo ${discount.code} khusus kategori ${discount.appliesToCategory}."
+            )
+        }
+        if (eligibleSubtotal < discount.minSubtotalIdr) {
+            return PromoEvaluationResult(
+                false,
+                0L,
+                "Minimal belanja promo ${formatIdr(discount.minSubtotalIdr)}."
+            )
+        }
+        val rawAmount = if (discount.discountType == StoreDiscountType.PERCENT) {
+            val pct = ((eligibleSubtotal * discount.discountValue) / 100.0).roundToInt().toLong()
+            if (discount.maxDiscountIdr > 0L) pct.coerceAtMost(discount.maxDiscountIdr) else pct
+        } else {
+            discount.discountValue.coerceAtMost(eligibleSubtotal)
+        }
+        return PromoEvaluationResult(
+            valid = rawAmount > 0L,
+            discountAmountIdr = rawAmount.coerceAtLeast(0L),
+            message = "Promo ${discount.code} diterapkan (-${formatIdr(rawAmount)})."
+        )
+    }
+
+    fun starterProducts(): List<StoreProduct> = listOf(
+        StoreProduct(
+            id = "prod-ihram-katun",
+            sku = "SFR-IHR-01",
+            title = "Kain Ihram Katun Premium + Sabuk Taktis",
+            subtitle = "Katun tenun 100% breathable untuk Makkah & Madinah",
+            description = "Set lengkap 2 helai kain ihram katun tenun adem (115x225 cm) tidak menerawang, dilengkapi sabuk berkantong paspor.",
+            category = StoreCategory.PERLENGKAPAN,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 245_000L,
+            compareAtPriceIdr = 295_000L,
+            discountPercent = 17,
+            stock = 48,
+            weightGrams = 1150,
+            imageKey = "ihram",
+            variantOptions = listOf("Standar M-L", "Jumbo XL-XXL", "Paket + Pouch Sandal"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-mukena-sajadah",
+            sku = "SFR-MKN-02",
+            title = "Set Mukena Travel Silk & Sajadah Haramain",
+            subtitle = "Ringkas masuk tas kabin · Motif tenun zamrud",
+            description = "Mukena parasut silk lembut anti-kusut dalam pouch mini plus sajadah beludru Turki alas anti-slip.",
+            category = StoreCategory.PERLENGKAPAN,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 185_000L,
+            compareAtPriceIdr = 225_000L,
+            discountPercent = 18,
+            stock = 65,
+            weightGrams = 520,
+            imageKey = "sajadah",
+            variantOptions = listOf("Emerald Sage", "Putih Gading", "Mocca Sand"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-tas-paspor",
+            sku = "SFR-TAS-03",
+            title = "Tas Paspor Anti-RFID & Kantong Sandal",
+            subtitle = "Pelindung paspor, kartu nusuk & sandal masjid",
+            description = "Dompet leher anti-RFID untuk paspor, riyal & HP plus kantong serut anti-air untuk sandal di Masjidil Haram.",
+            category = StoreCategory.PERLENGKAPAN,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 125_000L,
+            compareAtPriceIdr = 150_000L,
+            discountPercent = 17,
+            stock = 90,
+            weightGrams = 260,
+            imageKey = "roaming",
+            variantOptions = listOf("Hijau Zamrud", "Hitam Matte"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-kit-manasik",
+            sku = "SFR-MNK-04",
+            title = "Paket Perlengkapan Manasik Hemat (6-in-1)",
+            subtitle = "Botol spray wudhu, buku doa gantung, kacamata & kaoskaki",
+            description = "Perlengkapan harian jamaah umroh & haji siap pakai selama di Tanah Suci.",
+            category = StoreCategory.PERLENGKAPAN,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 95_000L,
+            compareAtPriceIdr = 120_000L,
+            discountPercent = 21,
+            stock = 120,
+            weightGrams = 350,
+            imageKey = "ihram",
+            variantOptions = listOf("Paket Pria", "Paket Wanita"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-ajwa-aliyah",
+            sku = "SFR-AJW-01",
+            title = "Kurma Ajwa Aliyah Madinah Box VIP 1 Kg",
+            subtitle = "Panen segar Aliyah Madinah · Kemasan kaleng eksklusif",
+            description = "Kurma Ajwa Aliyah Grade VIP dari kebun Madinah, daging buah lembut manis alami dalam kotak hadiah mewah.",
+            category = StoreCategory.OLEH_OLEH,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 285_000L,
+            compareAtPriceIdr = 340_000L,
+            discountPercent = 16,
+            stock = 55,
+            weightGrams = 1100,
+            imageKey = "ajwa",
+            variantOptions = listOf("Box 1 Kg VIP", "Box 500 Gram"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-paket-oleh-barokah",
+            sku = "SFR-OLH-02",
+            title = "Paket Oleh-Oleh Haji & Umroh Barokah (10 Box)",
+            subtitle = "Zamzam 80ml, kurma, kismis, kacang arab & tasbih",
+            description = "Paket siap bagikan untuk kerabat dan tetangga sepulang dari Tanah Suci dengan air Zamzam bersegel resmi.",
+            category = StoreCategory.OLEH_OLEH,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 175_000L,
+            compareAtPriceIdr = 210_000L,
+            discountPercent = 17,
+            stock = 80,
+            weightGrams = 1800,
+            imageKey = "ajwa",
+            variantOptions = listOf("Isi 10 Box", "Isi 20 Box"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-parfum-raudhah",
+            sku = "SFR-PRF-03",
+            title = "Parfum Non-Alkohol Kiswah & Raudhah (2x12ml)",
+            subtitle = "Wangi murni tahan lama · Aman dibawa ibadah",
+            description = "Aroma karpet Raudhah Masjid Nabawi dan Kiswah Ka'bah dalam botol roll-on bebas alkohol 100%.",
+            category = StoreCategory.OLEH_OLEH,
+            productType = StoreProductType.PHYSICAL,
+            priceIdr = 110_000L,
+            compareAtPriceIdr = 135_000L,
+            discountPercent = 19,
+            stock = 72,
+            weightGrams = 180,
+            imageKey = "sajadah",
+            variantOptions = listOf("Kiswah + Raudhah", "Oud Makkah + Kasturi"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-saudi-15d",
+            sku = "SFR-RM-SA15",
+            title = "Kuota Roaming Arab Saudi Umroh 15 Hari · 20 GB",
+            subtitle = "5G STC / Mobily / Zain · Aktif instan di Makkah & Madinah",
+            description = "Paket internet khusus jamaah umroh tanpa perlu ganti kartu (eSIM QR instan atau Inject nomor RI).",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 249_000L,
+            compareAtPriceIdr = 299_000L,
+            discountPercent = 17,
+            stock = 500,
+            imageKey = "roaming",
+            countryCode = "SA",
+            countryName = "Arab Saudi (Makkah & Madinah)",
+            quotaLabel = "20 GB 5G",
+            validityDays = 15,
+            operatorNames = "STC · Mobily · Zain KSA",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "Inject Telkomsel/XL/Indosat"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-saudi-30d",
+            sku = "SFR-RM-SA30",
+            title = "Kuota Roaming Arab Saudi Haji 30 Hari · 45 GB",
+            subtitle = "Prioritas 5G Makkah, Madinah, Mina & Arafah",
+            description = "Dirancang untuk musim haji & umroh panjang 30 hari penuh kapasitas 45 GB berkecepatan tinggi.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 459_000L,
+            compareAtPriceIdr = 520_000L,
+            discountPercent = 12,
+            stock = 300,
+            imageKey = "roaming",
+            countryCode = "SA",
+            countryName = "Arab Saudi (Haji & Ziarah)",
+            quotaLabel = "45 GB + Bonus Call",
+            validityDays = 30,
+            operatorNames = "STC 5G · Mobily · Zain",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "Inject Roaming Nomor Asal"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-uae-qatar",
+            sku = "SFR-RM-AE10",
+            title = "Kuota Roaming UEA & Qatar Transit 10 Hari · 12 GB",
+            subtitle = "Liputan Dubai, Abu Dhabi & Doha tanpa biaya mahal",
+            description = "Paket ideal untuk penerbangan transit Emirates, Etihad, atau Qatar Airways.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 195_000L,
+            compareAtPriceIdr = 235_000L,
+            discountPercent = 17,
+            stock = 250,
+            imageKey = "roaming",
+            countryCode = "AE",
+            countryName = "UEA, Qatar & Oman",
+            quotaLabel = "12 GB 5G",
+            validityDays = 10,
+            operatorNames = "Etisalat · du · Ooredoo",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "Inject Paket Roaming"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-turki-saudi",
+            sku = "SFR-RM-TR15",
+            title = "Kuota Roaming Umroh Plus Turki 15 Hari · 25 GB",
+            subtitle = "Aktif di Arab Saudi + Istanbul, Cappadocia & Bursa",
+            description = "1 eSIM dual-region khusus paket Umroh Plus Turki tanpa perlu ganti kartu di bandara.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 349_000L,
+            compareAtPriceIdr = 410_000L,
+            discountPercent = 15,
+            stock = 200,
+            imageKey = "roaming",
+            countryCode = "TR",
+            countryName = "Turki & Arab Saudi",
+            quotaLabel = "25 GB Dual Region",
+            validityDays = 15,
+            operatorNames = "Turkcell · Vodafone TR · STC",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "SIM Fisik Kirim Rumah"),
+            isFeatured = true,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-my-sg",
+            sku = "SFR-RM-MY07",
+            title = "Kuota Roaming Malaysia & Singapura 7 Hari · 10 GB",
+            subtitle = "Paket hemat transit KLIA / Changi & perjalanan Asia",
+            description = "Koneksi 4G/5G stabil di Malaysia dan Singapura selama 7 hari penuh.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 115_000L,
+            compareAtPriceIdr = 145_000L,
+            discountPercent = 21,
+            stock = 400,
+            imageKey = "roaming",
+            countryCode = "MY",
+            countryName = "Malaysia & Singapura",
+            quotaLabel = "10 GB 5G",
+            validityDays = 7,
+            operatorNames = "CelcomDigi · Maxis · Singtel",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "Inject Paket Roaming"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-mesir",
+            sku = "SFR-RM-EG10",
+            title = "Kuota Roaming Mesir & Ziarah 10 Hari · 15 GB",
+            subtitle = "Liputan Kairo, Alexandria & Sinai",
+            description = "Paket internet khusus rombongan Umroh Plus Mesir dan ziarah sejarah Islam.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 225_000L,
+            compareAtPriceIdr = 270_000L,
+            discountPercent = 17,
+            stock = 180,
+            imageKey = "roaming",
+            countryCode = "EG",
+            countryName = "Mesir (Kairo & Sinai)",
+            quotaLabel = "15 GB 4G/5G",
+            validityDays = 10,
+            operatorNames = "Orange Egypt · Vodafone EG",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "Inject Paket Roaming"),
+            isFeatured = false,
+            active = true
+        ),
+        StoreProduct(
+            id = "prod-roam-global",
+            sku = "SFR-RM-GL30",
+            title = "Global Roaming Pass 120+ Negara 30 Hari · 20 GB",
+            subtitle = "Timur Tengah, Eropa, Asia, Amerika & Australia",
+            description = "Satu eSIM untuk seluruh rute perjalanan internasional dalam 1 paket aktif 30 hari.",
+            category = StoreCategory.ROAMING,
+            productType = StoreProductType.DIGITAL_ROAMING,
+            priceIdr = 549_000L,
+            compareAtPriceIdr = 650_000L,
+            discountPercent = 16,
+            stock = 150,
+            imageKey = "roaming",
+            countryCode = "GL",
+            countryName = "Global 120+ Negara",
+            quotaLabel = "20 GB Worldwide",
+            validityDays = 30,
+            operatorNames = "Multi-Carrier Tier-1 Global",
+            roamingType = "ESIM",
+            variantOptions = listOf("eSIM QR Instan", "SIM Fisik Global"),
+            isFeatured = true,
+            active = true
+        )
+    )
+
+    fun starterDiscounts(nowMs: Long = System.currentTimeMillis()): List<StoreDiscount> = listOf(
+        StoreDiscount(
+            id = "UMROH10",
+            code = "UMROH10",
+            title = "Diskon 10% Semua Perlengkapan & Oleh-Oleh",
+            discountType = StoreDiscountType.PERCENT,
+            discountValue = 10L,
+            minSubtotalIdr = 150_000L,
+            maxDiscountIdr = 60_000L,
+            appliesToCategory = "ALL",
+            validUntilMs = nowMs + 180L * 24L * 3_600_000L,
+            usageLimit = 1000,
+            active = true
+        ),
+        StoreDiscount(
+            id = "ROAMING25",
+            code = "ROAMING25",
+            title = "Potongan Rp 25.000 Paket Kuota Roaming",
+            discountType = StoreDiscountType.FIXED,
+            discountValue = 25_000L,
+            minSubtotalIdr = 150_000L,
+            maxDiscountIdr = 25_000L,
+            appliesToCategory = "ROAMING",
+            validUntilMs = nowMs + 180L * 24L * 3_600_000L,
+            usageLimit = 1000,
+            active = true
+        ),
+        StoreDiscount(
+            id = "SAFARMABRUR",
+            code = "SAFARMABRUR",
+            title = "Voucher Hemat Rp 35.000 Min. Belanja 300rb",
+            discountType = StoreDiscountType.FIXED,
+            discountValue = 35_000L,
+            minSubtotalIdr = 300_000L,
+            maxDiscountIdr = 35_000L,
+            appliesToCategory = "ALL",
+            validUntilMs = nowMs + 180L * 24L * 3_600_000L,
+            usageLimit = 500,
+            active = true
+        )
+    )
+}
+
+enum class UmrahPackageType(val id: String, val label: String) {
+    REGULER("REGULER", "Umroh Reguler"),
+    PLUS_WISATA("PLUS_WISATA", "Umroh Plus Wisata"),
+    VIP_RAMADHAN("VIP_RAMADHAN", "Umroh VIP"),
+    PRIVATE_KELUARGA("PRIVATE_KELUARGA", "Private Keluarga"),
+    HAJI_KHUSUS("HAJI_KHUSUS", "Haji Khusus");
+
+    companion object {
+        fun fromId(raw: String?): UmrahPackageType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: REGULER
+    }
+}
+
+enum class UmrahRoomType(val id: String, val label: String) {
+    QUAD("QUAD", "Sekamar Ber-4 (Quad)"),
+    TRIPLE("TRIPLE", "Sekamar Ber-3 (Triple)"),
+    DOUBLE("DOUBLE", "Sekamar Ber-2 (Double)");
+
+    companion object {
+        fun fromId(raw: String?): UmrahRoomType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: QUAD
+    }
+}
+
+enum class UmrahInstallmentPlanType(val id: String, val label: String) {
+    FULL("FULL", "Bayar Lunas"),
+    DP_CICILAN("DP_CICILAN", "DP + Cicilan");
+
+    companion object {
+        fun fromId(raw: String?): UmrahInstallmentPlanType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: DP_CICILAN
+    }
+}
+
+enum class UmrahPaymentStatus(val id: String, val label: String) {
+    UNPAID("UNPAID", "Belum Bayar"),
+    PENDING_VERIFICATION("PENDING_VERIFICATION", "Menunggu Verifikasi"),
+    DP_PAID("DP_PAID", "DP Terverifikasi"),
+    INSTALLMENT("INSTALLMENT", "Cicilan Berjalan"),
+    PAID_FULL("PAID_FULL", "Lunas 100%"),
+    CANCELED("CANCELED", "Dibatalkan");
+
+    companion object {
+        fun fromId(raw: String?): UmrahPaymentStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: UNPAID
+    }
+}
+
+enum class UmrahBookingStatus(val id: String, val label: String) {
+    BOOKED("BOOKED", "Terdaftar"),
+    WAITING_DOCS("WAITING_DOCS", "Kelengkapan Syarat"),
+    READY_TO_DEPART("READY_TO_DEPART", "Siap Berangkat"),
+    DEPARTED("DEPARTED", "Sedang Beribadah"),
+    COMPLETED("COMPLETED", "Selesai"),
+    CANCELED("CANCELED", "Dibatalkan");
+
+    companion object {
+        fun fromId(raw: String?): UmrahBookingStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: BOOKED
+    }
+}
+
+enum class UmrahDocItemStatus(val id: String, val label: String) {
+    MISSING("MISSING", "Belum Lengkap"),
+    SUBMITTED("SUBMITTED", "Menunggu Cek"),
+    VERIFIED("VERIFIED", "Terverifikasi"),
+    ISSUE("ISSUE", "Perlu Perbaikan");
+
+    companion object {
+        fun fromId(raw: String?): UmrahDocItemStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: MISSING
+    }
+}
+
+enum class UmrahVisaStatus(val id: String, val label: String) {
+    NOT_APPLIED("NOT_APPLIED", "Belum Diajukan"),
+    PROCESSING("PROCESSING", "Proses Kedutaan"),
+    ISSUED("ISSUED", "Visa Terbit"),
+    REJECTED("REJECTED", "Perlu Revisi");
+
+    companion object {
+        fun fromId(raw: String?): UmrahVisaStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: NOT_APPLIED
+    }
+}
+
+enum class UmrahTicketStatus(val id: String, val label: String) {
+    NOT_ISSUED("NOT_ISSUED", "Belum Terbit"),
+    BOOKED_PNR("BOOKED_PNR", "Booking PNR"),
+    ISSUED("ISSUED", "Tiket Terbit");
+
+    companion object {
+        fun fromId(raw: String?): UmrahTicketStatus =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: NOT_ISSUED
+    }
+}
+
+data class UmrahPackage(
+    val id: String = "",
+    val code: String = "",
+    val title: String = "",
+    val packageType: UmrahPackageType = UmrahPackageType.REGULER,
+    val durationDays: Int = 9,
+    val airlineName: String = "",
+    val departureCity: String = "",
+    val departureAirport: String = "",
+    val departureDateLabel: String = "",
+    val returnDateLabel: String = "",
+    val gatheringTimeLabel: String = "",
+    val kloterCode: String = "",
+    val linkedRoomId: String = "",
+    val hotelMakkah: String = "",
+    val hotelMadinah: String = "",
+    val mutawwifName: String = "",
+    val priceQuadIdr: Long = 0L,
+    val priceTripleIdr: Long = 0L,
+    val priceDoubleIdr: Long = 0L,
+    val minDpIdr: Long = 5_000_000L,
+    val installmentMonthsMax: Int = 6,
+    val quotaTotal: Int = 45,
+    val quotaRemaining: Int = 18,
+    val highlights: List<String> = emptyList(),
+    val isFeatured: Boolean = false,
+    val active: Boolean = true
+)
+
+data class UmrahBooking(
+    val id: String = "",
+    val bookingCode: String = "",
+    val pilgrimUid: String = "",
+    val pilgrimName: String = "",
+    val pilgrimEmail: String = "",
+    val pilgrimPhone: String = "",
+    val packageId: String = "",
+    val packageCode: String = "",
+    val packageTitle: String = "",
+    val packageType: UmrahPackageType = UmrahPackageType.REGULER,
+    val roomType: UmrahRoomType = UmrahRoomType.QUAD,
+    val paxCount: Int = 1,
+    val totalPriceIdr: Long = 0L,
+    val dpAmountIdr: Long = 0L,
+    val paidAmountIdr: Long = 0L,
+    val remainingAmountIdr: Long = 0L,
+    val installmentPlanType: UmrahInstallmentPlanType = UmrahInstallmentPlanType.DP_CICILAN,
+    val installmentTargetCount: Int = 6,
+    val paidInstallmentCount: Int = 0,
+    val nextDueDateLabel: String = "",
+    val paymentStatus: UmrahPaymentStatus = UmrahPaymentStatus.UNPAID,
+    val paymentMethod: String = "",
+    val reportedPaymentAmountIdr: Long = 0L,
+    val paymentProofNote: String = "",
+    val paymentVerifiedNote: String = "",
+    val bookingStatus: UmrahBookingStatus = UmrahBookingStatus.BOOKED,
+    val passportStatus: UmrahDocItemStatus = UmrahDocItemStatus.MISSING,
+    val passportNumber: String = "",
+    val passportExpiryLabel: String = "",
+    val visaStatus: UmrahVisaStatus = UmrahVisaStatus.NOT_APPLIED,
+    val visaNumber: String = "",
+    val vaccineStatus: UmrahDocItemStatus = UmrahDocItemStatus.MISSING,
+    val vaccineTypeNote: String = "",
+    val ktpKkStatus: UmrahDocItemStatus = UmrahDocItemStatus.MISSING,
+    val photoStatus: UmrahDocItemStatus = UmrahDocItemStatus.MISSING,
+    val manasikEquipmentReady: Boolean = false,
+    val documentAdminNote: String = "",
+    val kloterCode: String = "",
+    val linkedRoomId: String = "",
+    val departureDateLabel: String = "",
+    val returnDateLabel: String = "",
+    val departureAirport: String = "",
+    val gatheringTimeLabel: String = "",
+    val hotelMakkah: String = "",
+    val hotelMadinah: String = "",
+    val mutawwifName: String = "",
+    val ticketStatus: UmrahTicketStatus = UmrahTicketStatus.NOT_ISSUED,
+    val airlineName: String = "",
+    val bookingPnrCode: String = "",
+    val flightNumberOut: String = "",
+    val flightNumberReturn: String = "",
+    val ticketNumber: String = "",
+    val seatNumber: String = "",
+    val pilgrimNote: String = "",
+    val adminNotes: String = "",
+    val createdAtMs: Long = 0L,
+    val createdAtLabel: String = "Baru saja"
+)
+
+data class UmrahReadinessSummary(
+    val remainingBalanceIdr: Long = 0L,
+    val paymentPercent: Int = 0,
+    val projectedPaymentPercent: Int = 0,
+    val hasPendingPaymentProof: Boolean = false,
+    val pendingPaymentAmountIdr: Long = 0L,
+    val estimatedRemainingAfterPendingIdr: Long = 0L,
+    val docsReadyCount: Int = 0,
+    val docsTotalCount: Int = 6,
+    val isReadyToFly: Boolean = false
+)
+
+object UmrahStarterCatalog {
+    fun resolvePackageUnitPrice(pkg: UmrahPackage, roomType: UmrahRoomType): Long = when (roomType) {
+        UmrahRoomType.TRIPLE -> if (pkg.priceTripleIdr > 0L) pkg.priceTripleIdr else pkg.priceQuadIdr
+        UmrahRoomType.DOUBLE -> if (pkg.priceDoubleIdr > 0L) pkg.priceDoubleIdr else pkg.priceQuadIdr
+        UmrahRoomType.QUAD -> pkg.priceQuadIdr
+    }.coerceAtLeast(0L)
+
+    fun computeReadiness(booking: UmrahBooking): UmrahReadinessSummary {
+        val total = booking.totalPriceIdr.coerceAtLeast(0L)
+        val paid = booking.paidAmountIdr.coerceAtLeast(0L)
+        val remaining = (total - paid).coerceAtLeast(0L)
+        val pct = if (total > 0L) ((paid.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+        val hasPendingProof =
+            booking.reportedPaymentAmountIdr > 0L &&
+                booking.paymentProofNote.isNotBlank() &&
+                booking.paymentStatus != UmrahPaymentStatus.PAID_FULL &&
+                booking.paymentStatus != UmrahPaymentStatus.CANCELED
+        val pendingAmount = if (hasPendingProof) {
+            booking.reportedPaymentAmountIdr.coerceIn(0L, remaining)
+        } else {
+            0L
+        }
+        val estimatedRemaining = (remaining - pendingAmount).coerceAtLeast(0L)
+        val projectedPct = if (total > 0L) {
+            (((paid + pendingAmount).toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        var docsDone = 0
+        if (booking.passportStatus == UmrahDocItemStatus.VERIFIED) docsDone++
+        if (booking.visaStatus == UmrahVisaStatus.ISSUED) docsDone++
+        if (booking.vaccineStatus == UmrahDocItemStatus.VERIFIED) docsDone++
+        if (booking.ktpKkStatus == UmrahDocItemStatus.VERIFIED) docsDone++
+        if (booking.photoStatus == UmrahDocItemStatus.VERIFIED) docsDone++
+        if (booking.manasikEquipmentReady) docsDone++
+        val readyToFly = remaining == 0L && docsDone >= 6 && booking.ticketStatus == UmrahTicketStatus.ISSUED
+        return UmrahReadinessSummary(
+            remainingBalanceIdr = remaining,
+            paymentPercent = pct,
+            projectedPaymentPercent = projectedPct,
+            hasPendingPaymentProof = hasPendingProof,
+            pendingPaymentAmountIdr = pendingAmount,
+            estimatedRemainingAfterPendingIdr = estimatedRemaining,
+            docsReadyCount = docsDone,
+            docsTotalCount = 6,
+            isReadyToFly = readyToFly
+        )
+    }
+
+    fun starterPackages(): List<UmrahPackage> = listOf(
+        UmrahPackage(
+            id = "pkg-reguler-9h",
+            code = "UMR-REG-09",
+            title = "Umroh Reguler Barokah 9 Hari (Direct Saudia)",
+            packageType = UmrahPackageType.REGULER,
+            durationDays = 9,
+            airlineName = "Saudia Airlines (SV Direct)",
+            departureCity = "Jakarta (CGK)",
+            departureAirport = "Bandara Soekarno-Hatta Terminal 3",
+            departureDateLabel = "18 Des 2026 · 09:40 WIB",
+            returnDateLabel = "26 Des 2026 · 21:15 WIB",
+            gatheringTimeLabel = "05:30 WIB · Gate 2 Terminal 3",
+            kloterCode = "KLT-CGK-18D",
+            linkedRoomId = "UMR-8492",
+            hotelMakkah = "Snood Ajyad / Emaar Grand Makkah (250m)",
+            hotelMadinah = "Dallah Taibah / Odst Madinah (150m)",
+            mutawwifName = "Ust. Ahmad Fauzi, Lc.",
+            priceQuadIdr = 28_900_000L,
+            priceTripleIdr = 30_900_000L,
+            priceDoubleIdr = 33_500_000L,
+            minDpIdr = 5_000_000L,
+            installmentMonthsMax = 6,
+            quotaTotal = 45,
+            quotaRemaining = 14,
+            highlights = listOf("Tiket PP Direct", "Hotel Bintang 4", "Visa & Asuransi", "Makan 3x Menu Nusantara", "Kereta Cepat Haramain"),
+            isFeatured = true,
+            active = true
+        ),
+        UmrahPackage(
+            id = "pkg-plus-turki-12h",
+            code = "UMR-TRK-12",
+            title = "Umroh Plus Turki Cappadocia 12 Hari",
+            packageType = UmrahPackageType.PLUS_WISATA,
+            durationDays = 12,
+            airlineName = "Turkish Airlines (TK)",
+            departureCity = "Jakarta (CGK)",
+            departureAirport = "Soekarno-Hatta T3 / Juanda T2",
+            departureDateLabel = "08 Jan 2027 · 22:30 WIB",
+            returnDateLabel = "19 Jan 2027 · 17:40 WIB",
+            gatheringTimeLabel = "18:30 WIB · Counter Turkish T3",
+            kloterCode = "KLT-TRK-08J",
+            linkedRoomId = "UMR-TRK-12",
+            hotelMakkah = "Swissotel Al Maqam / Hilton Convention",
+            hotelMadinah = "Pullman Zamzam Madinah",
+            mutawwifName = "Ust. H. Muhammad Ridwan",
+            priceQuadIdr = 39_500_000L,
+            priceTripleIdr = 42_000_000L,
+            priceDoubleIdr = 45_500_000L,
+            minDpIdr = 7_500_000L,
+            installmentMonthsMax = 8,
+            quotaTotal = 40,
+            quotaRemaining = 9,
+            highlights = listOf("Hotel Pelataran Masjid", "3 Malam Istanbul & Cappadocia", "City Tour Bursa", "Visa Umroh + Turki"),
+            isFeatured = true,
+            active = true
+        ),
+        UmrahPackage(
+            id = "pkg-vip-ramadhan-10h",
+            code = "UMR-VIP-10",
+            title = "Umroh VIP Awal Ramadhan Tower Zamzam 10 Hari",
+            packageType = UmrahPackageType.VIP_RAMADHAN,
+            durationDays = 10,
+            airlineName = "Garuda Indonesia (GA Direct)",
+            departureCity = "Jakarta (CGK)",
+            departureAirport = "Soekarno-Hatta T3 VIP Lounge",
+            departureDateLabel = "12 Feb 2027 · 11:20 WIB",
+            returnDateLabel = "21 Feb 2027 · 19:50 WIB",
+            gatheringTimeLabel = "07:30 WIB · Lounge Eksekutif T3",
+            kloterCode = "KLT-VIP-12F",
+            linkedRoomId = "UMR-VIP-10",
+            hotelMakkah = "Fairmont Makkah Clock Royal Tower (0m)",
+            hotelMadinah = "Anwar Al Madinah Movenpick (50m)",
+            mutawwifName = "KH. Dr. Syarif Hidayatullah",
+            priceQuadIdr = 48_900_000L,
+            priceTripleIdr = 52_500_000L,
+            priceDoubleIdr = 57_900_000L,
+            minDpIdr = 10_000_000L,
+            installmentMonthsMax = 10,
+            quotaTotal = 30,
+            quotaRemaining = 6,
+            highlights = listOf("Hotel Tower Zamzam 0 Meter", "Buka Puasa & Sahur VIP", "Lounge Bandara Eksekutif", "Handling Khusus Lansia"),
+            isFeatured = true,
+            active = true
+        ),
+        UmrahPackage(
+            id = "pkg-keluarga-private-9h",
+            code = "UMR-FAM-09",
+            title = "Umroh Private Keluarga & Lansia 9 Hari",
+            packageType = UmrahPackageType.PRIVATE_KELUARGA,
+            durationDays = 9,
+            airlineName = "Saudia Airlines / Qatar Airways",
+            departureCity = "Jakarta / Bandung / Medan",
+            departureAirport = "Sesuai Kota Asal Keluarga",
+            departureDateLabel = "25 Jan 2027 · Fleksibel",
+            returnDateLabel = "02 Feb 2027 · 18:10 WIB",
+            gatheringTimeLabel = "3.5 Jam Sebelum Jadwal Terbang",
+            kloterCode = "KLT-FAM-25J",
+            linkedRoomId = "UMR-FAM-09",
+            hotelMakkah = "Makkah Towers / Conrad Jabal Omar",
+            hotelMadinah = "Crowne Plaza Madinah",
+            mutawwifName = "Ust. Rahmat & Tim Pendamping Keluarga",
+            priceQuadIdr = 35_800_000L,
+            priceTripleIdr = 37_900_000L,
+            priceDoubleIdr = 41_200_000L,
+            minDpIdr = 6_000_000L,
+            installmentMonthsMax = 6,
+            quotaTotal = 24,
+            quotaRemaining = 12,
+            highlights = listOf("Bus Privat GMC/Hiace", "Kursi Roda & Pendamping Lansia", "Kamar Keluarga Bersebelahan", "Fleksibel Jadwal Ziarah"),
+            isFeatured = false,
+            active = true
+        )
+    )
+}
+
 
 

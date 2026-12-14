@@ -98,6 +98,7 @@ import {
   selectGooglePlacePrediction,
 } from '../../services/googleMapsService';
 import { buildFamilyInviteLinks, generateRandomRoomPassword } from '../../services/convoySyncService';
+import { formatClockHHmm } from '../../utils/convoyHelpers';
 import { formatDistanceLabel, LatLngPoint } from '../../utils/geo';
 
 interface LiveTrackingMapViewProps {
@@ -230,10 +231,6 @@ function getMarkerTitle(member: ConvoyMember): string {
       ? 'Bus Rombongan'
       : 'Jalan Kaki';
   return `${member.fullName} - ${detail}`;
-}
-
-function formatClockHHmm(date: Date): string {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
 function calculateDestinationEta(

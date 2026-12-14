@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DirectionsBus
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,13 +93,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.konvoiku.touring.data.FirestoreConvoyRepository
 import com.konvoiku.touring.model.AdminRoomOverview
+import com.konvoiku.touring.model.AdminTravelPermissions
 import com.konvoiku.touring.model.AdminUserSummary
 import com.konvoiku.touring.model.GlobalAppConfig
+import com.konvoiku.touring.model.MyStaffAccessState
 import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.RegisteredTourLeader
+import com.konvoiku.touring.model.ResolvedStaffRole
+import com.konvoiku.touring.model.StaffAccessEntry
+import com.konvoiku.touring.model.StaffAccessRole
+import com.konvoiku.touring.model.StoreDiscount
+import com.konvoiku.touring.model.StoreOrder
+import com.konvoiku.touring.model.StoreOrderStatus
+import com.konvoiku.touring.model.StoreProduct
+import com.konvoiku.touring.model.StoreSettings
 import com.konvoiku.touring.model.SubscriptionPlanCatalog
+import com.konvoiku.touring.model.UmrahBooking
+import com.konvoiku.touring.model.UmrahPackage
 import com.konvoiku.touring.model.UserPresenceInfo
 import com.konvoiku.touring.model.UserSubscription
+import com.konvoiku.touring.ui.components.AdminStoreBackendSection
+import com.konvoiku.touring.ui.components.AdminUmrahBackendPanel
 import com.konvoiku.touring.ui.components.ConvoyAvatar
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -112,6 +129,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun AdminBackendScreen(
     isVerifiedAdmin: Boolean,
+    isPrimarySuperAdmin: Boolean = false,
+    staffAccess: MyStaffAccessState = MyStaffAccessState(),
     authUserEmail: String,
     isCloudConnected: Boolean = true,
     isAuthLoading: Boolean = false,
@@ -124,6 +143,7 @@ fun AdminBackendScreen(
     rooms: List<AdminRoomOverview>,
     users: List<AdminUserSummary>,
     tourLeaders: List<RegisteredTourLeader> = emptyList(),
+    staffEntries: List<StaffAccessEntry> = emptyList(),
     monitorError: String?,
     isSavingConfig: Boolean,
     configFeedback: String?,
@@ -142,10 +162,45 @@ fun AdminBackendScreen(
     onSaveGlobalConfig: (GlobalAppConfig) -> Unit,
     onAddTourLeader: (email: String, label: String) -> Unit = { _, _ -> },
     onRemoveTourLeader: (leaderId: String, email: String) -> Unit = { _, _ -> },
+    onSaveStaffAccess: (email: String, label: String, role: StaffAccessRole, permissions: AdminTravelPermissions, active: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onRemoveStaffAccess: (accessId: String, email: String) -> Unit = { _, _ -> },
     onToggleRoomStatus: (roomId: String, currentStatus: String) -> Unit,
     onResolveRoomSos: (roomId: String) -> Unit,
     onRemoveRoomMember: (roomId: String, memberUid: String) -> Unit,
     onDeleteRoom: (roomId: String) -> Unit,
+    storeProducts: List<StoreProduct> = emptyList(),
+    storeDiscounts: List<StoreDiscount> = emptyList(),
+    storeOrders: List<StoreOrder> = emptyList(),
+    storeSettings: StoreSettings = StoreSettings(),
+    isStoreBusy: Boolean = false,
+    storeFeedback: String? = null,
+    storeError: String? = null,
+    onClearStoreMessages: () -> Unit = {},
+    onSeedStarterCatalog: () -> Unit = {},
+    onSaveStoreProduct: (product: StoreProduct, isNew: Boolean) -> Unit = { _, _ -> },
+    onDeleteStoreProduct: (productId: String) -> Unit = {},
+    onSaveStoreDiscount: (discount: StoreDiscount, isNew: Boolean) -> Unit = { _, _ -> },
+    onDeleteStoreDiscount: (code: String) -> Unit = {},
+    onSaveStoreSettings: (settings: StoreSettings) -> Unit = {},
+    onUpdateStoreOrderFulfillment: (
+        orderId: String,
+        orderStatus: StoreOrderStatus,
+        shippingCourier: String?,
+        trackingNumber: String?,
+        roamingActivationCode: String?,
+        roamingActivationNote: String?,
+        adminNotes: String?
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    umrahPackages: List<UmrahPackage> = emptyList(),
+    adminUmrahBookings: List<UmrahBooking> = emptyList(),
+    isUmrahBusy: Boolean = false,
+    umrahFeedback: String? = null,
+    umrahError: String? = null,
+    onClearUmrahMessages: () -> Unit = {},
+    onSeedUmrahPackages: () -> Unit = {},
+    onSaveUmrahPackage: (pkg: UmrahPackage, isNew: Boolean) -> Unit = { _, _ -> },
+    onDeleteUmrahPackage: (packageId: String) -> Unit = {},
+    onAdminUpdateUmrahBooking: (booking: UmrahBooking) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -163,11 +218,33 @@ fun AdminBackendScreen(
         }
     }
 
-    var activeTab by remember { mutableStateOf(0) } // 0 = Pantau Aktif, 1 = Pengaturan Backend
+    var activeTab by remember { mutableStateOf(0) } // 0 = Pantau Aktif, 1 = Umroh, 2 = Toko, 3 = Backend
     var expandedRoomId by remember { mutableStateOf<String?>(null) }
     var userQuery by remember { mutableStateOf("") }
-    var leaderEmailInput by remember { mutableStateOf("") }
-    var leaderLabelInput by remember { mutableStateOf("") }
+    var staffEmailInput by remember { mutableStateOf("") }
+    var staffLabelInput by remember { mutableStateOf("") }
+    var staffRoleInput by remember { mutableStateOf(StaffAccessRole.ADMIN_TRAVEL) }
+    var staffPermsInput by remember { mutableStateOf(AdminTravelPermissions.DEFAULT_TRAVEL) }
+    var staffEditingActive by remember { mutableStateOf(true) }
+    var isEditingExistingStaff by remember { mutableStateOf(false) }
+
+    val displayStaffEntries = remember(staffEntries, tourLeaders) {
+        if (staffEntries.isNotEmpty()) staffEntries
+        else tourLeaders.map { tl ->
+            StaffAccessEntry(
+                id = tl.id,
+                email = tl.email,
+                label = tl.label,
+                role = StaffAccessRole.MUTAWWIF,
+                permissions = AdminTravelPermissions(canCreateRooms = true),
+                active = true,
+                addedByUid = tl.addedByUid,
+                createdAtLabel = tl.createdAtLabel,
+                createdAtMs = tl.createdAtMs,
+                isLegacyTourLeader = true
+            )
+        }
+    }
 
     var draftOffRoute by remember(globalConfig) {
         mutableStateOf(globalConfig.defaultOffRouteToleranceMeters.toString())
@@ -202,6 +279,24 @@ fun AdminBackendScreen(
     var draftPublicWebUrl by remember(globalConfig) {
         mutableStateOf(globalConfig.publicWebBaseUrl)
     }
+    var draftHideStore by remember(globalConfig) {
+        mutableStateOf(globalConfig.hideStore)
+    }
+    var draftHideUmrahBooking by remember(globalConfig) {
+        mutableStateOf(globalConfig.hideUmrahBooking)
+    }
+    var draftHideManasikGuide by remember(globalConfig) {
+        mutableStateOf(globalConfig.hideManasikGuide)
+    }
+    var draftHidePrayerGuide by remember(globalConfig) {
+        mutableStateOf(globalConfig.hidePrayerGuide)
+    }
+    var draftHideManasikAssistant by remember(globalConfig) {
+        mutableStateOf(globalConfig.hideManasikAssistant)
+    }
+    var draftHideTripHistory by remember(globalConfig) {
+        mutableStateOf(globalConfig.hideTripHistory)
+    }
 
     LaunchedEffect(globalConfig) {
         draftOffRoute = globalConfig.defaultOffRouteToleranceMeters.toString()
@@ -215,6 +310,12 @@ fun AdminBackendScreen(
         draftAllowGuest = globalConfig.allowGuestMode
         draftAllowNewRooms = globalConfig.allowNewRooms
         draftPublicWebUrl = globalConfig.publicWebBaseUrl
+        draftHideStore = globalConfig.hideStore
+        draftHideUmrahBooking = globalConfig.hideUmrahBooking
+        draftHideManasikGuide = globalConfig.hideManasikGuide
+        draftHidePrayerGuide = globalConfig.hidePrayerGuide
+        draftHideManasikAssistant = globalConfig.hideManasikAssistant
+        draftHideTripHistory = globalConfig.hideTripHistory
     }
 
     val nowMs = System.currentTimeMillis()
@@ -267,7 +368,7 @@ fun AdminBackendScreen(
             )
         },
         bottomBar = {
-            if (isVerifiedAdmin && activeTab == 1) {
+            if (isVerifiedAdmin && activeTab == 3) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 3.dp,
@@ -296,7 +397,13 @@ fun AdminBackendScreen(
                                         announcementMessage = draftAnnouncementMsg,
                                         allowGuestMode = draftAllowGuest,
                                         allowNewRooms = draftAllowNewRooms,
-                                        publicWebBaseUrl = draftPublicWebUrl.trim().trimEnd('/').take(200)
+                                        publicWebBaseUrl = draftPublicWebUrl.trim().trimEnd('/').take(200),
+                                        hideStore = draftHideStore,
+                                        hideUmrahBooking = draftHideUmrahBooking,
+                                        hideManasikGuide = draftHideManasikGuide,
+                                        hidePrayerGuide = draftHidePrayerGuide,
+                                        hideManasikAssistant = draftHideManasikAssistant,
+                                        hideTripHistory = draftHideTripHistory
                                     )
                                 )
                             },
@@ -408,7 +515,7 @@ fun AdminBackendScreen(
                         }
 
                         Text(
-                            text = "Panel Admin Backend membaca telemetri semua jamaah secara real-time dan mengubah pengaturan global. Masuk menggunakan akun Google terverifikasi ${FirestoreConvoyRepository.ADMIN_EMAIL} (sesi saat ini: ${authUserEmail.ifBlank { "belum login Google/Email" }}).",
+                            text = "Panel Admin Backend membaca telemetri semua jamaah secara real-time dan mengubah pengaturan global. Masuk menggunakan akun Google Super Admin (${FirestoreConvoyRepository.ADMIN_EMAIL}) atau Co Super Admin terverifikasi (sesi saat ini: ${authUserEmail.ifBlank { "belum login Google/Email" }}).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -621,6 +728,11 @@ fun AdminBackendScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val consoleRoleLabel = if (isPrimarySuperAdmin || staffAccess.role == ResolvedStaffRole.SUPER_ADMIN) {
+                            "SUPER ADMIN UTAMA"
+                        } else {
+                            "CO SUPER ADMIN"
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -632,12 +744,12 @@ fun AdminBackendScreen(
                                 fontSize = 14.sp
                             )
                             Surface(
-                                color = Color(0xFF14532D),
+                                color = if (isPrimarySuperAdmin) Color(0xFF78350F) else Color(0xFF14532D),
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    text = "SYNC REAL-TIME",
-                                    color = Color(0xFF86EFAC),
+                                    text = consoleRoleLabel,
+                                    color = if (isPrimarySuperAdmin) Color(0xFFFCD34D) else Color(0xFF86EFAC),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -682,16 +794,30 @@ fun AdminBackendScreen(
                 SegmentedButton(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 4)
                 ) {
-                    Text("Pantau Aktif", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text("Pantau", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 1, softWrap = false)
                 }
                 SegmentedButton(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 4)
                 ) {
-                    Text("Pengaturan Backend", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text("Umroh (${adminUmrahBookings.size})", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                }
+                SegmentedButton(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 4)
+                ) {
+                    Text("Toko (${storeOrders.size})", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                }
+                SegmentedButton(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 3, count = 4)
+                ) {
+                    Text("Backend", fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 1, softWrap = false)
                 }
             }
 
@@ -766,7 +892,7 @@ fun AdminBackendScreen(
 
                 // Quick Shortcut to Tour Leader Allowlist
                 Card(
-                    onClick = { activeTab = 1 },
+                    onClick = { activeTab = 3 },
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFECFDF5)),
                     border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
@@ -791,15 +917,19 @@ fun AdminBackendScreen(
                                 )
                             }
                         }
+                        val activeStaffCount = displayStaffEntries.count { it.active }
+                        val travelAdminCount = displayStaffEntries.count { it.role == StaffAccessRole.ADMIN_TRAVEL && it.active }
+                        val coSuperCount = displayStaffEntries.count { it.role == StaffAccessRole.CO_SUPER_ADMIN && it.active }
+                        val mutawwifCount = displayStaffEntries.count { it.role == StaffAccessRole.MUTAWWIF && it.active }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Email Ketua Rombongan (${tourLeaders.size} terdaftar)",
+                                text = "Akses Staff, Admin Travel & Mutawwif ($activeStaffCount)",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF064E3B)
                             )
                             Text(
-                                text = "Kelola email yang berhak membuat rombongan baru",
+                                text = "Co Super: $coSuperCount · Admin Travel: $travelAdminCount · Mutawwif: $mutawwifCount",
                                 fontSize = 11.sp,
                                 color = Color(0xFF047857)
                             )
@@ -1223,8 +1353,165 @@ fun AdminBackendScreen(
                         }
                     }
                 }
+            } else if (activeTab == 1) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (globalConfig.hideUmrahBooking) Color(0xFFFFFBEB) else Color(0xFFECFDF5),
+                    border = BorderStroke(
+                        1.dp,
+                        if (globalConfig.hideUmrahBooking) Color(0xFFF59E0B) else Color(0xFFA7F3D0)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (globalConfig.hideUmrahBooking) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = if (globalConfig.hideUmrahBooking) Color(0xFFB45309) else Color(0xFF047857),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (globalConfig.hideUmrahBooking) {
+                                    "Menu Paket & Kesiapan Umroh Disembunyikan (Hide)"
+                                } else {
+                                    "Menu Paket & Kesiapan Umroh Tampil untuk Jamaah"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (globalConfig.hideUmrahBooking) Color(0xFF92400E) else Color(0xFF065F46)
+                            )
+                            Text(
+                                text = if (globalConfig.hideUmrahBooking) {
+                                    "Kartu Pemesanan Paket & Kesiapan Umroh sementara sembunyi di Dashboard."
+                                } else {
+                                    "Anda tetap bisa sembunyikan fitur Paket Umroh sementara kapan saja."
+                                },
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val nextHide = !globalConfig.hideUmrahBooking
+                                draftHideUmrahBooking = nextHide
+                                onSaveGlobalConfig(globalConfig.copy(hideUmrahBooking = nextHide))
+                            },
+                            enabled = !isSavingConfig,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (globalConfig.hideUmrahBooking) Color(0xFF047857) else Color(0xFFB45309),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                text = if (globalConfig.hideUmrahBooking) "Unhide" else "Hide",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                AdminUmrahBackendPanel(
+                    packages = umrahPackages,
+                    bookings = adminUmrahBookings,
+                    isBusy = isUmrahBusy,
+                    feedbackMessage = umrahFeedback,
+                    errorMessage = umrahError,
+                    onClearMessages = onClearUmrahMessages,
+                    onSeedPackages = onSeedUmrahPackages,
+                    onSavePackage = onSaveUmrahPackage,
+                    onDeletePackage = onDeleteUmrahPackage,
+                    onUpdateBooking = onAdminUpdateUmrahBooking
+                )
+            } else if (activeTab == 2) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (globalConfig.hideStore) Color(0xFFFFFBEB) else Color(0xFFECFDF5),
+                    border = BorderStroke(
+                        1.dp,
+                        if (globalConfig.hideStore) Color(0xFFF59E0B) else Color(0xFFA7F3D0)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (globalConfig.hideStore) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = if (globalConfig.hideStore) Color(0xFFB45309) else Color(0xFF047857),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (globalConfig.hideStore) {
+                                    "Etalase Toko Disembunyikan (Hide)"
+                                } else {
+                                    "Etalase Toko Tampil untuk Jamaah"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (globalConfig.hideStore) Color(0xFF92400E) else Color(0xFF065F46)
+                            )
+                            Text(
+                                text = if (globalConfig.hideStore) {
+                                    "Fitur Toko sementara sembunyi di Dashboard sampai di-unhide."
+                                } else {
+                                    "Anda tetap bisa sembunyikan fitur Toko sementara kapan saja."
+                                },
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val nextHide = !globalConfig.hideStore
+                                draftHideStore = nextHide
+                                onSaveGlobalConfig(globalConfig.copy(hideStore = nextHide))
+                            },
+                            enabled = !isSavingConfig,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (globalConfig.hideStore) Color(0xFF047857) else Color(0xFFB45309),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                text = if (globalConfig.hideStore) "Unhide" else "Hide",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                AdminStoreBackendSection(
+                    storeProducts = storeProducts,
+                    storeDiscounts = storeDiscounts,
+                    storeOrders = storeOrders,
+                    storeSettings = storeSettings,
+                    isStoreBusy = isStoreBusy,
+                    storeFeedback = storeFeedback,
+                    storeError = storeError,
+                    onClearStoreMessages = onClearStoreMessages,
+                    onSeedStarterCatalog = onSeedStarterCatalog,
+                    onSaveStoreProduct = onSaveStoreProduct,
+                    onDeleteStoreProduct = onDeleteStoreProduct,
+                    onSaveStoreDiscount = onSaveStoreDiscount,
+                    onDeleteStoreDiscount = onDeleteStoreDiscount,
+                    onSaveStoreSettings = onSaveStoreSettings,
+                    onUpdateOrderFulfillment = onUpdateStoreOrderFulfillment
+                )
             } else {
-                // Tab 1: Global Backend Settings & Tour Leader Email Allowlist
+                // Tab 2: Global Backend Settings & Tour Leader Email Allowlist
                 if (configFeedback != null) {
                     Surface(
                         color = Color(0xFFECFDF5),
@@ -1253,21 +1540,26 @@ fun AdminBackendScreen(
                 }
 
                 AdminSectionCard(
-                    title = "Email Ketua Rombongan (${tourLeaders.size})",
+                    title = "Akses Staff, Admin Travel, Co Super Admin & Mutawwif (${displayStaffEntries.size})",
                     icon = Icons.Rounded.PersonAdd
                 ) {
                     Text(
-                        text = "Menu 'Buat Rombongan Baru' hanya muncul untuk email Ketua Rombongan di daftar ini (+ Admin ${FirestoreConvoyRepository.ADMIN_EMAIL}). Pengguna lain hanya bisa Gabung Rombongan.",
+                        text = if (isPrimarySuperAdmin) {
+                            "Daftarkan email sebagai Mutawwif (buat room), Admin Travel (atur izin 7 modul backend), atau Co Super Admin (kendali penuh konsol). Super Admin utama: ${FirestoreConvoyRepository.ADMIN_EMAIL}."
+                        } else {
+                            "Anda masuk sebagai Co Super Admin. Anda dapat mengelola akses Mutawwif dan Admin Travel beserta izin modul backend-nya (peran Co Super Admin hanya dikelola Super Admin utama)."
+                        },
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     OutlinedTextField(
-                        value = leaderEmailInput,
-                        onValueChange = { leaderEmailInput = it },
-                        label = { Text("Email Google Ketua Rombongan") },
-                        placeholder = { Text("mutawwif@gmail.com") },
+                        value = staffEmailInput,
+                        onValueChange = { if (!isEditingExistingStaff) staffEmailInput = it },
+                        enabled = !isEditingExistingStaff,
+                        label = { Text("Email Google Staff / Admin / Mutawwif") },
+                        placeholder = { Text("admin.travel@gmail.com") },
                         leadingIcon = {
                             Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
@@ -1278,51 +1570,235 @@ fun AdminBackendScreen(
                     )
 
                     OutlinedTextField(
-                        value = leaderLabelInput,
-                        onValueChange = { leaderLabelInput = it.take(80) },
-                        label = { Text("Nama / Kloter / Travel (opsional)") },
-                        placeholder = { Text("Ust. Fauzi · Kloter 01") },
+                        value = staffLabelInput,
+                        onValueChange = { staffLabelInput = it.take(80) },
+                        label = { Text("Nama / Cabang Travel / Kloter (opsional)") },
+                        placeholder = { Text("Admin Safar Jakarta · Kloter 01") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     )
 
-                    Button(
-                        onClick = {
-                            val email = leaderEmailInput.trim()
-                            val label = leaderLabelInput.trim()
-                            if (email.isNotEmpty()) {
-                                onAddTourLeader(email, label)
-                                leaderEmailInput = ""
-                                leaderLabelInput = ""
+                    Text(
+                        text = "Pilih Peran Akses:",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            Triple(
+                                StaffAccessRole.MUTAWWIF,
+                                "Mutawwif / Ketua Rombongan",
+                                "Berhak membuat & memimpin rombongan GPS baru tanpa akses backend."
+                            ),
+                            Triple(
+                                StaffAccessRole.ADMIN_TRAVEL,
+                                "Admin Travel",
+                                "Masuk ke Backend Admin Travel khusus dengan modul dipilih oleh Super Admin."
+                            ),
+                            Triple(
+                                StaffAccessRole.CO_SUPER_ADMIN,
+                                "Co Super Admin",
+                                if (isPrimarySuperAdmin) {
+                                    "Akses penuh ke Admin Backend Console (Pantau, Umroh, Toko, Staff)."
+                                } else {
+                                    "Hanya Super Admin Utama yang berhak menunjuk Co Super Admin."
+                                }
+                            )
+                        ).forEach { (roleOpt, roleTitle, roleDesc) ->
+                            val enabledChoice = roleOpt != StaffAccessRole.CO_SUPER_ADMIN || isPrimarySuperAdmin
+                            val selectedChoice = staffRoleInput == roleOpt
+                            Surface(
+                                onClick = {
+                                    if (enabledChoice) {
+                                        staffRoleInput = roleOpt
+                                        if (roleOpt == StaffAccessRole.ADMIN_TRAVEL && staffPermsInput.activeCount() == 0) {
+                                            staffPermsInput = AdminTravelPermissions.DEFAULT_TRAVEL
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = when {
+                                    selectedChoice && roleOpt == StaffAccessRole.CO_SUPER_ADMIN -> Color(0xFFFEF3C7)
+                                    selectedChoice && roleOpt == StaffAccessRole.ADMIN_TRAVEL -> Color(0xFFECFDF5)
+                                    selectedChoice -> Color(0xFFE0F2FE)
+                                    !enabledChoice -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                    else -> MaterialTheme.colorScheme.background
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        selectedChoice && roleOpt == StaffAccessRole.CO_SUPER_ADMIN -> Color(0xFFD97706)
+                                        selectedChoice && roleOpt == StaffAccessRole.ADMIN_TRAVEL -> Color(0xFF047857)
+                                        selectedChoice -> Color(0xFF0284C7)
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = roleTitle + if (selectedChoice) " ✓" else "",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (enabledChoice) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = roleDesc,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        },
-                        enabled = !isSavingTourLeader && leaderEmailInput.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF047857),
-                            contentColor = Color.White
-                        )
+                        }
+                    }
+
+                    if (staffRoleInput == StaffAccessRole.ADMIN_TRAVEL) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Hak Akses Modul Admin Travel (${staffPermsInput.activeCount()}/7 aktif)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF047857)
+                                )
+                                AdminSwitchRow(
+                                    label = "Verifikasi Booking & Dokumen Jamaah",
+                                    subtitle = "Cek bayar DP/cicilan, visa, paspor & terbitkan tiket",
+                                    checked = staffPermsInput.umrahBookings,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(umrahBookings = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Kelola Paket Umroh",
+                                    subtitle = "Tambah, ubah, dan isi paket umroh",
+                                    checked = staffPermsInput.umrahPackages,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(umrahPackages = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Proses Order & Resi Toko",
+                                    subtitle = "Verifikasi pembayaran, resi kurir & kode eSIM roaming",
+                                    checked = staffPermsInput.storeOrders,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(storeOrders = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Kelola Produk, Diskon & Ongkir Toko",
+                                    subtitle = "Edit katalog oleh-oleh, kuota roaming & voucher",
+                                    checked = staffPermsInput.storeCatalog,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(storeCatalog = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Pantau Room GPS, Jamaah & Paket Akun",
+                                    subtitle = "Monitor posisi rombongan, reset SOS & atur kuota akun",
+                                    checked = staffPermsInput.convoyMonitor,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(convoyMonitor = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Hide Fitur & Pengumuman Global",
+                                    subtitle = "Sembunyikan menu sementara & kirim info pengumuman",
+                                    checked = staffPermsInput.featureVisibility,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(featureVisibility = it) }
+                                )
+                                AdminSwitchRow(
+                                    label = "Buat Room GPS Rombongan Baru",
+                                    subtitle = "Izinkan membuka room tracking baru sebagai ketua",
+                                    checked = staffPermsInput.canCreateRooms,
+                                    onCheckedChange = { staffPermsInput = staffPermsInput.copy(canCreateRooms = it) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (isSavingTourLeader) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
+                        Button(
+                            onClick = {
+                                val email = staffEmailInput.trim()
+                                val label = staffLabelInput.trim()
+                                if (email.isNotEmpty()) {
+                                    val effectivePerms = when (staffRoleInput) {
+                                        StaffAccessRole.MUTAWWIF -> AdminTravelPermissions(canCreateRooms = true)
+                                        StaffAccessRole.ADMIN_TRAVEL -> staffPermsInput
+                                        StaffAccessRole.CO_SUPER_ADMIN -> AdminTravelPermissions.FULL
+                                    }
+                                    onSaveStaffAccess(
+                                        email,
+                                        label,
+                                        staffRoleInput,
+                                        effectivePerms,
+                                        if (isEditingExistingStaff) staffEditingActive else true
+                                    )
+                                    staffEmailInput = ""
+                                    staffLabelInput = ""
+                                    staffRoleInput = StaffAccessRole.ADMIN_TRAVEL
+                                    staffPermsInput = AdminTravelPermissions.DEFAULT_TRAVEL
+                                    staffEditingActive = true
+                                    isEditingExistingStaff = false
+                                }
+                            },
+                            enabled = !isSavingTourLeader && staffEmailInput.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF047857),
+                                contentColor = Color.White
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Mendaftarkan...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.PersonAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Daftarkan Email Ketua Rombongan", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        ) {
+                            if (isSavingTourLeader) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Menyimpan...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Icon(
+                                    imageVector = if (isEditingExistingStaff) Icons.Rounded.Save else Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isEditingExistingStaff) "Simpan Perubahan Akses" else "Simpan Akses Email",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        if (isEditingExistingStaff) {
+                            OutlinedButton(
+                                onClick = {
+                                    staffEmailInput = ""
+                                    staffLabelInput = ""
+                                    staffRoleInput = StaffAccessRole.ADMIN_TRAVEL
+                                    staffPermsInput = AdminTravelPermissions.DEFAULT_TRAVEL
+                                    staffEditingActive = true
+                                    isEditingExistingStaff = false
+                                },
+                                modifier = Modifier.height(46.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Batal", fontSize = 12.sp)
+                            }
                         }
                     }
 
@@ -1345,56 +1821,165 @@ fun AdminBackendScreen(
                         }
                     }
 
-                    if (tourLeaders.isEmpty()) {
+                    if (displayStaffEntries.isEmpty()) {
                         Text(
-                            text = "Belum ada email Ketua Rombongan tambahan yang didaftarkan.",
+                            text = "Belum ada staff, Admin Travel, atau Mutawwif tambahan yang didaftarkan.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        tourLeaders.forEach { leader ->
+                        displayStaffEntries.forEach { entry ->
+                            val isCoSuper = entry.role == StaffAccessRole.CO_SUPER_ADMIN
+                            val canModify = isPrimarySuperAdmin || !isCoSuper
+                            val permSummary = when (entry.role) {
+                                StaffAccessRole.CO_SUPER_ADMIN -> "Akses Penuh Konsol Super Admin"
+                                StaffAccessRole.MUTAWWIF -> "Buat & Pimpin Room Rombongan"
+                                StaffAccessRole.ADMIN_TRAVEL -> buildList {
+                                    if (entry.permissions.umrahBookings) add("Booking Umroh")
+                                    if (entry.permissions.umrahPackages) add("Paket Umroh")
+                                    if (entry.permissions.storeOrders) add("Order Toko")
+                                    if (entry.permissions.storeCatalog) add("Katalog Toko")
+                                    if (entry.permissions.convoyMonitor) add("Pantau Room")
+                                    if (entry.permissions.featureVisibility) add("Hide Fitur")
+                                    if (entry.permissions.canCreateRooms) add("Buat Room")
+                                }.ifEmpty { listOf("Belum ada modul diaktifkan") }.joinToString(" · ")
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (entry.active) MaterialTheme.colorScheme.outline else Color(0xFFFCA5A5)
+                                ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = leader.email,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = buildString {
-                                                if (leader.label.isNotBlank()) {
-                                                    append(leader.label)
-                                                    append(" · ")
-                                                }
-                                                append("Terdaftar ${leader.createdAtLabel}")
-                                            },
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onRemoveTourLeader(leader.id, leader.email) },
-                                        enabled = !isSavingTourLeader
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "Hapus ${leader.email}",
-                                            tint = Color(0xFFDC2626),
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = entry.email,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Surface(
+                                                    color = when (entry.role) {
+                                                        StaffAccessRole.CO_SUPER_ADMIN -> Color(0xFFFEF3C7)
+                                                        StaffAccessRole.ADMIN_TRAVEL -> Color(0xFFD1FAE5)
+                                                        StaffAccessRole.MUTAWWIF -> Color(0xFFE0F2FE)
+                                                    },
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = when (entry.role) {
+                                                            StaffAccessRole.CO_SUPER_ADMIN -> "Co Super"
+                                                            StaffAccessRole.ADMIN_TRAVEL -> "Admin Travel"
+                                                            StaffAccessRole.MUTAWWIF -> "Mutawwif"
+                                                        },
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = when (entry.role) {
+                                                            StaffAccessRole.CO_SUPER_ADMIN -> Color(0xFF92400E)
+                                                            StaffAccessRole.ADMIN_TRAVEL -> Color(0xFF065F46)
+                                                            StaffAccessRole.MUTAWWIF -> Color(0xFF075985)
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = buildString {
+                                                    if (entry.label.isNotBlank()) {
+                                                        append(entry.label)
+                                                        append(" · ")
+                                                    }
+                                                    append(if (entry.active) "Aktif" else "Nonaktif")
+                                                    if (entry.createdAtLabel != "-") {
+                                                        append(" · ${entry.createdAtLabel}")
+                                                    }
+                                                },
+                                                fontSize = 10.sp,
+                                                color = if (entry.active) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFB91C1C),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = permSummary,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        color = Color(0xFF047857)
+                                    )
+
+                                    if (canModify) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    staffEmailInput = entry.email
+                                                    staffLabelInput = entry.label
+                                                    staffRoleInput = entry.role
+                                                    staffPermsInput = entry.permissions
+                                                    staffEditingActive = entry.active
+                                                    isEditingExistingStaff = true
+                                                },
+                                                enabled = !isSavingTourLeader,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Ubah Izin", fontSize = 10.5.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSaveStaffAccess(
+                                                        entry.email,
+                                                        entry.label,
+                                                        entry.role,
+                                                        entry.permissions,
+                                                        !entry.active
+                                                    )
+                                                },
+                                                enabled = !isSavingTourLeader,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (entry.active) "Nonaktifkan" else "Aktifkan",
+                                                    fontSize = 10.5.sp,
+                                                    color = if (entry.active) Color(0xFFB45309) else Color(0xFF047857)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.weight(1f))
+                                            IconButton(
+                                                onClick = { onRemoveStaffAccess(entry.id, entry.email) },
+                                                enabled = !isSavingTourLeader
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Hapus ${entry.email}",
+                                                    tint = Color(0xFFDC2626),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1457,6 +2042,54 @@ fun AdminBackendScreen(
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
+                    )
+                }
+
+                AdminSectionCard(
+                    title = "Sembunyikan Fitur Sementara (Hide / Unhide)",
+                    icon = Icons.Rounded.VisibilityOff
+                ) {
+                    Text(
+                        text = "Aktifkan Hide untuk menyembunyikan fitur pilihan sementara waktu dari menu pengguna Web & Android sampai Anda Unhide kembali.",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Paket & Kesiapan Umroh",
+                        subtitle = if (draftHideUmrahBooking) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL di Dashboard",
+                        checked = draftHideUmrahBooking,
+                        onCheckedChange = { draftHideUmrahBooking = it }
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Toko Safar & Kuota Roaming",
+                        subtitle = if (draftHideStore) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL untuk pengguna",
+                        checked = draftHideStore,
+                        onCheckedChange = { draftHideStore = it }
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Panduan Manasik Umroh & Haji",
+                        subtitle = if (draftHideManasikGuide) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL untuk pengguna",
+                        checked = draftHideManasikGuide,
+                        onCheckedChange = { draftHideManasikGuide = it }
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Kumpulan Doa Travel & Harian",
+                        subtitle = if (draftHidePrayerGuide) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL untuk pengguna",
+                        checked = draftHidePrayerGuide,
+                        onCheckedChange = { draftHidePrayerGuide = it }
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Tanya Mutawwif AI",
+                        subtitle = if (draftHideManasikAssistant) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL untuk pengguna",
+                        checked = draftHideManasikAssistant,
+                        onCheckedChange = { draftHideManasikAssistant = it }
+                    )
+                    AdminSwitchRow(
+                        label = "Sembunyikan Riwayat Safar & Ekspor Log",
+                        subtitle = if (draftHideTripHistory) "Status: HIDDEN (Tersembunyi sementara)" else "Status: TAMPIL untuk pengguna",
+                        checked = draftHideTripHistory,
+                        onCheckedChange = { draftHideTripHistory = it }
                     )
                 }
 

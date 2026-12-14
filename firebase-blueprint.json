@@ -333,6 +333,12 @@
         "allowGuestMode": { "type": "boolean" },
         "allowNewRooms": { "type": "boolean" },
         "publicWebBaseUrl": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "hideStore": { "type": "boolean" },
+        "hideManasikGuide": { "type": "boolean" },
+        "hidePrayerGuide": { "type": "boolean" },
+        "hideManasikAssistant": { "type": "boolean" },
+        "hideTripHistory": { "type": "boolean" },
+        "hideUmrahBooking": { "type": "boolean" },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -627,6 +633,412 @@
         "passwordHash",
         "updatedAt"
       ]
+    },
+    "StoreProduct": {
+      "title": "StoreProduct",
+      "description": "Toko Safar catalog item covering Hajj/Umrah gear, souvenirs (oleh-oleh), and international roaming packages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["PERLENGKAPAN", "OLEH_OLEH", "ROAMING"] },
+        "productType": { "type": "string", "enum": ["PHYSICAL", "DIGITAL_ROAMING"] },
+        "priceIdr": { "type": "number" },
+        "compareAtPriceIdr": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "stock": { "type": "number" },
+        "weightGrams": { "type": "number" },
+        "imageKey": { "type": "string", "maxLength": 64 },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "countryName": { "type": "string", "maxLength": 60 },
+        "quotaLabel": { "type": "string", "maxLength": 40 },
+        "validityDays": { "type": "number" },
+        "operatorNames": { "type": "string", "maxLength": 80 },
+        "roamingType": { "type": "string", "maxLength": 24 },
+        "variantOptions": { "type": "array", "items": { "type": "string" } },
+        "isFeatured": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sku",
+        "title",
+        "category",
+        "productType",
+        "priceIdr",
+        "stock",
+        "active",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreDiscount": {
+      "title": "StoreDiscount",
+      "description": "Promo code and voucher rules managed by Admin Backend for Toko Safar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Z0-9_-]{3,32}$" },
+        "code": { "type": "string", "pattern": "^[A-Z0-9_-]{3,32}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "discountType": { "type": "string", "enum": ["PERCENT", "FIXED"] },
+        "discountValue": { "type": "number" },
+        "minSubtotalIdr": { "type": "number" },
+        "maxDiscountIdr": { "type": "number" },
+        "appliesToCategory": { "type": "string", "enum": ["ALL", "PERLENGKAPAN", "OLEH_OLEH", "ROAMING"] },
+        "validUntilMs": { "type": "number" },
+        "usageLimit": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "title",
+        "discountType",
+        "discountValue",
+        "appliesToCategory",
+        "active",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreOrder": {
+      "title": "StoreOrder",
+      "description": "Buyer checkout order containing physical items and/or roaming quota packages with shipping and activation fulfillment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buyerEmail": { "type": "string", "maxLength": 160 },
+        "buyerPhone": { "type": "string", "maxLength": 32 },
+        "orderType": { "type": "string", "enum": ["PHYSICAL", "ROAMING", "MIXED"] },
+        "items": { "type": "array" },
+        "subtotalIdr": { "type": "number" },
+        "discountCode": { "type": "string", "maxLength": 32 },
+        "discountAmountIdr": { "type": "number" },
+        "shippingCostIdr": { "type": "number" },
+        "totalIdr": { "type": "number" },
+        "shippingCourier": { "type": "string", "maxLength": 60 },
+        "shippingAddress": { "type": "string", "maxLength": 300 },
+        "trackingNumber": { "type": "string", "maxLength": 64 },
+        "roamingTargetNumber": { "type": "string", "maxLength": 40 },
+        "roamingActivationCode": { "type": "string", "maxLength": 240 },
+        "roamingActivationNote": { "type": "string", "maxLength": 300 },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "paymentProofNote": { "type": "string", "maxLength": 240 },
+        "buyerNote": { "type": "string", "maxLength": 240 },
+        "adminNotes": { "type": "string", "maxLength": 300 },
+        "orderStatus": {
+          "type": "string",
+          "enum": ["PENDING_PAYMENT", "PAID", "PROCESSING", "SHIPPED", "ACTIVATED", "COMPLETED", "CANCELED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "orderCode",
+        "buyerUid",
+        "buyerName",
+        "orderType",
+        "items",
+        "subtotalIdr",
+        "discountAmountIdr",
+        "shippingCostIdr",
+        "totalIdr",
+        "orderStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Global Toko Safar shipping rates, bank/QRIS instructions, and operational settings managed by Admin.",
+      "type": "object",
+      "properties": {
+        "settingId": { "type": "string", "enum": ["config"] },
+        "storeOpen": { "type": "boolean" },
+        "storeHeadline": { "type": "string", "maxLength": 160 },
+        "whatsappContact": { "type": "string", "maxLength": 40 },
+        "paymentInstructions": { "type": "string", "maxLength": 400 },
+        "freeShippingThresholdIdr": { "type": "number" },
+        "jneRateIdr": { "type": "number" },
+        "jntRateIdr": { "type": "number" },
+        "sicepatRateIdr": { "type": "number" },
+        "haramainCargoRateIdr": { "type": "number" },
+        "roamingInstantFeeIdr": { "type": "number" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "settingId",
+        "storeOpen",
+        "freeShippingThresholdIdr",
+        "jneRateIdr",
+        "jntRateIdr",
+        "sicepatRateIdr",
+        "haramainCargoRateIdr",
+        "roamingInstantFeeIdr",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "UmrahPackage": {
+      "title": "UmrahPackage",
+      "description": "Selectable Umrah package catalog managed by Admin Backend with pricing tiers, hotel, airline, schedule, and room linkage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 64 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "packageType": {
+          "type": "string",
+          "enum": ["REGULER", "PLUS_WISATA", "VIP_RAMADHAN", "PRIVATE_KELUARGA", "HAJI_KHUSUS"]
+        },
+        "durationDays": { "type": "number" },
+        "airlineName": { "type": "string", "maxLength": 80 },
+        "departureCity": { "type": "string", "maxLength": 80 },
+        "departureAirport": { "type": "string", "maxLength": 120 },
+        "departureDateLabel": { "type": "string", "maxLength": 40 },
+        "returnDateLabel": { "type": "string", "maxLength": 40 },
+        "gatheringTimeLabel": { "type": "string", "maxLength": 80 },
+        "kloterCode": { "type": "string", "maxLength": 32 },
+        "linkedRoomId": { "type": "string", "maxLength": 32 },
+        "hotelMakkah": { "type": "string", "maxLength": 120 },
+        "hotelMadinah": { "type": "string", "maxLength": 120 },
+        "mutawwifName": { "type": "string", "maxLength": 80 },
+        "priceQuadIdr": { "type": "number" },
+        "priceTripleIdr": { "type": "number" },
+        "priceDoubleIdr": { "type": "number" },
+        "minDpIdr": { "type": "number" },
+        "installmentMonthsMax": { "type": "number" },
+        "quotaTotal": { "type": "number" },
+        "quotaRemaining": { "type": "number" },
+        "highlights": { "type": "array", "items": { "type": "string" } },
+        "isFeatured": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "title",
+        "packageType",
+        "durationDays",
+        "airlineName",
+        "departureCity",
+        "priceQuadIdr",
+        "priceTripleIdr",
+        "priceDoubleIdr",
+        "minDpIdr",
+        "installmentMonthsMax",
+        "quotaTotal",
+        "quotaRemaining",
+        "active",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UmrahBooking": {
+      "title": "UmrahBooking",
+      "description": "Pilgrim Umrah booking record tracking package type, DP & installment payments, document/vaccine/visa readiness, departure schedule, and flight ticket status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 128 },
+        "bookingCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "pilgrimUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pilgrimName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pilgrimEmail": { "type": "string", "maxLength": 160 },
+        "pilgrimPhone": { "type": "string", "maxLength": 32 },
+        "packageId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$", "minLength": 1, "maxLength": 64 },
+        "packageCode": { "type": "string", "maxLength": 32 },
+        "packageTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "packageType": {
+          "type": "string",
+          "enum": ["REGULER", "PLUS_WISATA", "VIP_RAMADHAN", "PRIVATE_KELUARGA", "HAJI_KHUSUS"]
+        },
+        "roomType": { "type": "string", "enum": ["QUAD", "TRIPLE", "DOUBLE"] },
+        "paxCount": { "type": "number" },
+        "totalPriceIdr": { "type": "number" },
+        "dpAmountIdr": { "type": "number" },
+        "paidAmountIdr": { "type": "number" },
+        "remainingAmountIdr": { "type": "number" },
+        "installmentPlanType": { "type": "string", "enum": ["FULL", "DP_CICILAN"] },
+        "installmentTargetCount": { "type": "number" },
+        "paidInstallmentCount": { "type": "number" },
+        "nextDueDateLabel": { "type": "string", "maxLength": 40 },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["UNPAID", "PENDING_VERIFICATION", "DP_PAID", "INSTALLMENT", "PAID_FULL", "CANCELED"]
+        },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "reportedPaymentAmountIdr": { "type": "number" },
+        "paymentProofNote": { "type": "string", "maxLength": 240 },
+        "paymentVerifiedNote": { "type": "string", "maxLength": 240 },
+        "bookingStatus": {
+          "type": "string",
+          "enum": ["BOOKED", "WAITING_DOCS", "READY_TO_DEPART", "DEPARTED", "COMPLETED", "CANCELED"]
+        },
+        "passportStatus": { "type": "string", "enum": ["MISSING", "SUBMITTED", "VERIFIED", "ISSUE"] },
+        "passportNumber": { "type": "string", "maxLength": 32 },
+        "passportExpiryLabel": { "type": "string", "maxLength": 32 },
+        "visaStatus": { "type": "string", "enum": ["NOT_APPLIED", "PROCESSING", "ISSUED", "REJECTED"] },
+        "visaNumber": { "type": "string", "maxLength": 40 },
+        "vaccineStatus": { "type": "string", "enum": ["MISSING", "SUBMITTED", "VERIFIED", "ISSUE"] },
+        "vaccineTypeNote": { "type": "string", "maxLength": 80 },
+        "ktpKkStatus": { "type": "string", "enum": ["MISSING", "SUBMITTED", "VERIFIED", "ISSUE"] },
+        "photoStatus": { "type": "string", "enum": ["MISSING", "SUBMITTED", "VERIFIED", "ISSUE"] },
+        "manasikEquipmentReady": { "type": "boolean" },
+        "documentAdminNote": { "type": "string", "maxLength": 300 },
+        "kloterCode": { "type": "string", "maxLength": 32 },
+        "linkedRoomId": { "type": "string", "maxLength": 32 },
+        "departureDateLabel": { "type": "string", "maxLength": 40 },
+        "returnDateLabel": { "type": "string", "maxLength": 40 },
+        "departureAirport": { "type": "string", "maxLength": 120 },
+        "gatheringTimeLabel": { "type": "string", "maxLength": 80 },
+        "hotelMakkah": { "type": "string", "maxLength": 120 },
+        "hotelMadinah": { "type": "string", "maxLength": 120 },
+        "mutawwifName": { "type": "string", "maxLength": 80 },
+        "ticketStatus": { "type": "string", "enum": ["NOT_ISSUED", "BOOKED_PNR", "ISSUED"] },
+        "airlineName": { "type": "string", "maxLength": 80 },
+        "bookingPnrCode": { "type": "string", "maxLength": 24 },
+        "flightNumberOut": { "type": "string", "maxLength": 24 },
+        "flightNumberReturn": { "type": "string", "maxLength": 24 },
+        "ticketNumber": { "type": "string", "maxLength": 40 },
+        "seatNumber": { "type": "string", "maxLength": 24 },
+        "pilgrimNote": { "type": "string", "maxLength": 240 },
+        "adminNotes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "bookingCode",
+        "pilgrimUid",
+        "pilgrimName",
+        "pilgrimEmail",
+        "pilgrimPhone",
+        "packageId",
+        "packageCode",
+        "packageTitle",
+        "packageType",
+        "roomType",
+        "paxCount",
+        "totalPriceIdr",
+        "dpAmountIdr",
+        "paidAmountIdr",
+        "remainingAmountIdr",
+        "installmentPlanType",
+        "installmentTargetCount",
+        "paidInstallmentCount",
+        "nextDueDateLabel",
+        "paymentStatus",
+        "paymentMethod",
+        "reportedPaymentAmountIdr",
+        "paymentProofNote",
+        "paymentVerifiedNote",
+        "bookingStatus",
+        "passportStatus",
+        "passportNumber",
+        "passportExpiryLabel",
+        "visaStatus",
+        "visaNumber",
+        "vaccineStatus",
+        "vaccineTypeNote",
+        "ktpKkStatus",
+        "photoStatus",
+        "manasikEquipmentReady",
+        "documentAdminNote",
+        "kloterCode",
+        "linkedRoomId",
+        "departureDateLabel",
+        "returnDateLabel",
+        "departureAirport",
+        "gatheringTimeLabel",
+        "hotelMakkah",
+        "hotelMadinah",
+        "mutawwifName",
+        "ticketStatus",
+        "airlineName",
+        "bookingPnrCode",
+        "flightNumberOut",
+        "flightNumberReturn",
+        "ticketNumber",
+        "seatNumber",
+        "pilgrimNote",
+        "adminNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffAccess": {
+      "title": "StaffAccess",
+      "description": "Super Admin and Co Super Admin managed directory of authorized staff emails (Mutawwif, Admin Travel with granular feature permissions, and Co Super Admin).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "label": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["MUTAWWIF", "ADMIN_TRAVEL", "CO_SUPER_ADMIN"] },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "umrahBookings": { "type": "boolean" },
+            "umrahPackages": { "type": "boolean" },
+            "storeOrders": { "type": "boolean" },
+            "storeCatalog": { "type": "boolean" },
+            "convoyMonitor": { "type": "boolean" },
+            "featureVisibility": { "type": "boolean" },
+            "canCreateRooms": { "type": "boolean" }
+          }
+        },
+        "active": { "type": "boolean" },
+        "addedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "label", "role", "permissions", "active", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "StaffAccessHash": {
+      "title": "StaffAccessHash",
+      "description": "PII-free SHA-256 email hash allowlist containing assigned role and Admin Travel feature permissions enforced by Firestore Security Rules.",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "role": { "type": "string", "enum": ["MUTAWWIF", "ADMIN_TRAVEL", "CO_SUPER_ADMIN"] },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "umrahBookings": { "type": "boolean" },
+            "umrahPackages": { "type": "boolean" },
+            "storeOrders": { "type": "boolean" },
+            "storeCatalog": { "type": "boolean" },
+            "convoyMonitor": { "type": "boolean" },
+            "featureVisibility": { "type": "boolean" },
+            "canCreateRooms": { "type": "boolean" }
+          }
+        },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "role", "permissions", "active", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -690,6 +1102,14 @@
       "schema": { "$ref": "#/entities/TourLeaderHash" },
       "description": "PII-free SHA-256 allowlist hashes checked when verifying Tour Leader eligibility."
     },
+    "/staff_access/{accessId}": {
+      "schema": { "$ref": "#/entities/StaffAccess" },
+      "description": "Admin-managed directory of authorized staff emails across Mutawwif, Admin Travel (with feature permissions), and Co Super Admin."
+    },
+    "/staff_access_hashes/{emailHash}": {
+      "schema": { "$ref": "#/entities/StaffAccessHash" },
+      "description": "PII-free SHA-256 email hash allowlist used by clients and Firestore rules to verify staff role and Admin Travel feature permissions."
+    },
     "/family_links/{inviteCode}": {
       "schema": { "$ref": "#/entities/FamilyLink" },
       "description": "Family monitoring invite links issued by room participants for read-only single-member tracking."
@@ -705,6 +1125,30 @@
     "/room_creation_usage/{usageId}": {
       "schema": { "$ref": "#/entities/RoomCreationUsage" },
       "description": "Monthly room creation quota counter per user ({uid}_{YYYY-MM})."
+    },
+    "/store_products/{productId}": {
+      "schema": { "$ref": "#/entities/StoreProduct" },
+      "description": "Toko Safar catalog of Hajj/Umrah souvenirs, prayer gear, and international roaming packages."
+    },
+    "/store_discounts/{discountId}": {
+      "schema": { "$ref": "#/entities/StoreDiscount" },
+      "description": "Promo codes and voucher rules for Toko Safar."
+    },
+    "/store_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/StoreOrder" },
+      "description": "Buyer-owned orders with shipping tracking and roaming eSIM/package activation status."
+    },
+    "/store_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store shipping courier rates, payment instructions, and operational toggles controlled by Admin."
+    },
+    "/umrah_packages/{packageId}": {
+      "schema": { "$ref": "#/entities/UmrahPackage" },
+      "description": "Catalog of Umrah departure packages (Reguler, Plus Wisata, VIP Ramadhan, Private Keluarga) managed by Admin."
+    },
+    "/umrah_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/UmrahBooking" },
+      "description": "Pilgrim-owned Umrah booking, DP/installment balance, visa/passport/vaccine readiness, departure schedule, and flight ticket record."
     }
   }
 }

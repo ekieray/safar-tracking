@@ -38,7 +38,9 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mosque
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,8 +80,16 @@ import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.model.ManasikProgressState
 import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.SubscriptionPlanCatalog
+import androidx.compose.material.icons.rounded.AirplaneTicket
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material3.LinearProgressIndicator
+import com.konvoiku.touring.model.StoreStarterCatalog
 import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.TripHistoryRecord
+import com.konvoiku.touring.model.UmrahBooking
+import com.konvoiku.touring.model.UmrahStarterCatalog
+import com.konvoiku.touring.model.UmrahTicketStatus
 import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleProfile
 import com.konvoiku.touring.ui.components.ConvoyAvatar
@@ -106,6 +116,9 @@ fun RoleSelectionScreen(
     globalConfig: GlobalAppConfig = GlobalAppConfig(),
     isAdminUser: Boolean = false,
     isVerifiedAdmin: Boolean = false,
+    isTravelAdmin: Boolean = false,
+    travelAdminPermCount: Int = 0,
+    staffRoleBadge: String? = null,
     canCreateRoom: Boolean = false,
     isCloudSyncConnected: Boolean = false,
     manasikProgress: ManasikProgressState = ManasikProgressState(),
@@ -122,8 +135,13 @@ fun RoleSelectionScreen(
     onRepeatTour: (TripHistoryRecord) -> Unit = {},
     onOpenManasik: (String) -> Unit = {},
     onOpenManasikAssistant: () -> Unit = {},
+    onOpenSafarStore: () -> Unit = {},
+    storeCartCount: Int = 0,
+    myUmrahBooking: UmrahBooking? = null,
+    onOpenUmrahBooking: (String) -> Unit = {},
     onOpenCustomizeProfile: () -> Unit = {},
     onOpenAdminBackend: () -> Unit = {},
+    onOpenAdminTravelBackend: () -> Unit = {},
     onOpenTripHistory: () -> Unit,
     onOpenAboutApp: () -> Unit,
     onLogout: () -> Unit = {}
@@ -163,46 +181,77 @@ fun RoleSelectionScreen(
                     }
                 },
                 actions = {
-                    Surface(
-                        onClick = { onOpenManasik("manasik") },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (!globalConfig.hideStore) {
+                        Surface(
+                            onClick = onOpenSafarStore,
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFEF3C7),
+                            contentColor = Color(0xFFB45309)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ShoppingBag,
+                                    contentDescription = "Toko Safar",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (storeCartCount > 0) "Toko ($storeCartCount)" else "Toko",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    if (!globalConfig.hideManasikGuide) {
+                        Surface(
+                            onClick = { onOpenManasik("manasik") },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MenuBook,
+                                    contentDescription = "Panduan Manasik",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Manasik",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (!globalConfig.hideTripHistory) {
+                        TextButton(
+                            onClick = onOpenTripHistory,
+                            contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MenuBook,
-                                contentDescription = "Panduan Manasik",
-                                modifier = Modifier.size(15.dp)
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = "Riwayat Safar",
+                                modifier = Modifier.size(17.dp)
                             )
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "Manasik",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = "$tripHistoryCount",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                         }
-                    }
-                    TextButton(
-                        onClick = onOpenTripHistory,
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = "Riwayat Safar",
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "$tripHistoryCount",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
                     }
                     IconButton(
                         onClick = onOpenAboutApp,
@@ -602,12 +651,34 @@ fun RoleSelectionScreen(
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Admin Backend Console",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Admin Backend Console",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (!staffRoleBadge.isNullOrBlank()) {
+                                        Surface(
+                                            color = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = staffRoleBadge,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFCD34D),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = if (isVerifiedAdmin) {
                                         "Live Terverifikasi · Pantau jamaah & kontrol global"
@@ -625,6 +696,335 @@ fun RoleSelectionScreen(
                                 contentDescription = "Buka Admin Backend",
                                 tint = Color(0xFF6EE7B7)
                             )
+                        }
+                    }
+                } else if (isTravelAdmin) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenAdminTravelBackend),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFF064E3B)
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFF34D399))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xFF047857),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Work,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFCD34D)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Backend Admin Travel",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        color = Color(0xFF34D399).copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "ADMIN TRAVEL",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFA7F3D0),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "$travelAdminPermCount modul aktif · Izin diatur oleh Super Admin",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFD1FAE5),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Backend Admin Travel",
+                                tint = Color(0xFFA7F3D0)
+                            )
+                        }
+                    }
+                }
+
+                if (!globalConfig.hideUmrahBooking) {
+                    if (myUmrahBooking != null) {
+                        val readiness = remember(myUmrahBooking) {
+                            UmrahStarterCatalog.computeReadiness(myUmrahBooking)
+                        }
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, Color(0xFF10B981))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Surface(
+                                            color = Color(0xFFECFDF5),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Mosque,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF047857)
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Perjalanan Umroh Saya",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF047857)
+                                            )
+                                            Text(
+                                                text = myUmrahBooking.packageTitle,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = if (readiness.hasPendingPaymentProof) Color(0xFF0369A1) else Color(0xFF064E3B),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (readiness.hasPendingPaymentProof) {
+                                                myUmrahBooking.paymentStatus.label
+                                            } else {
+                                                myUmrahBooking.bookingStatus.label
+                                            },
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (readiness.hasPendingPaymentProof) Color.White else Color(0xFFFCD34D),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (readiness.hasPendingPaymentProof) {
+                                                "Sah: ${StoreStarterCatalog.formatIdr(myUmrahBooking.paidAmountIdr)} (+${StoreStarterCatalog.formatIdr(readiness.pendingPaymentAmountIdr)} cek)"
+                                            } else {
+                                                "Bayar: ${StoreStarterCatalog.formatIdr(myUmrahBooking.paidAmountIdr)} (${readiness.paymentPercent}%)"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = when {
+                                                readiness.remainingBalanceIdr == 0L -> "Lunas 100%"
+                                                readiness.hasPendingPaymentProof && readiness.estimatedRemainingAfterPendingIdr == 0L ->
+                                                    "Est. Lunas (Cek)"
+                                                readiness.hasPendingPaymentProof ->
+                                                    "Est. Sisa ${StoreStarterCatalog.formatIdr(readiness.estimatedRemainingAfterPendingIdr)}"
+                                                else -> "Sisa ${StoreStarterCatalog.formatIdr(readiness.remainingBalanceIdr)}"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                readiness.remainingBalanceIdr == 0L -> Color(0xFF047857)
+                                                readiness.hasPendingPaymentProof -> Color(0xFF0369A1)
+                                                else -> Color(0xFFB45309)
+                                            }
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            val pct = if (readiness.hasPendingPaymentProof) {
+                                                readiness.projectedPaymentPercent
+                                            } else {
+                                                readiness.paymentPercent
+                                            }
+                                            (pct / 100f).coerceIn(0f, 1f)
+                                        },
+                                        color = if (readiness.hasPendingPaymentProof) Color(0xFF0284C7) else Color(0xFF047857),
+                                        trackColor = Color(0xFFD1FAE5),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = Color(0xFFF8FAFC),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text("Syarat & Visa", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                "${readiness.docsReadyCount}/6 · ${myUmrahBooking.visaStatus.label}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = Color(0xFFF8FAFC),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text("Berangkat & Tiket", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = if (myUmrahBooking.ticketStatus == UmrahTicketStatus.ISSUED) {
+                                                    "Terbit ${myUmrahBooking.bookingPnrCode}"
+                                                } else {
+                                                    myUmrahBooking.departureDateLabel.ifBlank { myUmrahBooking.ticketStatus.label }
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onOpenUmrahBooking("payment") },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857), contentColor = Color.White)
+                                    ) {
+                                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Bayar", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onOpenUmrahBooking("documents") },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Syarat", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onOpenUmrahBooking("schedule") },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.AirplaneTicket, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Tiket", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUmrahBooking("overview") },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B)),
+                            border = BorderStroke(1.dp, Color(0xFF10B981))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = Color(0xFF047857),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(46.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mosque,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFCD34D)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Pesan Paket Umroh & Kesiapan",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Pilih paket, pantau DP/cicilan, paspor, visa, vaksin & jadwal tiket",
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFFD1FAE5),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "Buka Paket Umroh",
+                                    tint = Color(0xFFFCD34D)
+                                )
+                            }
                         }
                     }
                 }
@@ -809,6 +1209,12 @@ fun RoleSelectionScreen(
             }
 
             // Card Manasik & GPS Check-in + Checklist Kegiatan Rombongan
+            if (!globalConfig.hideManasikGuide ||
+                !globalConfig.hidePrayerGuide ||
+                !globalConfig.hideManasikAssistant ||
+                !globalConfig.hideStore ||
+                activeRoom != null
+            ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Ibadah & Kegiatan Rombongan",
@@ -816,165 +1222,228 @@ fun RoleSelectionScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
 
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenManasik("manasik") },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                ) {
-                    Row(
+                if (!globalConfig.hideManasikGuide) {
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .clickable { onOpenManasik("manasik") },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(46.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuBook,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Panduan Manasik & GPS Check-in",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Umroh $umrahDoneCount/${ManasikGuideData.umrahSteps.size} · Haji $hajiDoneCount/${ManasikGuideData.hajjSteps.size} tahap · Doa & landmark Haramain",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Panduan Manasik & GPS Check-in",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Umroh $umrahDoneCount/${ManasikGuideData.umrahSteps.size} · Haji $hajiDoneCount/${ManasikGuideData.hajjSteps.size} tahap · Doa & landmark Haramain",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Panduan Manasik",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Buka Panduan Manasik",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
 
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenManasik("doa") },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                ) {
-                    Row(
+                if (!globalConfig.hidePrayerGuide) {
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .clickable { onOpenManasik("doa") },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
                     ) {
-                        Surface(
-                            color = Color(0xFFECFDF5),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(46.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Verified,
-                                    contentDescription = null,
-                                    tint = Color(0xFF047857)
+                            Surface(
+                                color = Color(0xFFECFDF5),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = Color(0xFF047857)
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Doa Travel Umroh & Harian",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Standar Tuntunan Kemenag RI & MUI · Arab, Latin & arti",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Doa Travel Umroh & Harian",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Standar Tuntunan Kemenag RI & MUI · Arab, Latin & arti",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Kumpulan Doa",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Buka Kumpulan Doa",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
 
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenManasikAssistant),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, Color(0xFFB45309).copy(alpha = 0.45f))
-                ) {
-                    Row(
+                if (!globalConfig.hideManasikAssistant) {
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .clickable(onClick = onOpenManasikAssistant),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFFB45309).copy(alpha = 0.45f))
                     ) {
-                        Surface(
-                            color = Color(0xFFFEF3C7),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(46.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = Color(0xFFB45309)
+                            Surface(
+                                color = Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = Color(0xFFB45309)
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tanya Mutawwif AI",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tanya doa, tata cara manasik & koordinasi jamaah",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Tanya Mutawwif AI",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Tanya doa, tata cara manasik & koordinasi jamaah",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Tanya Mutawwif AI",
+                                tint = Color(0xFFB45309)
                             )
                         }
+                    }
+                }
 
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Buka Tanya Mutawwif AI",
-                            tint = Color(0xFFB45309)
-                        )
+                if (!globalConfig.hideStore) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenSafarStore),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFF064E3B)
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFF10B981))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xFF047857),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ShoppingBag,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFCD34D)
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Toko Safar & Kuota Roaming",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Oleh-oleh Ajwa, perlengkapan ihram & eSIM Arab Saudi, Turki, Global",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFD1FAE5),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Toko Safar",
+                                tint = Color(0xFFFCD34D)
+                            )
+                        }
                     }
                 }
 
@@ -1033,6 +1502,7 @@ fun RoleSelectionScreen(
                         }
                     }
                 }
+            }
             }
 
             // Bagian "Rombongan Anda Saat Ini"
@@ -1222,25 +1692,27 @@ fun RoleSelectionScreen(
                                     )
                                 }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    showCompletedOptionsDialog = false
-                                    onOpenTripHistory()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Masuk ke Riwayat Perjalanan",
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            if (!globalConfig.hideTripHistory) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showCompletedOptionsDialog = false
+                                        onOpenTripHistory()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Masuk ke Riwayat Perjalanan",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     },
@@ -1254,64 +1726,66 @@ fun RoleSelectionScreen(
             }
 
             // Bagian "Riwayat Safar & Ekspor Log GPX"
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Riwayat Safar & Ekspor Log",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+            if (!globalConfig.hideTripHistory) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Riwayat Safar & Ekspor Log",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
 
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenTripHistory),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Row(
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .clickable(onClick = onOpenTripHistory),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(46.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Riwayat Safar ($tripHistoryCount)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = latestTripTitle?.let { "Terakhir: $it" } ?: "Lihat rekap rute & ekspor GPX/JSON",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Riwayat Safar ($tripHistoryCount)",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = latestTripTitle?.let { "Terakhir: $it" } ?: "Lihat rekap rute & ekspor GPX/JSON",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Riwayat Tour",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Buka Riwayat Tour",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
             }
