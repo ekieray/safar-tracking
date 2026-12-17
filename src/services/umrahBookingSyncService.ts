@@ -12,8 +12,15 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, ensureCloudSignedInUser } from '../firebase';
+import {
+  auth,
+  db,
+  ensureCloudSignedInUser,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import { STARTER_UMRAH_PACKAGES } from '../data/umrahPackagesSeed';
+import { sanitizeProofImageDataUrl } from '../utils/imageCompress';
 import {
   UmrahBooking,
   UmrahBookingStatus,
@@ -26,58 +33,6 @@ import {
   UmrahTicketStatus,
   UmrahVisaStatus,
 } from '../types/umrahBooking';
-
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    operationType,
-    path,
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((p) => ({
-          providerId: p.providerId,
-          email: p.email,
-        })) || [],
-    },
-  };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
 
 function toTimestampMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -238,6 +193,7 @@ function mapDocToUmrahBooking(
       Math.round(Number(d.reportedPaymentAmountIdr ?? 0))
     ),
     paymentProofNote: String(d.paymentProofNote || ''),
+    paymentProofImageUrl: sanitizeProofImageDataUrl(d.paymentProofImageUrl),
     paymentVerifiedNote: String(d.paymentVerifiedNote || ''),
     bookingStatus: normalizeBookingStatus(d.bookingStatus),
     passportStatus: normalizeDocStatus(d.passportStatus),
@@ -363,6 +319,7 @@ export async function createUmrahBooking(input: {
   paymentMethod: string;
   reportedPaymentAmountIdr: number;
   paymentProofNote: string;
+  paymentProofImageUrl?: string;
   passportNumber: string;
   passportExpiryLabel: string;
   vaccineTypeNote: string;
@@ -403,6 +360,7 @@ export async function createUmrahBooking(input: {
   const vaccineStatus: UmrahDocItemStatus = cleanVaccineNote ? 'SUBMITTED' : 'MISSING';
 
   const cleanProofNote = input.paymentProofNote.trim().slice(0, 240);
+  const cleanProofImageUrl = sanitizeProofImageDataUrl(input.paymentProofImageUrl);
   const hasInitialPaymentProof = cleanProofNote.length >= 3;
   const reportedAmount = hasInitialPaymentProof
     ? Math.max(
@@ -442,6 +400,7 @@ export async function createUmrahBooking(input: {
     paymentMethod: input.paymentMethod.trim().slice(0, 60),
     reportedPaymentAmountIdr: reportedAmount,
     paymentProofNote: cleanProofNote,
+    ...(cleanProofImageUrl ? { paymentProofImageUrl: cleanProofImageUrl } : {}),
     paymentVerifiedNote: '',
     bookingStatus: 'BOOKED' as UmrahBookingStatus,
     passportStatus,
@@ -498,11 +457,13 @@ export async function pilgrimSubmitPaymentConfirmation(
     paymentMethod: string;
     reportedPaymentAmountIdr: number;
     paymentProofNote: string;
+    paymentProofImageUrl?: string;
     pilgrimNote?: string;
   }
 ): Promise<void> {
   const path = `umrah_bookings/${bookingId}`;
   const cleanProofNote = input.paymentProofNote.trim().slice(0, 240);
+  const cleanProofImageUrl = sanitizeProofImageDataUrl(input.paymentProofImageUrl);
   const safeAmount = Math.max(0, Math.round(input.reportedPaymentAmountIdr || 0));
   if (safeAmount <= 0) {
     throw new Error('Nominal pembayaran harus lebih dari Rp 0.');
@@ -520,6 +481,9 @@ export async function pilgrimSubmitPaymentConfirmation(
       paymentStatus: 'PENDING_VERIFICATION' as UmrahPaymentStatus,
       updatedAt: serverTimestamp(),
     };
+    if (typeof input.paymentProofImageUrl === 'string') {
+      updates.paymentProofImageUrl = cleanProofImageUrl;
+    }
     if (typeof input.pilgrimNote === 'string') {
       updates.pilgrimNote = input.pilgrimNote.trim().slice(0, 240);
     }
@@ -686,6 +650,7 @@ export async function adminUpdateUmrahBooking(
     paymentStatus: UmrahPaymentStatus;
     reportedPaymentAmountIdr?: number;
     paymentProofNote?: string;
+    paymentProofImageUrl?: string;
     paymentVerifiedNote: string;
     bookingStatus: UmrahBookingStatus;
     passportStatus: UmrahDocItemStatus;
@@ -770,6 +735,11 @@ export async function adminUpdateUmrahBooking(
   }
   if (typeof updates.paymentProofNote === 'string') {
     payload.paymentProofNote = updates.paymentProofNote.trim().slice(0, 240);
+  }
+  if (typeof updates.paymentProofImageUrl === 'string') {
+    payload.paymentProofImageUrl = sanitizeProofImageDataUrl(
+      updates.paymentProofImageUrl
+    );
   }
   try {
     await updateDoc(doc(db, 'umrah_bookings', bookingId), payload);

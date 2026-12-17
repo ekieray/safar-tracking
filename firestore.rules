@@ -133,20 +133,8 @@ service cloud.firestore {
     }
 
     function hasActiveAnnualSubscription(userId) {
-      return isAdmin() || (
-        exists(/databases/$(database)/documents/subscriptions/$(userId)) &&
-        isAnnualSubDocActive(get(/databases/$(database)/documents/subscriptions/$(userId)).data)
-      );
-    }
-
-    function isFreeTierUser(userId) {
-      return !isAdmin() && !hasActivePaidSubscription(userId);
-    }
-
-    function currentUtcMonthKey() {
-      return string(request.time.year()) + '-' +
-        (request.time.month() < 10 ? '0' : '') +
-        string(request.time.month());
+      return exists(/databases/$(database)/documents/subscriptions/$(userId)) &&
+        isAnnualSubDocActive(get(/databases/$(database)/documents/subscriptions/$(userId)).data);
     }
 
     function isValidRoomId(roomId) {
@@ -190,14 +178,6 @@ service cloud.firestore {
 
     function isRoomActive(roomId) {
       return roomExists(roomId) && roomDoc(roomId).status == 'ACTIVE';
-    }
-
-    function isRoomNotExpired(roomId) {
-      return roomExists(roomId) && (
-        !('expiresAtMs' in roomDoc(roomId)) ||
-        roomDoc(roomId).expiresAtMs == 0 ||
-        request.time.toMillis() < roomDoc(roomId).expiresAtMs
-      );
     }
 
     function canJoinRoomWithDoc(room, uid, data) {
@@ -333,6 +313,93 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidConvoyRoomCore(data, roomId) {
+      return (
+        (isValidRoomId(data.roomId) && data.roomId == roomId) &&
+        (data.roomTitle is string && data.roomTitle.size() >= 1 && data.roomTitle.size() <= 100)
+      ) && (
+        (!('roomPassword' in data) || (data.roomPassword is string && data.roomPassword.size() <= 32)) &&
+        (data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128)
+      ) && (
+        (!('coMutawwifUids' in data) || (
+          data.coMutawwifUids is list &&
+          data.coMutawwifUids.size() <= 5 &&
+          (data.coMutawwifUids.size() == 0 || (
+            data.coMutawwifUids[0] is string &&
+            data.coMutawwifUids[0].size() >= 1 &&
+            data.coMutawwifUids[0].size() <= 128
+          ))
+        )) &&
+        (!('coLeaderUid' in data) || (data.coLeaderUid is string && data.coLeaderUid.size() <= 128))
+      ) && (
+        (!('actingLeaderUid' in data) || (data.actingLeaderUid is string && data.actingLeaderUid.size() <= 128)) &&
+        (!('leaderTroubleActive' in data) || data.leaderTroubleActive is bool) &&
+        (!('leaderTroubleReason' in data) || (data.leaderTroubleReason is string && data.leaderTroubleReason.size() <= 200)) &&
+        (data.status in ['ACTIVE', 'FINISHED'])
+      );
+    }
+
+    function isValidConvoyRoomRoute(data) {
+      return (
+        (data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 120) &&
+        (data.destinationAddress is string && data.destinationAddress.size() <= 240)
+      ) && (
+        (!('destinationStops' in data) || (
+          data.destinationStops is list &&
+          data.destinationStops.size() <= 12 &&
+          (data.destinationStops.size() == 0 || (
+            data.destinationStops[0] is map &&
+            data.destinationStops[0].id is string && data.destinationStops[0].id.size() >= 1 && data.destinationStops[0].id.size() <= 64 &&
+            data.destinationStops[0].name is string && data.destinationStops[0].name.size() >= 1 && data.destinationStops[0].name.size() <= 120 &&
+            data.destinationStops[0].address is string && data.destinationStops[0].address.size() <= 240 &&
+            data.destinationStops[0].latitude is number &&
+            data.destinationStops[0].longitude is number
+          ))
+        )) &&
+        (data.destLat is number && data.destLng is number)
+      ) && (
+        (!('originName' in data) || (data.originName is string && data.originName.size() <= 120)) &&
+        (!('originAddress' in data) || (data.originAddress is string && data.originAddress.size() <= 240)) &&
+        (data.originLat is number && data.originLng is number)
+      ) && (
+        (data.encodedPolyline is string && data.encodedPolyline.size() <= 16384) &&
+        (!('routePreference' in data) || data.routePreference in ['fastest', 'shortest', 'no_toll']) &&
+        (!('routeInstructions' in data) || (data.routeInstructions is list && data.routeInstructions.size() <= 60))
+      ) && (
+        (data.totalRouteMeters is number) &&
+        (!('estimatedDurationMillis' in data) || (data.estimatedDurationMillis is number && data.estimatedDurationMillis >= 0 && data.estimatedDurationMillis <= 604800000)) &&
+        (data.offRouteToleranceMeters is number && data.maxStragglerDistanceMeters is number && data.soundAlertEnabled is bool)
+      );
+    }
+
+    function isValidConvoyRoomSosAndPlan(data) {
+      return (
+        (data.sosActive is bool) &&
+        (data.sosSenderUid is string && data.sosSenderUid.size() <= 128) &&
+        (data.sosSenderName is string && data.sosSenderName.size() <= 80) &&
+        (data.sosSenderVehicle is string && data.sosSenderVehicle.size() <= 80)
+      ) && (
+        (data.sosLat is number && data.sosLng is number) &&
+        (data.sosLocationText is string && data.sosLocationText.size() <= 160) &&
+        (data.sosTriggeredAtLabel is string && data.sosTriggeredAtLabel.size() <= 32)
+      ) && (
+        (!('priorityBroadcastActive' in data) || data.priorityBroadcastActive is bool) &&
+        (!('priorityBroadcastId' in data) || (data.priorityBroadcastId is string && data.priorityBroadcastId.size() <= 64)) &&
+        (!('priorityBroadcastTitle' in data) || (data.priorityBroadcastTitle is string && data.priorityBroadcastTitle.size() <= 120))
+      ) && (
+        (!('priorityBroadcastMessage' in data) || (data.priorityBroadcastMessage is string && data.priorityBroadcastMessage.size() <= 500)) &&
+        (!('priorityBroadcastSenderName' in data) || (data.priorityBroadcastSenderName is string && data.priorityBroadcastSenderName.size() <= 80)) &&
+        (!('priorityBroadcastAtLabel' in data) || (data.priorityBroadcastAtLabel is string && data.priorityBroadcastAtLabel.size() <= 32))
+      ) && (
+        (!('ownerPlanTier' in data) || data.ownerPlanTier in ['FREE', 'MONTHLY', 'ANNUAL']) &&
+        (!('maxMembersAllowed' in data) || (data.maxMembersAllowed is number && data.maxMembersAllowed >= 1 && data.maxMembersAllowed <= 500)) &&
+        (!('memberCount' in data) || (data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 500))
+      ) && (
+        (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs >= 0)) &&
+        (data.createdAt is timestamp && data.updatedAt is timestamp)
+      );
+    }
+
     function isValidConvoyRoom(data, roomId) {
       return data.keys().hasAll([
         'roomId',
@@ -410,69 +477,9 @@ service cloud.firestore {
         'createdAt',
         'updatedAt'
       ]) &&
-      isValidRoomId(data.roomId) && data.roomId == roomId &&
-      data.roomTitle is string && data.roomTitle.size() >= 1 && data.roomTitle.size() <= 100 &&
-      (!('roomPassword' in data) || (data.roomPassword is string && data.roomPassword.size() <= 32)) &&
-      data.leaderUid is string && data.leaderUid.size() >= 1 && data.leaderUid.size() <= 128 &&
-      (!('coMutawwifUids' in data) || (
-        data.coMutawwifUids is list &&
-        data.coMutawwifUids.size() <= 5 &&
-        (data.coMutawwifUids.size() == 0 || (
-          data.coMutawwifUids[0] is string &&
-          data.coMutawwifUids[0].size() >= 1 &&
-          data.coMutawwifUids[0].size() <= 128
-        ))
-      )) &&
-      (!('coLeaderUid' in data) || (data.coLeaderUid is string && data.coLeaderUid.size() <= 128)) &&
-      (!('actingLeaderUid' in data) || (data.actingLeaderUid is string && data.actingLeaderUid.size() <= 128)) &&
-      (!('leaderTroubleActive' in data) || data.leaderTroubleActive is bool) &&
-      (!('leaderTroubleReason' in data) || (data.leaderTroubleReason is string && data.leaderTroubleReason.size() <= 200)) &&
-      data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 120 &&
-      data.destinationAddress is string && data.destinationAddress.size() <= 240 &&
-      (!('destinationStops' in data) || (
-        data.destinationStops is list &&
-        data.destinationStops.size() <= 12 &&
-        (data.destinationStops.size() == 0 || (
-          data.destinationStops[0] is map &&
-          data.destinationStops[0].id is string && data.destinationStops[0].id.size() >= 1 && data.destinationStops[0].id.size() <= 64 &&
-          data.destinationStops[0].name is string && data.destinationStops[0].name.size() >= 1 && data.destinationStops[0].name.size() <= 120 &&
-          data.destinationStops[0].address is string && data.destinationStops[0].address.size() <= 240 &&
-          data.destinationStops[0].latitude is number &&
-          data.destinationStops[0].longitude is number
-        ))
-      )) &&
-      data.destLat is number && data.destLng is number &&
-      (!('originName' in data) || (data.originName is string && data.originName.size() <= 120)) &&
-      (!('originAddress' in data) || (data.originAddress is string && data.originAddress.size() <= 240)) &&
-      data.originLat is number && data.originLng is number &&
-      data.encodedPolyline is string && data.encodedPolyline.size() <= 16384 &&
-      (!('routePreference' in data) || data.routePreference in ['fastest', 'shortest', 'no_toll']) &&
-      (!('routeInstructions' in data) || (data.routeInstructions is list && data.routeInstructions.size() <= 60)) &&
-      data.totalRouteMeters is number &&
-      (!('estimatedDurationMillis' in data) || (data.estimatedDurationMillis is number && data.estimatedDurationMillis >= 0 && data.estimatedDurationMillis <= 604800000)) &&
-      data.offRouteToleranceMeters is number &&
-      data.maxStragglerDistanceMeters is number &&
-      data.soundAlertEnabled is bool &&
-      data.status in ['ACTIVE', 'FINISHED'] &&
-      data.sosActive is bool &&
-      data.sosSenderUid is string && data.sosSenderUid.size() <= 128 &&
-      data.sosSenderName is string && data.sosSenderName.size() <= 80 &&
-      data.sosSenderVehicle is string && data.sosSenderVehicle.size() <= 80 &&
-      data.sosLat is number && data.sosLng is number &&
-      data.sosLocationText is string && data.sosLocationText.size() <= 160 &&
-      data.sosTriggeredAtLabel is string && data.sosTriggeredAtLabel.size() <= 32 &&
-      (!('priorityBroadcastActive' in data) || data.priorityBroadcastActive is bool) &&
-      (!('priorityBroadcastId' in data) || (data.priorityBroadcastId is string && data.priorityBroadcastId.size() <= 64)) &&
-      (!('priorityBroadcastTitle' in data) || (data.priorityBroadcastTitle is string && data.priorityBroadcastTitle.size() <= 120)) &&
-      (!('priorityBroadcastMessage' in data) || (data.priorityBroadcastMessage is string && data.priorityBroadcastMessage.size() <= 500)) &&
-      (!('priorityBroadcastSenderName' in data) || (data.priorityBroadcastSenderName is string && data.priorityBroadcastSenderName.size() <= 80)) &&
-      (!('priorityBroadcastAtLabel' in data) || (data.priorityBroadcastAtLabel is string && data.priorityBroadcastAtLabel.size() <= 32)) &&
-      (!('ownerPlanTier' in data) || data.ownerPlanTier in ['FREE', 'MONTHLY', 'ANNUAL']) &&
-      (!('maxMembersAllowed' in data) || (data.maxMembersAllowed is number && data.maxMembersAllowed >= 1 && data.maxMembersAllowed <= 500)) &&
-      (!('memberCount' in data) || (data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 500)) &&
-      (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs >= 0)) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+      isValidConvoyRoomCore(data, roomId) &&
+      isValidConvoyRoomRoute(data) &&
+      isValidConvoyRoomSosAndPlan(data);
     }
 
     function isValidRoomMember(data, roomId, memberId) {
@@ -1277,6 +1284,57 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidProofImageDataUrl(val) {
+      return val is string &&
+        val.size() <= 120000 &&
+        (val == '' || val.matches('^data:image/(jpeg|png);base64,[A-Za-z0-9+/=]+$'));
+    }
+
+    function isValidAdminAuditLog(data, logId) {
+      return data.keys().hasAll([
+        'id',
+        'actorUid',
+        'actorEmail',
+        'actorRole',
+        'action',
+        'targetType',
+        'targetId',
+        'summary',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'actorUid',
+        'actorEmail',
+        'actorRole',
+        'action',
+        'targetType',
+        'targetId',
+        'summary',
+        'createdAt'
+      ]) &&
+      data.id is string && data.id == logId && isValidId(data.id) && data.id.size() <= 64 &&
+      data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+      data.actorEmail is string && data.actorEmail.size() <= 160 &&
+      data.actorRole in ['SUPER_ADMIN', 'CO_SUPER_ADMIN', 'ADMIN_TRAVEL'] &&
+      data.action is string && data.action.size() >= 1 && data.action.size() <= 64 && data.action.matches('^[A-Z0-9_]+$') &&
+      data.targetType in [
+        'STAFF_ACCESS',
+        'SUBSCRIPTION',
+        'GLOBAL_CONFIG',
+        'CONVOY_ROOM',
+        'UMRAH_PACKAGE',
+        'UMRAH_BOOKING',
+        'STORE_PRODUCT',
+        'STORE_DISCOUNT',
+        'STORE_ORDER',
+        'STORE_SETTINGS'
+      ] &&
+      data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+      data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 280 &&
+      data.createdAt is timestamp;
+    }
+
     function isValidStoreOrder(data, orderId) {
       return data.keys().hasAll([
         'id',
@@ -1315,6 +1373,7 @@ service cloud.firestore {
         'roamingActivationNote',
         'paymentMethod',
         'paymentProofNote',
+        'paymentProofImageUrl',
         'buyerNote',
         'adminNotes',
         'orderStatus',
@@ -1342,6 +1401,7 @@ service cloud.firestore {
       (!('roamingActivationNote' in data) || (data.roamingActivationNote is string && data.roamingActivationNote.size() <= 300)) &&
       (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60)) &&
       (!('paymentProofNote' in data) || (data.paymentProofNote is string && data.paymentProofNote.size() <= 240)) &&
+      (!('paymentProofImageUrl' in data) || isValidProofImageDataUrl(data.paymentProofImageUrl)) &&
       (!('buyerNote' in data) || (data.buyerNote is string && data.buyerNote.size() <= 240)) &&
       (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 300)) &&
       data.orderStatus in ['PENDING_PAYMENT', 'PAID', 'PROCESSING', 'SHIPPED', 'ACTIVATED', 'COMPLETED', 'CANCELED'] &&
@@ -1507,6 +1567,7 @@ service cloud.firestore {
       data.paymentMethod is string && data.paymentMethod.size() <= 60 &&
       data.reportedPaymentAmountIdr is number && data.reportedPaymentAmountIdr >= 0 && data.reportedPaymentAmountIdr <= 10000000000 &&
       data.paymentProofNote is string && data.paymentProofNote.size() <= 240 &&
+      (!('paymentProofImageUrl' in data) || isValidProofImageDataUrl(data.paymentProofImageUrl)) &&
       data.paymentVerifiedNote is string && data.paymentVerifiedNote.size() <= 240;
     }
 
@@ -1556,6 +1617,7 @@ service cloud.firestore {
       return inc.paymentMethod is string && inc.paymentMethod.size() <= 60 &&
         inc.reportedPaymentAmountIdr is number && inc.reportedPaymentAmountIdr >= 1 && inc.reportedPaymentAmountIdr <= 10000000000 &&
         inc.paymentProofNote is string && inc.paymentProofNote.size() >= 3 && inc.paymentProofNote.size() <= 240 &&
+        (!('paymentProofImageUrl' in inc) || isValidProofImageDataUrl(inc.paymentProofImageUrl)) &&
         inc.paymentStatus == 'PENDING_VERIFICATION' &&
         inc.pilgrimNote is string && inc.pilgrimNote.size() <= 240;
     }
@@ -1575,7 +1637,125 @@ service cloud.firestore {
     }
 
     function isValidUmrahBooking(data, bookingId) {
-      return data.keys().size() == 57 &&
+      return data.keys().hasAll([
+        'id',
+        'bookingCode',
+        'pilgrimUid',
+        'pilgrimName',
+        'pilgrimEmail',
+        'pilgrimPhone',
+        'packageId',
+        'packageCode',
+        'packageTitle',
+        'packageType',
+        'roomType',
+        'paxCount',
+        'totalPriceIdr',
+        'dpAmountIdr',
+        'paidAmountIdr',
+        'remainingAmountIdr',
+        'installmentPlanType',
+        'installmentTargetCount',
+        'paidInstallmentCount',
+        'nextDueDateLabel',
+        'paymentStatus',
+        'paymentMethod',
+        'reportedPaymentAmountIdr',
+        'paymentProofNote',
+        'paymentVerifiedNote',
+        'bookingStatus',
+        'passportStatus',
+        'passportNumber',
+        'passportExpiryLabel',
+        'visaStatus',
+        'visaNumber',
+        'vaccineStatus',
+        'vaccineTypeNote',
+        'ktpKkStatus',
+        'photoStatus',
+        'manasikEquipmentReady',
+        'documentAdminNote',
+        'kloterCode',
+        'linkedRoomId',
+        'departureDateLabel',
+        'returnDateLabel',
+        'departureAirport',
+        'gatheringTimeLabel',
+        'hotelMakkah',
+        'hotelMadinah',
+        'mutawwifName',
+        'ticketStatus',
+        'airlineName',
+        'bookingPnrCode',
+        'flightNumberOut',
+        'flightNumberReturn',
+        'ticketNumber',
+        'seatNumber',
+        'pilgrimNote',
+        'adminNotes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'bookingCode',
+        'pilgrimUid',
+        'pilgrimName',
+        'pilgrimEmail',
+        'pilgrimPhone',
+        'packageId',
+        'packageCode',
+        'packageTitle',
+        'packageType',
+        'roomType',
+        'paxCount',
+        'totalPriceIdr',
+        'dpAmountIdr',
+        'paidAmountIdr',
+        'remainingAmountIdr',
+        'installmentPlanType',
+        'installmentTargetCount',
+        'paidInstallmentCount',
+        'nextDueDateLabel',
+        'paymentStatus',
+        'paymentMethod',
+        'reportedPaymentAmountIdr',
+        'paymentProofNote',
+        'paymentProofImageUrl',
+        'paymentVerifiedNote',
+        'bookingStatus',
+        'passportStatus',
+        'passportNumber',
+        'passportExpiryLabel',
+        'visaStatus',
+        'visaNumber',
+        'vaccineStatus',
+        'vaccineTypeNote',
+        'ktpKkStatus',
+        'photoStatus',
+        'manasikEquipmentReady',
+        'documentAdminNote',
+        'kloterCode',
+        'linkedRoomId',
+        'departureDateLabel',
+        'returnDateLabel',
+        'departureAirport',
+        'gatheringTimeLabel',
+        'hotelMakkah',
+        'hotelMadinah',
+        'mutawwifName',
+        'ticketStatus',
+        'airlineName',
+        'bookingPnrCode',
+        'flightNumberOut',
+        'flightNumberReturn',
+        'ticketNumber',
+        'seatNumber',
+        'pilgrimNote',
+        'adminNotes',
+        'createdAt',
+        'updatedAt'
+      ]) &&
       isValidUmrahBookingCore(data, bookingId) &&
       isValidUmrahBookingPayment(data) &&
       isValidUmrahBookingDocs(data) &&
@@ -1914,10 +2094,10 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidRoomId(roomId);
       allow list: if hasTravelPerm('convoyMonitor');
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
-        (isAdmin() || isRegisteredTourLeader() || isRoomLeader(roomId)) &&
         isValidRoomJoinMeta(incoming(), roomId) &&
         incoming().leaderUid == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isRegisteredTourLeader() || isRoomLeader(roomId));
       allow update: if isSignedIn() && isValidRoomId(roomId) &&
         isValidRoomJoinMeta(incoming(), roomId) &&
         incoming().roomId == existing().roomId &&
@@ -1932,7 +2112,6 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidRoomId(roomId) && canReadRoom(roomId);
       allow list: if (isSignedIn() && resource.data.leaderUid == request.auth.uid) || hasTravelPerm('convoyMonitor');
       allow create: if isSignedIn() && isValidRoomId(roomId) &&
-        isAdmin() &&
         isValidConvoyRoom(incoming(), roomId) &&
         incoming().leaderUid == request.auth.uid &&
         (!('actingLeaderUid' in incoming()) || incoming().actingLeaderUid == '' || incoming().actingLeaderUid == request.auth.uid) &&
@@ -1940,38 +2119,36 @@ service cloud.firestore {
         incoming().memberCount == 1 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (!('ownerPlanTier' in incoming()) || incoming().ownerPlanTier in ['FREE', 'MONTHLY', 'ANNUAL']);
-      allow create: if isSignedIn() && isValidRoomId(roomId) &&
-        isRegisteredTourLeader() &&
-        isValidConvoyRoom(incoming(), roomId) &&
-        incoming().leaderUid == request.auth.uid &&
-        (!('actingLeaderUid' in incoming()) || incoming().actingLeaderUid == '' || incoming().actingLeaderUid == request.auth.uid) &&
-        incoming().status == 'ACTIVE' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        getAfter(/databases/$(database)/documents/room_creation_usage/$(request.auth.uid + '_' + currentUtcMonthKey())).data.lastRoomId == roomId &&
         (
+          isAdmin() ||
           (
-            (!('ownerPlanTier' in incoming()) || incoming().ownerPlanTier == 'FREE') &&
-            ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed == 5 &&
-            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
-            ('expiresAtMs' in incoming()) &&
-            incoming().expiresAtMs >= request.time.toMillis() + 32400000 &&
-            incoming().expiresAtMs <= request.time.toMillis() + 54000000 &&
-            (!('destinationStops' in incoming()) || incoming().destinationStops.size() <= 1)
-          ) ||
-          (
-            ('ownerPlanTier' in incoming()) &&
-            incoming().ownerPlanTier == 'MONTHLY' &&
-            ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed <= 50 &&
-            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
-            hasActivePaidSubscription(request.auth.uid)
-          ) ||
-          (
-            ('ownerPlanTier' in incoming()) &&
-            incoming().ownerPlanTier == 'ANNUAL' &&
-            ('memberCount' in incoming()) && incoming().memberCount == 1 &&
-            hasActiveAnnualSubscription(request.auth.uid)
+            isRegisteredTourLeader() &&
+            (
+              (
+                (!('ownerPlanTier' in incoming()) || incoming().ownerPlanTier == 'FREE') &&
+                ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed == 5 &&
+                ('expiresAtMs' in incoming()) &&
+                incoming().expiresAtMs >= request.time.toMillis() + 32400000 &&
+                incoming().expiresAtMs <= request.time.toMillis() + 54000000 &&
+                (!('destinationStops' in incoming()) || incoming().destinationStops.size() <= 1)
+              ) ||
+              (
+                ('ownerPlanTier' in incoming()) &&
+                incoming().ownerPlanTier in ['MONTHLY', 'ANNUAL'] &&
+                exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid)) &&
+                (
+                  (
+                    incoming().ownerPlanTier == 'MONTHLY' &&
+                    ('maxMembersAllowed' in incoming()) && incoming().maxMembersAllowed <= 50 &&
+                    isPaidSubDocActive(get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data)
+                  ) ||
+                  (
+                    incoming().ownerPlanTier == 'ANNUAL' &&
+                    isAnnualSubDocActive(get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data)
+                  )
+                )
+              )
+            )
           )
         );
       allow update: if isSignedIn() && isValidRoomId(roomId) &&
@@ -2419,7 +2596,7 @@ service cloud.firestore {
               (
                 existing().orderStatus == 'PENDING_PAYMENT' &&
                 incoming().orderStatus == 'PENDING_PAYMENT' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['paymentProofNote', 'paymentMethod', 'buyerNote', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['paymentProofNote', 'paymentProofImageUrl', 'paymentMethod', 'buyerNote', 'updatedAt'])
               )
             )
           )
@@ -2526,6 +2703,7 @@ service cloud.firestore {
                   'paymentMethod',
                   'reportedPaymentAmountIdr',
                   'paymentProofNote',
+                  'paymentProofImageUrl',
                   'paymentStatus',
                   'pilgrimNote',
                   'updatedAt'
@@ -2560,6 +2738,21 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // Immutable Admin Audit Logs (Super Admin / Co Super Admin readable; authorized operators append-only)
+    match /admin_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(logId) &&
+        (isAdmin() || isActiveTravelAdmin()) &&
+        isValidAdminAuditLog(incoming(), logId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (
+          (isAdmin() && incoming().actorRole in ['SUPER_ADMIN', 'CO_SUPER_ADMIN']) ||
+          (isActiveTravelAdmin() && incoming().actorRole == 'ADMIN_TRAVEL')
+        );
+      allow update, delete: if false;
     }
   }
 }

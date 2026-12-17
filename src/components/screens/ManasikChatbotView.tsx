@@ -13,6 +13,7 @@ import {
   getDailyAiUsageCount,
   incrementDailyAiUsageCount,
 } from '../../data/subscriptionPlans';
+import { auth } from '../../firebase';
 import {
   AssistantChatMessage,
   AssistantRoleId,
@@ -164,9 +165,22 @@ export function ManasikChatbotView({
       const timeoutId = window.setTimeout(() => controller.abort(), 60_000);
       let response: Response;
       try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            if (idToken) {
+              headers.Authorization = `Bearer ${idToken}`;
+            }
+          } catch {
+            // Proceed without token if refresh fails transiently
+          }
+        }
         response = await fetch('/api/gemini/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           signal: controller.signal,
           body: JSON.stringify({
             message: trimmed,

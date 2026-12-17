@@ -71,3 +71,8 @@
     - Unverified-email user (`email_verified == false`) attempting to read `/staff_access_hashes/{hash}` or exercise `ADMIN_TRAVEL` / `CO_SUPER_ADMIN` / `MUTAWWIF` privileges.
     - Signed-in user querying `/staff_access_hashes/{otherUserEmailHash}` belonging to someone else's email.
 
+## 8. Admin Audit Trail, Receipt Proof Images & Server API Hardening Invariants
+21. **Immutable Admin Audit Logs**: `/admin_audit_logs/{logId}` is append-only (`allow update, delete: if false`). Only active `SUPER_ADMIN`, `CO_SUPER_ADMIN`, or `ADMIN_TRAVEL` operators can create log entries with `actorUid == request.auth.uid`, an `actorRole` matching their true privilege level, and `createdAt == request.time`. Only `isAdmin()` (`SUPER_ADMIN` and `CO_SUPER_ADMIN`) can list/read audit logs.
+22. **Compressed Payment Receipt Image Constraints**: Optional `paymentProofImageUrl` on `/umrah_bookings/{bookingId}` and `/store_orders/{orderId}` is strictly constrained to empty string or valid JPEG/PNG base64 data URLs under `120,000` characters (`data:image/(jpeg|png);base64,...`) to protect document size quotas and prevent scriptable `svg+xml` or `javascript:` payloads.
+23. **Server API Verification & Rate Limiting**: `/api/gemini/chat` and `/api/maps/reverse` verify attached Firebase ID Tokens (RS256 against Google's public x509 certificates), reject invalid tokens with `401`, enforce origin/rate limits per verified UID or client IP, and support strict `REQUIRE_FIREBASE_AUTH_API=true` mode in production.
+

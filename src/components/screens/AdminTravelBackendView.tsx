@@ -42,11 +42,16 @@ import {
   UserSubscription,
 } from '../../types/convoy';
 import {
+  AdminAuditRoleLabel,
+  recordAdminAuditLog,
+} from '../../services/auditLogService';
+import {
   ADMIN_EMAIL,
   adminResolveRoomSos,
   adminSaveUserSubscription,
   adminSetRoomStatus,
   DEFAULT_GLOBAL_APP_CONFIG,
+  isVerifiedAdminSession,
   isVerifiedTravelAdmin,
   removeSyncedMember,
   saveGlobalAppConfig,
@@ -96,6 +101,11 @@ export function AdminTravelBackendView({
 }: AdminTravelBackendViewProps) {
   const isVerifiedTravel = isVerifiedTravelAdmin(authUser, staffAccess);
   const perms = staffAccess.permissions;
+  const actorRole: AdminAuditRoleLabel = isVerifiedAdminSession(authUser)
+    ? 'SUPER_ADMIN'
+    : staffAccess.role === 'CO_SUPER_ADMIN'
+      ? 'CO_SUPER_ADMIN'
+      : 'ADMIN_TRAVEL';
 
   const availableTabs = useMemo(() => {
     const tabs: Array<{ id: TravelTabId; label: string }> = [];
@@ -223,6 +233,13 @@ export function AdminTravelBackendView({
     setConfigFeedback(null);
     try {
       await saveGlobalAppConfig(authUser.uid, targetConfig);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'GLOBAL_CONFIG_UPDATED',
+        targetType: 'GLOBAL_CONFIG',
+        targetId: 'global',
+        summary: `Memperbarui pengaturan fitur/parameter travel (broadcast: ${targetConfig.announcementActive ? 'ON' : 'OFF'}).`,
+      });
       setConfigFeedback(
         'Pengaturan visibilitas fitur & parameter global berhasil disimpan.'
       );
@@ -240,11 +257,16 @@ export function AdminTravelBackendView({
   const handleRoomStatusToggle = async (room: AdminRoomOverview) => {
     if (!perms.convoyMonitor) return;
     setActionBusyKey(`status-${room.roomId}`);
+    const nextStatus = room.status === 'ACTIVE' ? 'FINISHED' : 'ACTIVE';
     try {
-      await adminSetRoomStatus(
-        room.roomId,
-        room.status === 'ACTIVE' ? 'FINISHED' : 'ACTIVE'
-      );
+      await adminSetRoomStatus(room.roomId, nextStatus);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'CONVOY_ROOM_STATUS_UPDATED',
+        targetType: 'CONVOY_ROOM',
+        targetId: room.roomId,
+        summary: `Mengubah status room ${room.roomId} (${room.roomTitle}) menjadi ${nextStatus}.`,
+      });
     } catch (err) {
       setMonitorError(
         err instanceof Error ? err.message : 'Gagal mengubah status rombongan.'
@@ -259,6 +281,13 @@ export function AdminTravelBackendView({
     setActionBusyKey(`sos-${roomId}`);
     try {
       await adminResolveRoomSos(roomId);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'CONVOY_ROOM_SOS_RESOLVED',
+        targetType: 'CONVOY_ROOM',
+        targetId: roomId,
+        summary: `Mereset sinyal SOS darurat pada room ${roomId}.`,
+      });
     } catch (err) {
       setMonitorError(
         err instanceof Error ? err.message : 'Gagal mereset SOS.'
@@ -296,6 +325,13 @@ export function AdminTravelBackendView({
         email: targetUser.email,
         planTier,
         status: 'ACTIVE',
+      });
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'USER_SUBSCRIPTION_UPDATED',
+        targetType: 'SUBSCRIPTION',
+        targetId: targetUser.email || targetUser.uid,
+        summary: `Mengubah paket langganan ${targetUser.fullName} menjadi ${PLAN_ENTITLEMENTS[planTier].name}.`,
       });
       setSubFeedback(
         `Paket ${targetUser.fullName} diubah ke ${PLAN_ENTITLEMENTS[planTier].name}.`
@@ -501,6 +537,7 @@ export function AdminTravelBackendView({
                     )}
                     <UmrahAdminBackendPanel
                       adminUid={authUser?.uid || ''}
+                      auditActorRole={actorRole}
                       canManageBookings={perms.umrahBookings}
                       canManagePackages={perms.umrahPackages}
                     />
@@ -555,6 +592,7 @@ export function AdminTravelBackendView({
                     )}
                     <StoreAdminBackendPanel
                       adminUid={authUser?.uid || ''}
+                      auditActorRole={actorRole}
                       canManageOrders={perms.storeOrders}
                       canManageCatalog={perms.storeCatalog}
                     />

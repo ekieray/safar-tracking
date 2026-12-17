@@ -5,9 +5,11 @@ import {
   BadgeCheck,
   Building2,
   Calendar,
+  Camera,
   CheckCircle2,
   CreditCard,
   FileCheck2,
+  Image as ImageIcon,
   Info,
   Luggage,
   Plane,
@@ -16,8 +18,10 @@ import {
   ShieldCheck,
   Ticket,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
+import { compressReceiptImage } from '../../utils/imageCompress';
 import { formatIdr } from '../../data/storeCatalogSeed';
 import {
   computeUmrahReadiness,
@@ -147,6 +151,10 @@ export function UmrahBookingView({
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payMethodInput, setPayMethodInput] = useState(PAYMENT_METHODS[0]);
   const [payProofInput, setPayProofInput] = useState('');
+  const [payProofImageUrl, setPayProofImageUrl] = useState('');
+  const [initialProofImageUrl, setInitialProofImageUrl] = useState('');
+  const [isCompressingProof, setIsCompressingProof] = useState(false);
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
   const [docPhoneInput, setDocPhoneInput] = useState('');
   const [docPassportNum, setDocPassportNum] = useState('');
   const [docPassportExp, setDocPassportExp] = useState('');
@@ -240,6 +248,7 @@ export function UmrahBookingView({
     if (!activeBooking) return;
     setPayMethodInput(activeBooking.paymentMethod || PAYMENT_METHODS[0]);
     setPayProofInput('');
+    setPayProofImageUrl('');
     setDocPhoneInput(activeBooking.pilgrimPhone);
     setDocPassportNum(activeBooking.passportNumber);
     setDocPassportExp(activeBooking.passportExpiryLabel);
@@ -267,6 +276,29 @@ export function UmrahBookingView({
         )
       : 0;
 
+  const handleSelectProofImage = async (
+    file: File | undefined,
+    target: 'initial' | 'payment'
+  ) => {
+    if (!file) return;
+    setErrorMsg(null);
+    setIsCompressingProof(true);
+    try {
+      const compressed = await compressReceiptImage(file);
+      if (target === 'initial') {
+        setInitialProofImageUrl(compressed);
+      } else {
+        setPayProofImageUrl(compressed);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal memproses foto bukti transfer.'
+      );
+    } finally {
+      setIsCompressingProof(false);
+    }
+  };
+
   const handleCreateBooking = async () => {
     setErrorMsg(null);
     setFeedbackMsg(null);
@@ -285,6 +317,7 @@ export function UmrahBookingView({
 
     setIsBusy(true);
     try {
+      const hasInitialProof = initialPaymentNote.trim().length >= 3;
       const created = await createUmrahBooking({
         pilgrimName,
         pilgrimEmail: authUser?.email || userProfile.email || '',
@@ -296,13 +329,13 @@ export function UmrahBookingView({
         installmentTargetCount:
           installmentPlanType === 'FULL' ? 1 : installmentMonths,
         paymentMethod,
-        reportedPaymentAmountIdr:
-          initialPaymentNote.trim().length >= 3
-            ? installmentPlanType === 'FULL'
-              ? totalNewBookingPrice
-              : minNewDpPrice
-            : 0,
+        reportedPaymentAmountIdr: hasInitialProof
+          ? installmentPlanType === 'FULL'
+            ? totalNewBookingPrice
+            : minNewDpPrice
+          : 0,
         paymentProofNote: initialPaymentNote,
+        paymentProofImageUrl: hasInitialProof ? initialProofImageUrl : undefined,
         passportNumber: initialPassportNum,
         passportExpiryLabel: initialPassportExp,
         vaccineTypeNote: initialVaccineNote,
@@ -310,6 +343,7 @@ export function UmrahBookingView({
       });
       setSelectedBookingId(created.id);
       setIsCreatingNewMode(false);
+      setInitialProofImageUrl('');
       setActiveTab('payment');
       setFeedbackMsg(
         created.paymentStatus === 'PENDING_VERIFICATION'
@@ -347,8 +381,10 @@ export function UmrahBookingView({
         paymentMethod: payMethodInput,
         reportedPaymentAmountIdr: nominal,
         paymentProofNote: cleanProof,
+        paymentProofImageUrl: payProofImageUrl,
       });
       setPayProofInput('');
+      setPayProofImageUrl('');
       const estSisa = Math.max(0, activeBooking.remainingAmountIdr - nominal);
       setFeedbackMsg(
         `Konfirmasi transfer ${formatIdr(nominal)} dikirim! Status kini "Menunggu Verifikasi" (estimasi sisa tagihan ${estSisa === 0 ? 'Rp 0 / Lunas' : formatIdr(estSisa)} setelah dikonfirmasi Admin).`
@@ -835,7 +871,7 @@ export function UmrahBookingView({
                   )}
 
                   {activeBooking.paymentProofNote && (
-                    <div className="rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 p-2.5 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5">
+                    <div className="rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 p-2.5 text-[11px] text-sky-900 dark:text-sky-200 space-y-1.5">
                       <p className="font-bold">
                         Menunggu Verifikasi Admin:{' '}
                         {formatIdr(activeBooking.reportedPaymentAmountIdr)}
@@ -844,6 +880,27 @@ export function UmrahBookingView({
                         {activeBooking.paymentMethod || '-'} · Ref:{' '}
                         {activeBooking.paymentProofNote}
                       </p>
+                      {activeBooking.paymentProofImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewReceiptUrl(
+                              activeBooking.paymentProofImageUrl || null
+                            )
+                          }
+                          className="inline-flex items-center gap-2 rounded-lg bg-white/80 dark:bg-[#091812] border border-sky-200 dark:border-sky-700 p-1.5 pr-2.5 cursor-pointer hover:border-sky-500"
+                        >
+                          <img
+                            src={activeBooking.paymentProofImageUrl}
+                            alt="Foto bukti transfer umroh"
+                            className="w-10 h-10 rounded object-cover shrink-0"
+                          />
+                          <span className="text-[10px] font-bold text-sky-800 dark:text-sky-200 flex items-center gap-1">
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            Lihat Foto Struk Transfer
+                          </span>
+                        </button>
+                      )}
                       <p className="text-[10px] opacity-85">
                         Nominal terverifikasi dan sisa cicilan resmi akan diperbarui otomatis setelah mutasi dicek Admin.
                       </p>
@@ -902,9 +959,62 @@ export function UmrahBookingView({
                         />
                       </div>
 
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-semibold">
+                          Foto Struk / Bukti Transfer (Opsional, Kompres Otomatis)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <label className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-[#047857]/50 bg-[#ECFDF5]/60 dark:bg-[#064E3B]/30 text-[#047857] dark:text-[#6EE7B7] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#ECFDF5]">
+                            <Camera className="w-4 h-4 shrink-0" />
+                            <span>
+                              {isCompressingProof
+                                ? 'Mengompres foto...'
+                                : payProofImageUrl
+                                  ? 'Ganti Foto Struk'
+                                  : 'Unggah Foto Struk Transfer'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={isCompressingProof || isBusy}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleSelectProofImage(file, 'payment');
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                          {payProofImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPayProofImageUrl('')}
+                              aria-label="Hapus foto struk"
+                              className="min-h-[40px] px-3 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-300 text-xs font-bold cursor-pointer"
+                            >
+                              Hapus
+                            </button>
+                          )}
+                        </div>
+                        {payProofImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReceiptUrl(payProofImageUrl)}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-1.5 pr-3 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <img
+                              src={payProofImageUrl}
+                              alt="Pratinjau struk transfer"
+                              className="w-11 h-11 rounded-lg object-cover shrink-0"
+                            />
+                            <span>Foto struk siap dikirim (ketuk perbesar)</span>
+                          </button>
+                        )}
+                      </div>
+
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || isCompressingProof}
                         onClick={handleSubmitPaymentProof}
                         className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-50 text-white text-xs font-bold cursor-pointer transition-colors"
                       >
@@ -1559,6 +1669,56 @@ export function UmrahBookingView({
                     placeholder="Catatan transfer / referensi DP (opsional)"
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none focus:border-[#047857]"
                   />
+                  {initialPaymentNote.trim().length >= 3 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 min-h-[38px] px-3 py-2 rounded-xl border border-dashed border-[#047857]/50 bg-[#ECFDF5]/60 dark:bg-[#064E3B]/30 text-[#047857] dark:text-[#6EE7B7] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {isCompressingProof
+                              ? 'Mengompres foto...'
+                              : initialProofImageUrl
+                                ? 'Ganti Foto Struk DP'
+                                : 'Unggah Foto Struk DP (Opsional)'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={isCompressingProof || isBusy}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleSelectProofImage(file, 'initial');
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                        {initialProofImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setInitialProofImageUrl('')}
+                            className="min-h-[38px] px-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-300 text-[11px] font-bold cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                      {initialProofImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewReceiptUrl(initialProofImageUrl)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-1.5 pr-3 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <img
+                            src={initialProofImageUrl}
+                            alt="Pratinjau struk DP"
+                            className="w-10 h-10 rounded-lg object-cover shrink-0"
+                          />
+                          <span>Struk DP terlampir (ketuk perbesar)</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <input
                     type="text"
                     maxLength={240}
@@ -1580,7 +1740,7 @@ export function UmrahBookingView({
 
                 <button
                   type="button"
-                  disabled={isBusy}
+                  disabled={isBusy || isCompressingProof}
                   onClick={handleCreateBooking}
                   className="w-full min-h-[46px] px-4 py-3 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
@@ -1596,6 +1756,37 @@ export function UmrahBookingView({
           </div>
         )}
       </div>
+
+      {previewReceiptUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewReceiptUrl(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[400px] rounded-2xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold">Foto Bukti Transfer Umroh</p>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                aria-label="Tutup foto bukti transfer"
+                className="p-1.5 rounded-lg text-[#4D6659] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Foto struk pembayaran umroh"
+              className="w-full max-h-[70vh] object-contain rounded-xl bg-black/5"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

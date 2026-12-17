@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { AnimatePresence, motion } from 'motion/react';
 import { User } from 'firebase/auth';
@@ -10,10 +10,12 @@ import {
   History,
   MapPin,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShoppingBag,
   Sparkles,
   Sun,
+  WifiOff,
 } from 'lucide-react';
 import makkahBackdropImg from './assets/images/makkah_haram_backdrop_1795511632163.jpg';
 import safarTrackingIcon from './assets/images/safar_tracking_icon_1795599322033.jpg';
@@ -32,28 +34,97 @@ import {
   AlertPopupNotificationModal,
   FloatingTopNotificationBanner,
 } from './components/AlertNotificationOverlays';
-import { KotlinSourceExplorer } from './components/KotlinSourceExplorer';
-import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
-import { AboutAppView } from './components/screens/AboutAppView';
-import { AdminBackendView } from './components/screens/AdminBackendView';
-import { AdminTravelBackendView } from './components/screens/AdminTravelBackendView';
-import { CustomizeProfileView } from './components/screens/CustomizeProfileView';
-import { FamilyMonitorView } from './components/screens/FamilyMonitorView';
-import { JoinTourView } from './components/screens/JoinTourView';
-import { LiveTrackingMapView } from './components/screens/LiveTrackingMapView';
 import { LoginView } from './components/screens/LoginView';
-import { ManasikChatbotView } from './components/screens/ManasikChatbotView';
-import { ManasikGuideView } from './components/screens/ManasikGuideView';
 import { RoleSelectionView } from './components/screens/RoleSelectionView';
-import { TokoSafarView } from './components/screens/TokoSafarView';
-import { TourLeaderView } from './components/screens/TourLeaderView';
-import { TripDetailView } from './components/screens/TripDetailView';
-import { TripHistoryView } from './components/screens/TripHistoryView';
-import {
-  UmrahBookingSectionTab,
-  UmrahBookingView,
-} from './components/screens/UmrahBookingView';
-import { VehicleProfileView } from './components/screens/VehicleProfileView';
+import type { UmrahBookingSectionTab } from './components/screens/UmrahBookingView';
+import { lazyWithRetry } from './utils/lazyWithRetry';
+
+const KotlinSourceExplorer = lazyWithRetry(
+  () => import('./components/KotlinSourceExplorer').then((m) => ({ default: m.KotlinSourceExplorer })),
+  'KotlinSourceExplorer'
+);
+const SubscriptionPlansModal = lazyWithRetry(
+  () => import('./components/SubscriptionPlansModal').then((m) => ({ default: m.SubscriptionPlansModal })),
+  'SubscriptionPlansModal'
+);
+const AboutAppView = lazyWithRetry(
+  () => import('./components/screens/AboutAppView').then((m) => ({ default: m.AboutAppView })),
+  'AboutAppView'
+);
+const AdminBackendView = lazyWithRetry(
+  () => import('./components/screens/AdminBackendView').then((m) => ({ default: m.AdminBackendView })),
+  'AdminBackendView'
+);
+const AdminTravelBackendView = lazyWithRetry(
+  () =>
+    import('./components/screens/AdminTravelBackendView').then((m) => ({
+      default: m.AdminTravelBackendView,
+    })),
+  'AdminTravelBackendView'
+);
+const CustomizeProfileView = lazyWithRetry(
+  () =>
+    import('./components/screens/CustomizeProfileView').then((m) => ({
+      default: m.CustomizeProfileView,
+    })),
+  'CustomizeProfileView'
+);
+const FamilyMonitorView = lazyWithRetry(
+  () => import('./components/screens/FamilyMonitorView').then((m) => ({ default: m.FamilyMonitorView })),
+  'FamilyMonitorView'
+);
+const JoinTourView = lazyWithRetry(
+  () => import('./components/screens/JoinTourView').then((m) => ({ default: m.JoinTourView })),
+  'JoinTourView'
+);
+const LiveTrackingMapView = lazyWithRetry(
+  () =>
+    import('./components/screens/LiveTrackingMapView').then((m) => ({
+      default: m.LiveTrackingMapView,
+    })),
+  'LiveTrackingMapView'
+);
+const ManasikChatbotView = lazyWithRetry(
+  () => import('./components/screens/ManasikChatbotView').then((m) => ({ default: m.ManasikChatbotView })),
+  'ManasikChatbotView'
+);
+const ManasikGuideView = lazyWithRetry(
+  () => import('./components/screens/ManasikGuideView').then((m) => ({ default: m.ManasikGuideView })),
+  'ManasikGuideView'
+);
+const TokoSafarView = lazyWithRetry(
+  () => import('./components/screens/TokoSafarView').then((m) => ({ default: m.TokoSafarView })),
+  'TokoSafarView'
+);
+const TourLeaderView = lazyWithRetry(
+  () => import('./components/screens/TourLeaderView').then((m) => ({ default: m.TourLeaderView })),
+  'TourLeaderView'
+);
+const TripDetailView = lazyWithRetry(
+  () => import('./components/screens/TripDetailView').then((m) => ({ default: m.TripDetailView })),
+  'TripDetailView'
+);
+const TripHistoryView = lazyWithRetry(
+  () => import('./components/screens/TripHistoryView').then((m) => ({ default: m.TripHistoryView })),
+  'TripHistoryView'
+);
+const UmrahBookingView = lazyWithRetry(
+  () => import('./components/screens/UmrahBookingView').then((m) => ({ default: m.UmrahBookingView })),
+  'UmrahBookingView'
+);
+const VehicleProfileView = lazyWithRetry(
+  () => import('./components/screens/VehicleProfileView').then((m) => ({ default: m.VehicleProfileView })),
+  'VehicleProfileView'
+);
+
+function ScreenSuspenseFallback() {
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[#064E3B] dark:text-[#A7F3D0]">
+      <div className="w-9 h-9 rounded-full border-3 border-[#047857]/25 border-t-[#047857] dark:border-[#34D399]/25 dark:border-t-[#34D399] animate-spin mb-3" />
+      <p className="text-xs font-medium opacity-80">Memuat halaman...</p>
+    </div>
+  );
+}
 import {
   consumeGoogleRedirectResult,
   ensureCloudSignedInUser,
@@ -69,8 +140,11 @@ import {
   subscribeToAuthState,
   testFirestoreConnection,
 } from './firebase';
+import { useAlertDispatch } from './hooks/useAlertDispatch';
 import { useBackgroundKeepAlive } from './hooks/useBackgroundKeepAlive';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
+import { useManasikAndActivities } from './hooks/useManasikAndActivities';
+import { useVoiceNotes } from './hooks/useVoiceNotes';
 import {
   getStoredRadioServerUrl,
   LiveRadioHookState,
@@ -80,7 +154,6 @@ import {
 } from './hooks/useLiveRadio';
 import {
   addRoomCheckpoint,
-  addSyncedRoomActivity,
   assignSyncedSweeper,
   clearFamilyGrant,
   clearPriorityRoomBroadcast,
@@ -112,14 +185,11 @@ import {
   regenerateFamilyInviteLink,
   removeRoomCheckpoint,
   removeSyncedMember,
-  removeSyncedRoomActivity,
   resolveSyncedSos,
   revokeFamilyInviteLink,
   saveGlobalAppConfig,
   saveLocalSession,
   saveManasikProgressLocal,
-  saveManasikProgressToFirestore,
-  saveMemberRoomActivityProgress,
   saveProfileByEmail,
   saveTripRecordToFirestore,
   saveUserPrivateProfile,
@@ -138,7 +208,6 @@ import {
   triggerCoLeaderFailover,
   triggerSyncedSos,
   updateSyncedMemberCondition,
-  updateSyncedRoomActivity,
   updateSyncedRoomPassword,
   updateSyncedRoomRoute,
 } from './services/convoySyncService';
@@ -161,17 +230,12 @@ import {
   FamilyLinkRecord,
   FamilyMonitorSnapshot,
   GlobalAppConfig,
-  InAppAlertNotification,
-  ManasikCheckInRecord,
-  ManasikGuideType,
   ManasikProgressState,
   MemberConditionStatus,
   MissingPilgrimAlertState,
   MyStaffAccessState,
   OffRouteAlertState,
   RestCheckpoint,
-  RoomActivityItem,
-  RoomActivityMemberProgress,
   RoomCreationUsage,
   RoomMessage,
   RouteInstruction,
@@ -330,10 +394,6 @@ export default function App() {
     triggeredAtLabel: '',
   });
   const [messages, setMessages] = useState<RoomMessage[]>([]);
-  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
-  const [voiceStatusMessage, setVoiceStatusMessage] = useState<string | null>(null);
 
   const [isPickingDestinationOnMap, setIsPickingDestinationOnMap] = useState(false);
   const [isOffRouteSimActive, setIsOffRouteSimActive] = useState(false);
@@ -365,22 +425,25 @@ export default function App() {
   );
   const [lastCompletedTrip, setLastCompletedTrip] = useState<TripHistoryRecord | null>(null);
   const [autoFinishNotice, setAutoFinishNotice] = useState<string | null>(null);
-  const [manasikProgress, setManasikProgress] = useState<ManasikProgressState>(() =>
-    loadManasikProgressLocal('default')
-  );
   const [manasikInitialTab, setManasikInitialTab] = useState<'manasik' | 'doa' | 'activities'>('manasik');
   const [myUmrahBookings, setMyUmrahBookings] = useState<UmrahBooking[]>([]);
   const [umrahBookingInitialTab, setUmrahBookingInitialTab] =
     useState<UmrahBookingSectionTab>('overview');
-  const [draftRoomActivities, setDraftRoomActivities] = useState<RoomActivityItem[]>(() =>
-    createStarterRoomUmrahActivities('leader')
-  );
-  const [roomActivities, setRoomActivities] = useState<RoomActivityItem[]>([]);
-  const [roomActivityProgress, setRoomActivityProgress] = useState<
-    Record<string, RoomActivityMemberProgress>
-  >({});
   const [syncWithPreview, setSyncWithPreview] = useState(true);
   const [mobileWorkspaceTab, setMobileWorkspaceTab] = useState<'preview' | 'code'>('preview');
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsDesktopViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [batterySaverMode, setBatterySaverMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -400,20 +463,9 @@ export default function App() {
     text: string;
     tone: 'success' | 'info' | 'error';
   } | null>(null);
-  const [activeFloatingNotification, setActiveFloatingNotification] =
-    useState<InAppAlertNotification | null>(null);
-  const [activePopupNotification, setActivePopupNotification] =
-    useState<InAppAlertNotification | null>(null);
   const [openChatSignal, setOpenChatSignal] = useState<number>(0);
 
   const broadcastStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<BlobPart[]>([]);
-  const recordedMimeTypeRef = useRef<string>('audio/webm');
-  const voiceStartMsRef = useRef<number>(0);
-  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
-  const playbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const voiceErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTelemetrySentMsRef = useRef<number>(0);
   const lastTelemetryFixRef = useRef<LatLngPoint | null>(null);
   const lastSyncedRouteSigRef = useRef<string>('');
@@ -440,6 +492,38 @@ export default function App() {
   const handleFinishAndSaveTripRef = useRef<
     (opts?: { autoEndedByLeader?: boolean; autoEndReason?: string }) => void
   >(() => {});
+
+  const {
+    manasikProgress,
+    setManasikProgress,
+    isManasikCloudSynced,
+    draftRoomActivities,
+    setDraftRoomActivities,
+    roomActivities,
+    setRoomActivities,
+    roomActivityProgress,
+    setRoomActivityProgress,
+    handleToggleManasikStep,
+    handleCheckInManasikStep,
+    handleResetManasikGuide,
+    handleAddDraftActivity,
+    handleRemoveDraftActivity,
+    handleMoveDraftActivity,
+    handleApplyDraftStarterTemplates,
+    handleAddRoomActivity,
+    handleRemoveRoomActivity,
+    handleMoveRoomActivity,
+    handleApplyRoomStarterTemplates,
+    handleToggleRoomActivity,
+  } = useManasikAndActivities({
+    authUser,
+    localUserEmail,
+    localUserName,
+    vehicleProfileFullName: vehicleProfile.fullName,
+    activeRoom,
+    activeRoomRef,
+    isDeviceCloudGuestEmail,
+  });
 
   const isEffectiveLeaderForRadio = activeRoom?.isSyncedRoom && authUser
     ? isRoomCreatorUser(activeRoom, authUser.uid, selectedRole) ||
@@ -983,14 +1067,6 @@ export default function App() {
       unsubUmrah();
     };
   }, [authUser?.uid, authUser?.email]);
-
-  useEffect(() => {
-    if (!isRecordingVoice) return;
-    const timer = setInterval(() => {
-      setRecordingSeconds((prev) => prev + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isRecordingVoice]);
 
   const commitRoomMembers = useCallback(
     (
@@ -1685,112 +1761,51 @@ export default function App() {
     setShowUpgradeModal(true);
   }, []);
 
-  const requestBrowserNotificationPermission = useCallback(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    if (Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
-    }
-  }, []);
-
-  const playNotificationTone = useCallback((type: InAppAlertNotification['type']) => {
-    if (!routeConfigRef.current.soundAlertEnabled) return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const offsets =
-        type === 'BROADCAST' ? [0, 0.18, 0.36] : type === 'ADMIN_ANNOUNCEMENT' ? [0, 0.16] : [0];
-      offsets.forEach((offset, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        const freq =
-          type === 'BROADCAST'
-            ? idx === 2
-              ? 987.77
-              : 783.99
-            : type === 'ADMIN_ANNOUNCEMENT'
-              ? idx === 1
-                ? 880
-                : 659.25
-              : 740;
-        osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
-        gain.gain.setValueAtTime(0.11, ctx.currentTime + offset);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.16);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + offset);
-        osc.stop(ctx.currentTime + offset + 0.16);
-      });
-    } catch {
-      // Ignore AudioContext restrictions
-    }
-  }, []);
-
-  const handleAlertPrimaryAction = useCallback((notification: InAppAlertNotification) => {
-    setActivePopupNotification(null);
-    setActiveFloatingNotification(null);
-    if (notification.type === 'CHAT') {
+  const {
+    activeFloatingNotification,
+    setActiveFloatingNotification,
+    activePopupNotification,
+    setActivePopupNotification,
+    requestBrowserNotificationPermission,
+    handleAlertPrimaryAction,
+    dispatchIncomingAlert,
+    dispatchIncomingAlertRef,
+  } = useAlertDispatch({
+    soundAlertEnabled: routeConfig.soundAlertEnabled,
+    onOpenChatFromAlert: () => {
       if (activeRoomRef.current) {
         setNavDirection(1);
         setCurrentRoute('live_map');
         setOpenChatSignal((prev) => prev + 1);
       }
-    } else if (notification.type === 'BROADCAST') {
-      if (notification.broadcastId) {
-        setDismissedBroadcastId(notification.broadcastId);
+    },
+    onOpenBroadcastFromAlert: (broadcastId) => {
+      if (broadcastId) {
+        setDismissedBroadcastId(broadcastId);
       }
       if (activeRoomRef.current) {
         setNavDirection(1);
         setCurrentRoute('live_map');
       }
-    }
-  }, []);
-
-  const dispatchIncomingAlert = useCallback(
-    (
-      alert: InAppAlertNotification,
-      opts?: { showPopup?: boolean; showFloating?: boolean }
-    ) => {
-      const showPopup = opts?.showPopup ?? true;
-      const showFloating = opts?.showFloating ?? true;
-      if (showFloating) {
-        setActiveFloatingNotification(alert);
-      }
-      if (showPopup) {
-        setActivePopupNotification(alert);
-      }
-      if (showFloating) {
-        playNotificationTone(alert.type);
-      }
-      if (
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        Notification.permission === 'granted'
-      ) {
-        try {
-          const browserNotif = new Notification(alert.title, {
-            body: alert.senderLabel ? `${alert.senderLabel}: ${alert.body}` : alert.body,
-            tag: `safar-alert-${alert.id}`,
-          });
-          browserNotif.onclick = () => {
-            window.focus();
-            handleAlertPrimaryAction(alert);
-            browserNotif.close();
-          };
-        } catch {
-          // Ignore Notification errors
-        }
-      }
     },
-    [handleAlertPrimaryAction, playNotificationTone]
-  );
+  });
 
-  const dispatchIncomingAlertRef = useRef(dispatchIncomingAlert);
-  dispatchIncomingAlertRef.current = dispatchIncomingAlert;
+  const {
+    isRecordingVoice,
+    recordingSeconds,
+    playingMessageId,
+    voiceStatusMessage,
+    handleStartVoiceRecord,
+    handleStopVoiceRecord,
+    handleToggleVoicePlay,
+  } = useVoiceNotes({
+    activeRoom,
+    authUser,
+    vehicleProfile,
+    canUseVoiceNotes: planEntitlements.canUseVoiceNotes,
+    onOpenUpgradeModal: openUpgradeModal,
+    setMessages,
+  });
 
   useEffect(() => {
     if (!isSessionAuthenticated) {
@@ -2510,107 +2525,6 @@ export default function App() {
     }
   };
 
-  const manasikStorageScope =
-    authUser && !isDeviceCloudGuestEmail(authUser.email)
-      ? authUser.uid
-      : localUserEmail || localUserName || 'default';
-  const isManasikCloudSynced = Boolean(
-    authUser && !isDeviceCloudGuestEmail(authUser.email)
-  );
-
-  const handleToggleManasikStep = (guideType: ManasikGuideType, stepId: string) => {
-    setManasikProgress((prev) => {
-      const existing = prev[guideType] || [];
-      const isRemoving = existing.includes(stepId);
-      const nextList = isRemoving
-        ? existing.filter((id) => id !== stepId)
-        : [...existing, stepId];
-      const nextCheckIns = { ...(prev.checkIns || {}) };
-      if (isRemoving) {
-        delete nextCheckIns[stepId];
-      }
-      const nextProgress: ManasikProgressState = {
-        ...prev,
-        [guideType]: nextList,
-        checkIns: nextCheckIns,
-      };
-      saveManasikProgressLocal(manasikStorageScope, nextProgress);
-      if (authUser && !isDeviceCloudGuestEmail(authUser.email)) {
-        saveManasikProgressToFirestore(
-          authUser.uid,
-          guideType,
-          nextList,
-          nextCheckIns
-        ).catch((err) =>
-          console.warn('Gagal sinkron checklist manasik:', err)
-        );
-      }
-      return nextProgress;
-    });
-  };
-
-  const handleCheckInManasikStep = (
-    guideType: ManasikGuideType,
-    checkIn: ManasikCheckInRecord
-  ) => {
-    setManasikProgress((prev) => {
-      const existing = prev[guideType] || [];
-      const nextList = existing.includes(checkIn.stepId)
-        ? existing
-        : [...existing, checkIn.stepId];
-      const nextCheckIns = {
-        ...(prev.checkIns || {}),
-        [checkIn.stepId]: checkIn,
-      };
-      const nextProgress: ManasikProgressState = {
-        ...prev,
-        [guideType]: nextList,
-        checkIns: nextCheckIns,
-      };
-      saveManasikProgressLocal(manasikStorageScope, nextProgress);
-      if (authUser && !isDeviceCloudGuestEmail(authUser.email)) {
-        saveManasikProgressToFirestore(
-          authUser.uid,
-          guideType,
-          nextList,
-          nextCheckIns
-        ).catch((err) =>
-          console.warn('Gagal sinkron check-in manasik:', err)
-        );
-      }
-      return nextProgress;
-    });
-  };
-
-  const handleResetManasikGuide = (guideType: ManasikGuideType) => {
-    setManasikProgress((prev) => {
-      const prefix = guideType === 'umrah' ? 'umrah_' : 'haji_';
-      const nextCheckIns: Record<string, ManasikCheckInRecord> = {};
-      for (const [k, v] of Object.entries(prev.checkIns || {})) {
-        if (!k.startsWith(prefix)) {
-          nextCheckIns[k] = v;
-        }
-      }
-      const nextProgress: ManasikProgressState = {
-        ...prev,
-        [guideType]: [],
-        checkIns: nextCheckIns,
-      };
-      saveManasikProgressLocal(manasikStorageScope, nextProgress);
-      if (authUser && !isDeviceCloudGuestEmail(authUser.email)) {
-        saveManasikProgressToFirestore(
-          authUser.uid,
-          guideType,
-          [],
-          nextCheckIns
-        ).catch((err) =>
-          console.warn('Gagal reset checklist manasik:', err)
-        );
-      }
-      return nextProgress;
-    });
-  };
-
   const openManasikAssistant = (
     returnRoute: ScreenRoute,
     initialPrompt?: string
@@ -2743,198 +2657,6 @@ export default function App() {
       }
       return next;
     });
-  };
-
-  const handleAddDraftActivity = (input: {
-    title: string;
-    timeLabel: string;
-    locationNote: string;
-  }) => {
-    setDraftRoomActivities((prev) => {
-      if (prev.length >= 40) return prev;
-      const nextOrder =
-        prev.length > 0 ? Math.max(...prev.map((a) => a.orderIndex)) + 1 : 0;
-      return [
-        ...prev,
-        {
-          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: input.title.trim().slice(0, 100) || 'Kegiatan Umroh',
-          timeLabel: input.timeLabel.trim().slice(0, 32),
-          locationNote: input.locationNote.trim().slice(0, 120),
-          orderIndex: nextOrder,
-          createdByUid: authUser?.uid || 'leader',
-        },
-      ];
-    });
-  };
-
-  const handleRemoveDraftActivity = (activityId: string) => {
-    setDraftRoomActivities((prev) =>
-      prev
-        .filter((a) => a.id !== activityId)
-        .map((item, idx) => ({ ...item, orderIndex: idx }))
-    );
-  };
-
-  const handleMoveDraftActivity = (activityId: string, direction: 'up' | 'down') => {
-    setDraftRoomActivities((prev) => {
-      const sorted = [...prev].sort((a, b) => a.orderIndex - b.orderIndex);
-      const idx = sorted.findIndex((a) => a.id === activityId);
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return prev;
-      const [moved] = sorted.splice(idx, 1);
-      sorted.splice(targetIdx, 0, moved);
-      return sorted.map((item, i) => ({ ...item, orderIndex: i }));
-    });
-  };
-
-  const handleApplyDraftStarterTemplates = (items: RoomActivityItem[]) => {
-    setDraftRoomActivities(
-      items.map((item, idx) => ({
-        ...item,
-        orderIndex: idx,
-        createdByUid: authUser?.uid || 'leader',
-      }))
-    );
-  };
-
-  const handleAddRoomActivity = (input: {
-    title: string;
-    timeLabel: string;
-    locationNote: string;
-  }) => {
-    const room = activeRoomRef.current ?? activeRoom;
-    if (!room || roomActivities.length >= 40) return;
-    const creatorUid =
-      (room.isSyncedRoom && authUser?.uid) || room.leaderUid || 'leader';
-    const nextOrder =
-      roomActivities.length > 0
-        ? Math.max(...roomActivities.map((a) => a.orderIndex)) + 1
-        : 0;
-    const newItem: RoomActivityItem = {
-      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: input.title.trim().slice(0, 100) || 'Kegiatan Umroh',
-      timeLabel: input.timeLabel.trim().slice(0, 32),
-      locationNote: input.locationNote.trim().slice(0, 120),
-      orderIndex: nextOrder,
-      createdByUid: creatorUid,
-    };
-    setRoomActivities((prev) => [...prev, newItem]);
-    if (room.isSyncedRoom && authUser) {
-      addSyncedRoomActivity(room.roomId, authUser.uid, newItem).catch((err) =>
-        console.warn('Gagal menambah kegiatan grup:', err)
-      );
-    }
-  };
-
-  const handleRemoveRoomActivity = (activityId: string) => {
-    const room = activeRoomRef.current ?? activeRoom;
-    setRoomActivities((prev) =>
-      prev
-        .filter((a) => a.id !== activityId)
-        .map((item, idx) => ({ ...item, orderIndex: idx }))
-    );
-    if (room?.isSyncedRoom && authUser) {
-      removeSyncedRoomActivity(room.roomId, activityId).catch((err) =>
-        console.warn('Gagal menghapus kegiatan grup:', err)
-      );
-    }
-  };
-
-  const handleMoveRoomActivity = (activityId: string, direction: 'up' | 'down') => {
-    const sorted = [...roomActivities].sort((a, b) => a.orderIndex - b.orderIndex);
-    const idx = sorted.findIndex((a) => a.id === activityId);
-    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return;
-    const swapped = [...sorted];
-    const [moved] = swapped.splice(idx, 1);
-    swapped.splice(targetIdx, 0, moved);
-    const reindexed = swapped.map((item, i) => ({ ...item, orderIndex: i }));
-    setRoomActivities(reindexed);
-    const room = activeRoomRef.current ?? activeRoom;
-    if (room?.isSyncedRoom && authUser) {
-      const a = reindexed[idx];
-      const b = reindexed[targetIdx];
-      updateSyncedRoomActivity(room.roomId, a.id, { orderIndex: a.orderIndex }).catch((err) =>
-        console.warn('Gagal mengubah urutan kegiatan:', err)
-      );
-      updateSyncedRoomActivity(room.roomId, b.id, { orderIndex: b.orderIndex }).catch((err) =>
-        console.warn('Gagal mengubah urutan kegiatan:', err)
-      );
-    }
-  };
-
-  const handleApplyRoomStarterTemplates = (items: RoomActivityItem[]) => {
-    const room = activeRoomRef.current ?? activeRoom;
-    if (!room) return;
-    const creatorUid =
-      (room.isSyncedRoom && authUser?.uid) || room.leaderUid || 'leader';
-    const normalized = items.map((item, idx) => ({
-      ...item,
-      orderIndex: idx,
-      createdByUid: creatorUid,
-    }));
-    setRoomActivities(normalized);
-    if (room.isSyncedRoom && authUser) {
-      normalized.forEach((act) => {
-        addSyncedRoomActivity(room.roomId, authUser.uid, act).catch((err) =>
-          console.warn('Gagal menambah template kegiatan grup:', err)
-        );
-      });
-    }
-  };
-
-  const handleToggleRoomActivity = (activityId: string) => {
-    const room = activeRoomRef.current ?? activeRoom;
-    if (!room) return;
-    const selfMember = room.members.find((m) => m.isCurrentUser);
-    const memberUid =
-      (room.isSyncedRoom && authUser?.uid) ||
-      selfMember?.id ||
-      authUser?.uid ||
-      'local-user';
-    const memberName =
-      selfMember?.fullName ||
-      vehicleProfile.fullName.trim() ||
-      authUser?.displayName ||
-      localUserName ||
-      'Jamaah Umroh';
-
-    const prevEntry = roomActivityProgress[memberUid];
-    const prevIds = prevEntry?.completedActivityIds ?? [];
-    const prevTimes = prevEntry?.completedTimes ?? {};
-    const exists = prevIds.includes(activityId);
-    const nextIds = exists
-      ? prevIds.filter((id) => id !== activityId)
-      : [...prevIds, activityId];
-    const nextTimes = { ...prevTimes };
-    if (exists) {
-      delete nextTimes[activityId];
-    } else {
-      nextTimes[activityId] = currentClock();
-    }
-
-    setRoomActivityProgress((prev) => ({
-      ...prev,
-      [memberUid]: {
-        uid: memberUid,
-        memberName,
-        completedActivityIds: nextIds,
-        completedTimes: nextTimes,
-      },
-    }));
-
-    if (room.isSyncedRoom && authUser) {
-      saveMemberRoomActivityProgress(
-        room.roomId,
-        authUser.uid,
-        memberName,
-        nextIds,
-        nextTimes
-      ).catch((err) =>
-        console.warn('Gagal menyinkronkan checklist kegiatan grup:', err)
-      );
-    }
   };
 
   const handleCreateRoom = async (
@@ -3946,252 +3668,6 @@ export default function App() {
           showBroadcastStatus('Gagal menutup broadcast di server.', 'error');
         });
     }
-  };
-
-  const showVoiceStatus = (msg: string) => {
-    setVoiceStatusMessage(msg);
-    if (voiceErrorTimerRef.current) {
-      clearTimeout(voiceErrorTimerRef.current);
-    }
-    voiceErrorTimerRef.current = setTimeout(() => {
-      setVoiceStatusMessage((prev) => (prev === msg ? null : prev));
-    }, 4500);
-  };
-
-  useEffect(() => {
-    if (!isRecordingVoice) return;
-    const id = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - voiceStartMsRef.current) / 1000);
-      setRecordingSeconds(elapsed);
-      if (elapsed >= 28) {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-          mediaRecorderRef.current.stop();
-        }
-      }
-    }, 500);
-    return () => clearInterval(id);
-  }, [isRecordingVoice]);
-
-  const blobToAudioDataUrl = (blob: Blob): Promise<string | undefined> =>
-    new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = typeof reader.result === 'string' ? reader.result : '';
-        resolve(res.startsWith('data:audio/') ? res : undefined);
-      };
-      reader.onerror = () => resolve(undefined);
-      reader.readAsDataURL(blob);
-    });
-
-  const handleStartVoiceRecord = async () => {
-    if (isRecordingVoice) return;
-    if (!planEntitlements.canUseVoiceNotes) {
-      openUpgradeModal(
-        'Pesan Suara (Voice Note) tersedia untuk Member Bulanan & Tahunan. Paket Gratis dapat mengirim pesan teks.'
-      );
-      return;
-    }
-    setVoiceStatusMessage(null);
-    setRecordingSeconds(0);
-    audioChunksRef.current = [];
-
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === 'undefined'
-    ) {
-      showVoiceStatus('Browser/perangkat tidak mendukung rekaman audio mikrofon.');
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredTypes = [
-        'audio/mp4',
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/ogg;codecs=opus',
-      ];
-      const chosenMime =
-        preferredTypes.find(
-          (t) =>
-            typeof MediaRecorder.isTypeSupported === 'function' &&
-            MediaRecorder.isTypeSupported(t)
-        ) ?? '';
-      recordedMimeTypeRef.current = chosenMime || 'audio/webm';
-
-      const recorderOptions: MediaRecorderOptions = {
-        audioBitsPerSecond: 24000,
-      };
-      if (chosenMime) {
-        recorderOptions.mimeType = chosenMime;
-      }
-
-      const recorder = new MediaRecorder(stream, recorderOptions);
-      recordedMimeTypeRef.current =
-        recorder.mimeType || recordedMimeTypeRef.current;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          audioChunksRef.current.push(ev.data);
-        }
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const elapsedSec = Math.max(
-          1,
-          Math.round((Date.now() - voiceStartMsRef.current) / 1000)
-        );
-        const rawMime =
-          recordedMimeTypeRef.current.split(';')[0] || 'audio/webm';
-        const blob = new Blob(audioChunksRef.current, { type: rawMime });
-        audioChunksRef.current = [];
-        mediaRecorderRef.current = null;
-
-        if (blob.size < 400) {
-          setIsRecordingVoice(false);
-          setRecordingSeconds(0);
-          showVoiceStatus(
-            'Rekaman suara terlalu singkat atau kosong. Tahan tombol lebih lama.'
-          );
-          return;
-        }
-
-        const dataUrl = await blobToAudioDataUrl(blob);
-        if (dataUrl && dataUrl.length > 345_000) {
-          setIsRecordingVoice(false);
-          setRecordingSeconds(0);
-          showVoiceStatus(
-            'Rekaman terlalu panjang (maks 28 detik). Ulangi dengan pesan lebih singkat.'
-          );
-          return;
-        }
-
-        const localObjectUrl = URL.createObjectURL(blob);
-        finalizeVoiceMessage(localObjectUrl, dataUrl, elapsedSec);
-      };
-
-      voiceStartMsRef.current = Date.now();
-      setIsRecordingVoice(true);
-      mediaRecorderRef.current = recorder;
-      recorder.start(250);
-    } catch {
-      mediaRecorderRef.current = null;
-      setIsRecordingVoice(false);
-      setRecordingSeconds(0);
-      showVoiceStatus(
-        'Izin mikrofon ditolak atau tidak tersedia. Aktifkan izin mikrofon di browser.'
-      );
-    }
-  };
-
-  const finalizeVoiceMessage = (
-    localAudioUrl?: string,
-    audioDataUrl?: string,
-    durationSec?: number
-  ) => {
-    const self = activeRoom?.members.find((m) => m.isCurrentUser);
-    const dur = Math.max(1, durationSec ?? recordingSeconds);
-    setIsRecordingVoice(false);
-    setRecordingSeconds(0);
-
-    if (activeRoom?.isSyncedRoom && authUser) {
-      if (!audioDataUrl) {
-        showVoiceStatus('Audio rekaman kosong sehingga tidak dikirim.');
-        return;
-      }
-      sendRoomMessage(activeRoom.roomId, {
-        id: `voice-${Date.now()}`,
-        senderUid: authUser.uid,
-        senderName: self?.fullName ?? vehicleProfile.fullName ?? 'Jamaah',
-        senderVehicle:
-          self?.vehicleDetail ?? vehicleProfile.vehicleDetail ?? 'Peserta',
-        senderAvatarPreset: self?.avatarPreset ?? vehicleProfile.avatarPreset,
-        type: 'VOICE',
-        textContent: `Pesan Suara PTT (${dur} detik)`,
-        voiceDurationSec: dur,
-        voiceAudioDataUrl: audioDataUrl,
-      });
-      return;
-    }
-
-    const playableUrl = localAudioUrl ?? audioDataUrl;
-    if (!playableUrl) {
-      showVoiceStatus('Audio rekaman kosong sehingga tidak dikirim.');
-      return;
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `voice-${Date.now()}`,
-        senderId: self?.id ?? 'self',
-        senderName: self?.fullName ?? 'Anda',
-        senderVehicle: self?.vehicleDetail ?? 'Peserta',
-        type: 'VOICE',
-        textContent: 'Pesan Suara Walkie-Talkie',
-        timestampLabel: currentClock(),
-        voiceDurationSec: dur,
-        voiceAudioUrl: playableUrl,
-        isFromCurrentUser: true,
-        senderAvatarPreset: self?.avatarPreset ?? vehicleProfile.avatarPreset,
-        senderAvatarPhotoUrl:
-          self?.avatarPhotoUrl ?? vehicleProfile.avatarPhotoUrl,
-      },
-    ]);
-  };
-
-  const handleStopVoiceRecord = () => {
-    if (!isRecordingVoice) return;
-    if (
-      mediaRecorderRef.current &&
-      mediaRecorderRef.current.state !== 'inactive'
-    ) {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        setIsRecordingVoice(false);
-        setRecordingSeconds(0);
-      }
-    } else {
-      setIsRecordingVoice(false);
-      setRecordingSeconds(0);
-    }
-  };
-
-  const handleToggleVoicePlay = (msg: RoomMessage) => {
-    if (playbackTimeoutRef.current) {
-      clearTimeout(playbackTimeoutRef.current);
-      playbackTimeoutRef.current = null;
-    }
-    if (audioPlayerRef.current) {
-      audioPlayerRef.current.pause();
-      audioPlayerRef.current = null;
-    }
-
-    if (playingMessageId === msg.id) {
-      setPlayingMessageId(null);
-      return;
-    }
-
-    if (!msg.voiceAudioUrl) {
-      showVoiceStatus('File audio untuk pesan suara ini tidak tersedia.');
-      setPlayingMessageId(null);
-      return;
-    }
-
-    setPlayingMessageId(msg.id);
-    const audio = new Audio(msg.voiceAudioUrl);
-    audioPlayerRef.current = audio;
-    audio.onended = () => setPlayingMessageId(null);
-    audio.onerror = () => {
-      setPlayingMessageId(null);
-      showVoiceStatus('Gagal memutar rekaman suara. Format audio tidak didukung browser.');
-    };
-    audio.play().catch(() => {
-      setPlayingMessageId(null);
-      showVoiceStatus('Browser memblokir pemutaran audio otomatis. Ketuk tombol putar lagi.');
-    });
   };
 
   const handleUpdateOwnCondition = (status: MemberConditionStatus) => {
@@ -5623,6 +5099,39 @@ export default function App() {
                   <div className="absolute inset-0 bg-[#F4F8F5]/45 dark:bg-[#06130E]/82 transition-colors" />
                 </div>
 
+                {currentRoute !== 'live_map' && (!isOnline || offlineQueueCount > 0) && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className={`relative z-20 shrink-0 px-3 py-1.5 text-[11px] font-medium flex items-center justify-between gap-2 border-b ${
+                      !isOnline
+                        ? 'bg-[#FFFBEB] dark:bg-[#2B1F0A] text-[#92400E] dark:text-[#FCD34D] border-[#FDE68A] dark:border-[#78350F]'
+                        : 'bg-[#ECFDF5] dark:bg-[#064E3B]/80 text-[#065F46] dark:text-[#A7F3D0] border-[#A7F3D0] dark:border-[#047857]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {!isOnline
+                          ? offlineQueueCount > 0
+                            ? `Mode Offline · ${offlineQueueCount} data menunggu koneksi`
+                            : 'Mode Offline · Menggunakan cache & penyimpanan lokal'
+                          : `${offlineQueueCount} data lokal siap disinkronkan`}
+                      </span>
+                    </div>
+                    {isOnline && offlineQueueCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleManualFlushOfflineQueue()}
+                        className="shrink-0 px-2 py-0.5 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Sinkronkan</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
                   <AnimatePresence>
                     {showStartupSplash && (
@@ -5656,6 +5165,7 @@ export default function App() {
                       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                       className="min-h-full flex flex-col"
                     >
+                    <Suspense fallback={<ScreenSuspenseFallback />}>
                     {currentRoute === 'login' && (
                       <LoginView
                         authUserEmail={authUser?.email ?? (localUserEmail || null)}
@@ -6273,6 +5783,7 @@ export default function App() {
                         onBack={() => navigateTo(aboutReturnRoute, -1)}
                       />
                     )}
+                    </Suspense>
                   </motion.div>
                 </AnimatePresence>
                 </div>
@@ -6421,34 +5932,48 @@ export default function App() {
           </div>
 
           {/* Right Column: Kotlin & Jetpack Compose Source Inspector */}
-          <div
-            className={`lg:col-span-7 xl:col-span-8 ${
-              mobileWorkspaceTab === 'preview' ? 'hidden lg:block' : 'block'
-            }`}
-          >
-            <KotlinSourceExplorer
-              currentRoute={currentRoute}
-              syncWithPreview={syncWithPreview}
-              onToggleSync={() => setSyncWithPreview((prev) => !prev)}
-            />
-          </div>
+          {(isDesktopViewport || mobileWorkspaceTab === 'code') && (
+            <div
+              className={`lg:col-span-7 xl:col-span-8 ${
+                mobileWorkspaceTab === 'preview' ? 'hidden lg:block' : 'block'
+              }`}
+            >
+              <Suspense
+                fallback={
+                  <div className="rounded-2xl border border-[#D8E6DD] dark:border-[#1B3B2E] bg-white/85 dark:bg-[#0C1E17]/85 p-8 text-center text-xs text-[#4D6659] dark:text-[#9CC2AE]">
+                    Memuat inspektor sumber Kotlin &amp; Compose...
+                  </div>
+                }
+              >
+                <KotlinSourceExplorer
+                  currentRoute={currentRoute}
+                  syncWithPreview={syncWithPreview}
+                  onToggleSync={() => setSyncWithPreview((prev) => !prev)}
+                />
+              </Suspense>
+            </div>
+          )}
         </div>
       </main>
-      <SubscriptionPlansModal
-        isOpen={showUpgradeModal}
-        effectivePlanTier={effectivePlanTier}
-        subscription={mySubscription}
-        monthlyRoomsUsed={monthlyRoomsCreated}
-        aiUsedToday={getDailyAiUsageCount(aiUsageUserId)}
-        userEmail={authUser?.email ?? (localUserEmail || null)}
-        userUid={authUser?.uid ?? null}
-        triggerReason={upgradeReason}
-        isAdminUser={isAdminUser}
-        onClose={() => {
-          setShowUpgradeModal(false);
-          setUpgradeReason(null);
-        }}
-      />
+      {showUpgradeModal && (
+        <Suspense fallback={null}>
+          <SubscriptionPlansModal
+            isOpen={showUpgradeModal}
+            effectivePlanTier={effectivePlanTier}
+            subscription={mySubscription}
+            monthlyRoomsUsed={monthlyRoomsCreated}
+            aiUsedToday={getDailyAiUsageCount(aiUsageUserId)}
+            userEmail={authUser?.email ?? (localUserEmail || null)}
+            userUid={authUser?.uid ?? null}
+            triggerReason={upgradeReason}
+            isAdminUser={isAdminUser}
+            onClose={() => {
+              setShowUpgradeModal(false);
+              setUpgradeReason(null);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
     </APIProvider>
   );

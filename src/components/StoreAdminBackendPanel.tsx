@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Database,
   Globe,
+  Image as ImageIcon,
   Package,
   Pencil,
   Percent,
@@ -26,6 +27,10 @@ import {
   resolveStoreProductImage,
   STORE_IMAGE_MAP,
 } from '../data/storeCatalogSeed';
+import {
+  AdminAuditRoleLabel,
+  recordAdminAuditLog,
+} from '../services/auditLogService';
 import {
   adminDeleteStoreDiscount,
   adminDeleteStoreProduct,
@@ -53,6 +58,7 @@ import {
 
 interface StoreAdminBackendPanelProps {
   adminUid: string;
+  auditActorRole?: AdminAuditRoleLabel;
   canManageOrders?: boolean;
   canManageCatalog?: boolean;
 }
@@ -111,6 +117,7 @@ const ORDER_STATUS_OPTIONS: Array<{ value: StoreOrderStatus; label: string }> = 
 
 export function StoreAdminBackendPanel({
   adminUid,
+  auditActorRole = 'SUPER_ADMIN',
   canManageOrders = true,
   canManageCatalog = true,
 }: StoreAdminBackendPanelProps) {
@@ -127,6 +134,9 @@ export function StoreAdminBackendPanel({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(
+    null
+  );
 
   // Sales order fulfillment state
   const [orderStatusFilter, setOrderStatusFilter] = useState<
@@ -219,6 +229,13 @@ export function StoreAdminBackendPanel({
     setBusyKey('seed');
     try {
       await adminSeedInitialStoreCatalog(adminUid);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'STORE_CATALOG_SEEDED',
+        targetType: 'STORE_PRODUCT',
+        targetId: 'seed-14-products',
+        summary: 'Memuat katalog awal (14 produk, 3 promo, dan pengaturan toko) ke Firestore.',
+      });
       setFeedback(
         '14 Produk Awal (Perlengkapan, Oleh-Oleh, Roaming Saudi & Global), 3 Promo, dan Pengiriman berhasil dimuat ke Firestore.'
       );
@@ -256,7 +273,20 @@ export function StoreAdminBackendPanel({
     clearAlerts();
     setBusyKey(`ord-${order.id}`);
     try {
-      await adminUpdateStoreOrderFulfillment(order.id, draft);
+      const shouldClearProofImage =
+        Boolean(order.paymentProofImageUrl) &&
+        draft.orderStatus !== 'PENDING_PAYMENT';
+      await adminUpdateStoreOrderFulfillment(order.id, {
+        ...draft,
+        ...(shouldClearProofImage ? { paymentProofImageUrl: '' } : {}),
+      });
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'STORE_ORDER_UPDATED',
+        targetType: 'STORE_ORDER',
+        targetId: order.orderCode || order.id,
+        summary: `Mengubah status pesanan ${order.orderCode} (${order.buyerName}) menjadi ${draft.orderStatus}${draft.trackingNumber ? ` · Resi ${draft.trackingNumber}` : ''}.`,
+      });
       setFeedback(`Pesanan ${order.orderCode} berhasil diperbarui.`);
       setExpandedOrderId(null);
     } catch (err) {
@@ -317,6 +347,13 @@ export function StoreAdminBackendPanel({
         },
         isNewProduct
       );
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: isNewProduct ? 'STORE_PRODUCT_CREATED' : 'STORE_PRODUCT_UPDATED',
+        targetType: 'STORE_PRODUCT',
+        targetId: productForm.sku || productForm.id,
+        summary: `${isNewProduct ? 'Menambah' : 'Memperbarui'} produk "${productForm.title}" (${formatIdr(productForm.priceIdr)}, stok ${productForm.stock}).`,
+      });
       setShowProductForm(false);
       setFeedback(
         `Produk "${productForm.title}" berhasil disimpan ke katalog cloud.`
@@ -335,6 +372,13 @@ export function StoreAdminBackendPanel({
     setBusyKey(`del-p-${p.id}`);
     try {
       await adminDeleteStoreProduct(p.id);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'STORE_PRODUCT_DELETED',
+        targetType: 'STORE_PRODUCT',
+        targetId: p.sku || p.id,
+        summary: `Menghapus produk "${p.title}" (${p.sku}).`,
+      });
       setFeedback(`Produk "${p.title}" telah dihapus.`);
     } catch (err) {
       setErrorMsg(
@@ -375,8 +419,16 @@ export function StoreAdminBackendPanel({
         },
         isNewDiscount
       );
+      const upperCode = discountForm.code.toUpperCase();
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: isNewDiscount ? 'STORE_DISCOUNT_CREATED' : 'STORE_DISCOUNT_UPDATED',
+        targetType: 'STORE_DISCOUNT',
+        targetId: upperCode || '-',
+        summary: `${isNewDiscount ? 'Membuat' : 'Memperbarui'} kode promo ${upperCode} (${discountForm.title}).`,
+      });
       setShowDiscountForm(false);
-      setFeedback(`Kode diskon ${discountForm.code.toUpperCase()} disimpan.`);
+      setFeedback(`Kode diskon ${upperCode} disimpan.`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Gagal menyimpan kode promo.'
@@ -391,6 +443,13 @@ export function StoreAdminBackendPanel({
     setBusyKey(`del-d-${code}`);
     try {
       await adminDeleteStoreDiscount(code);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'STORE_DISCOUNT_DELETED',
+        targetType: 'STORE_DISCOUNT',
+        targetId: code,
+        summary: `Menghapus kode promo ${code}.`,
+      });
       setFeedback(`Kode promo ${code} dihapus.`);
     } catch (err) {
       setErrorMsg(
@@ -406,6 +465,13 @@ export function StoreAdminBackendPanel({
     setBusyKey('save-settings');
     try {
       await adminSaveStoreSettings(adminUid, settingsDraft);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'STORE_SETTINGS_UPDATED',
+        targetType: 'STORE_SETTINGS',
+        targetId: 'store_settings',
+        summary: `Memperbarui pengaturan toko (${settingsDraft.storeOpen ? 'Buka' : 'Tutup'}, gratis ongkir min ${formatIdr(settingsDraft.freeShippingThresholdIdr)}).`,
+      });
       setFeedback(
         'Pengaturan tarif pengiriman, aktivasi roaming & metode bayar berhasil disimpan.'
       );
@@ -612,10 +678,28 @@ export function StoreAdminBackendPanel({
                         </strong>{' '}
                         · {order.paymentMethod}
                       </p>
-                      {order.paymentProofNote && (
-                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                          Bukti bayar: {order.paymentProofNote}
-                        </p>
+                      {(order.paymentProofNote || order.paymentProofImageUrl) && (
+                        <div className="mt-1 flex items-center gap-2 flex-wrap">
+                          {order.paymentProofNote && (
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                              Bukti bayar: {order.paymentProofNote}
+                            </p>
+                          )}
+                          {order.paymentProofImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewReceiptUrl(
+                                  order.paymentProofImageUrl || null
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              <span>Foto Struk</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -659,6 +743,33 @@ export function StoreAdminBackendPanel({
                           </p>
                         )}
                       </div>
+
+                      {order.paymentProofImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewReceiptUrl(
+                              order.paymentProofImageUrl || null
+                            )
+                          }
+                          className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-left cursor-pointer hover:border-[#047857]"
+                        >
+                          <img
+                            src={order.paymentProofImageUrl}
+                            alt="Foto bukti bayar pesanan"
+                            className="w-12 h-12 rounded-lg object-cover border border-emerald-200 dark:border-emerald-800 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1">
+                              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span>Lihat Foto Bukti Pembayaran</span>
+                            </p>
+                            <p className="text-[10px] text-emerald-700 dark:text-emerald-300 truncate">
+                              Ketuk untuk memperbesar sebelum mengubah status pesanan
+                            </p>
+                          </div>
+                        </button>
+                      )}
 
                       <div className="space-y-1">
                         <label className="block font-bold">Status Pesanan</label>
@@ -1599,6 +1710,37 @@ export function StoreAdminBackendPanel({
             >
               Simpan Kode Promo
             </button>
+          </div>
+        </div>
+      )}
+
+      {previewReceiptUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewReceiptUrl(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3 space-y-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold">Foto Bukti Pembayaran Toko</p>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                aria-label="Tutup foto bukti pembayaran"
+                className="p-1.5 rounded-lg hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Foto bukti pembayaran pesanan toko"
+              className="w-full max-h-[70vh] object-contain rounded-xl bg-black/5"
+            />
           </div>
         </div>
       )}

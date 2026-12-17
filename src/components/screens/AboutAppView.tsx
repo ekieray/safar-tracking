@@ -8,6 +8,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import safarTrackingIcon from '../../assets/images/safar_tracking_icon_1795599322033.jpg';
+import { PWAInstallButton } from '../PWAInstallButton';
 import {
   TouringCanvasBackdrop,
   TouringHeroBanner,
@@ -74,6 +75,8 @@ export function AboutAppView({ onBack }: AboutAppViewProps) {
             title="Safar Tracking"
             subtitle="Pendamping perjalanan ibadah Umroh & Haji untuk Mutawwif dan jamaah dengan pelacakan langsung, pos kumpul, walkie-talkie, serta tombol SOS."
           />
+
+          <PWAInstallButton variant="card" />
 
           {/* Features Summary Card */}
           <div className="rounded-[20px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 space-y-3">

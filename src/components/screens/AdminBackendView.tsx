@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  History,
   Mail,
   Megaphone,
   Pencil,
@@ -48,6 +49,12 @@ import {
   UserPresenceRecord,
   UserSubscription,
 } from '../../types/convoy';
+import {
+  AdminAuditLogEntry,
+  AdminAuditRoleLabel,
+  recordAdminAuditLog,
+  subscribeToAdminAuditLogs,
+} from '../../services/auditLogService';
 import {
   ADMIN_EMAIL,
   adminDeleteRoom,
@@ -176,6 +183,9 @@ export function AdminBackendView({
 }: AdminBackendViewProps) {
   const isPrimarySuperAdmin = isVerifiedAdminSession(authUser);
   const isVerifiedAdmin = isVerifiedFullAdmin(authUser, staffAccess);
+  const actorRole: AdminAuditRoleLabel = isPrimarySuperAdmin
+    ? 'SUPER_ADMIN'
+    : 'CO_SUPER_ADMIN';
 
   const [activeTab, setActiveTab] = useState<'monitoring' | 'umrah' | 'store' | 'settings'>(
     'monitoring'
@@ -213,6 +223,8 @@ export function AdminBackendView({
     Record<string, UserSubscription>
   >({});
   const [subFeedback, setSubFeedback] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [, setClockTick] = useState(0);
 
   useEffect(() => {
@@ -228,6 +240,7 @@ export function AdminBackendView({
   useEffect(() => {
     if (!isVerifiedAdmin) return;
     setMonitorError(null);
+    setAuditError(null);
     const unsubMonitor = subscribeToAdminMonitoring({
       onPresence: setPresenceList,
       onRooms: setRooms,
@@ -248,10 +261,16 @@ export function AdminBackendView({
       },
       (msg) => setMonitorError(msg)
     );
+    const unsubAudit = subscribeToAdminAuditLogs(
+      (items) => setAuditLogs(items),
+      (msg) => setAuditError(msg),
+      60
+    );
     return () => {
       unsubMonitor();
       unsubStaff();
       unsubSubs();
+      unsubAudit();
     };
   }, [isVerifiedAdmin]);
 
@@ -303,6 +322,13 @@ export function AdminBackendView({
     setConfigFeedback(null);
     try {
       await saveGlobalAppConfig(authUser.uid, targetConfig);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'GLOBAL_CONFIG_UPDATED',
+        targetType: 'GLOBAL_CONFIG',
+        targetId: 'global',
+        summary: `Memperbarui pengaturan global (maintenance: ${targetConfig.maintenanceMode ? 'ON' : 'OFF'}, broadcast: ${targetConfig.announcementActive ? 'ON' : 'OFF'}).`,
+      });
       setConfigFeedback(
         targetConfig.announcementActive
           ? 'Broadcast pengumuman global AKTIF & langsung disiarkan ke seluruh pengguna Safar Tracking.'
@@ -321,11 +347,16 @@ export function AdminBackendView({
 
   const handleRoomStatusToggle = async (room: AdminRoomOverview) => {
     setActionBusyKey(`status-${room.roomId}`);
+    const nextStatus = room.status === 'ACTIVE' ? 'FINISHED' : 'ACTIVE';
     try {
-      await adminSetRoomStatus(
-        room.roomId,
-        room.status === 'ACTIVE' ? 'FINISHED' : 'ACTIVE'
-      );
+      await adminSetRoomStatus(room.roomId, nextStatus);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'CONVOY_ROOM_STATUS_UPDATED',
+        targetType: 'CONVOY_ROOM',
+        targetId: room.roomId,
+        summary: `Mengubah status room ${room.roomId} (${room.roomTitle}) menjadi ${nextStatus}.`,
+      });
     } catch (err) {
       setMonitorError(
         err instanceof Error ? err.message : 'Gagal mengubah status grup rombongan.'
@@ -339,6 +370,13 @@ export function AdminBackendView({
     setActionBusyKey(`sos-${roomId}`);
     try {
       await adminResolveRoomSos(roomId);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'CONVOY_ROOM_SOS_RESOLVED',
+        targetType: 'CONVOY_ROOM',
+        targetId: roomId,
+        summary: `Mereset sinyal SOS darurat pada room ${roomId}.`,
+      });
     } catch (err) {
       setMonitorError(
         err instanceof Error ? err.message : 'Gagal menyelesaikan SOS.'
@@ -365,6 +403,13 @@ export function AdminBackendView({
     setActionBusyKey(`del-${roomId}`);
     try {
       await adminDeleteRoom(roomId);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'CONVOY_ROOM_DELETED',
+        targetType: 'CONVOY_ROOM',
+        targetId: roomId,
+        summary: `Menghapus room rombongan ${roomId}.`,
+      });
     } catch (err) {
       setMonitorError(
         err instanceof Error ? err.message : 'Gagal menghapus grup rombongan.'
@@ -420,6 +465,7 @@ export function AdminBackendView({
       return;
     }
     setIsSavingStaff(true);
+    const wasEditing = Boolean(editingStaffId);
     try {
       await saveStaffAccessEntry(authUser.uid, {
         email: cleanEmail,
@@ -429,8 +475,15 @@ export function AdminBackendView({
         active: staffActiveInput,
       });
       const roleTitle = ROLE_META[staffRoleInput].label;
+      void recordAdminAuditLog({
+        actorRole,
+        action: wasEditing ? 'STAFF_ACCESS_UPDATED' : 'STAFF_ACCESS_CREATED',
+        targetType: 'STAFF_ACCESS',
+        targetId: cleanEmail,
+        summary: `${wasEditing ? 'Memperbarui' : 'Mendaftarkan'} akses ${cleanEmail} sebagai ${roleTitle} (${staffActiveInput ? 'Aktif' : 'Nonaktif'}).`,
+      });
       setStaffFeedback(
-        editingStaffId
+        wasEditing
           ? `Akses ${cleanEmail} diperbarui sebagai ${roleTitle}${staffActiveInput ? '.' : ' (Nonaktif sementara).'}`
           : `Email ${cleanEmail} berhasil didaftarkan sebagai ${roleTitle}.`
       );
@@ -457,6 +510,13 @@ export function AdminBackendView({
     setStaffError(null);
     try {
       await removeStaffAccessEntry(entry.id);
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'STAFF_ACCESS_REVOKED',
+        targetType: 'STAFF_ACCESS',
+        targetId: entry.email,
+        summary: `Mencabut akses ${ROLE_META[entry.role].shortLabel} untuk ${entry.email}.`,
+      });
       if (editingStaffId === entry.id) {
         resetStaffForm();
       }
@@ -486,6 +546,13 @@ export function AdminBackendView({
         email: targetUser.email,
         planTier,
         status: 'ACTIVE',
+      });
+      void recordAdminAuditLog({
+        actorRole,
+        action: 'USER_SUBSCRIPTION_UPDATED',
+        targetType: 'SUBSCRIPTION',
+        targetId: targetUser.email || targetUser.uid,
+        summary: `Mengubah paket langganan ${targetUser.fullName} (${targetUser.email || targetUser.uid}) menjadi ${PLAN_ENTITLEMENTS[planTier].name}.`,
       });
       setSubFeedback(
         `Paket ${targetUser.fullName} (${targetUser.email || targetUser.uid}) diubah ke ${PLAN_ENTITLEMENTS[planTier].name}.`
@@ -760,7 +827,10 @@ export function AdminBackendView({
                     {globalConfig.hideUmrahBooking ? 'Tampilkan (Unhide)' : 'Sembunyikan (Hide)'}
                   </button>
                 </div>
-                <UmrahAdminBackendPanel adminUid={authUser?.uid || ''} />
+                <UmrahAdminBackendPanel
+                  adminUid={authUser?.uid || ''}
+                  auditActorRole={actorRole}
+                />
               </div>
             ) : activeTab === 'store' ? (
               <div className="space-y-3">
@@ -810,7 +880,10 @@ export function AdminBackendView({
                     {globalConfig.hideStore ? 'Tampilkan (Unhide)' : 'Sembunyikan (Hide)'}
                   </button>
                 </div>
-                <StoreAdminBackendPanel adminUid={authUser?.uid || ''} />
+                <StoreAdminBackendPanel
+                  adminUid={authUser?.uid || ''}
+                  auditActorRole={actorRole}
+                />
               </div>
             ) : activeTab === 'monitoring' ? (
               <div className="space-y-4 pb-6">
@@ -1213,6 +1286,65 @@ export function AdminBackendView({
                       );
                     })}
                   </div>
+                </div>
+
+                {/* Section 4: Log Audit Aktivitas Admin */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[#4D6659] dark:text-[#9CC2AE] flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399]" />
+                      <span>Log Audit Aktivitas Admin ({auditLogs.length})</span>
+                    </h2>
+                  </div>
+
+                  {auditError && (
+                    <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                      {auditError}
+                    </div>
+                  )}
+
+                  {auditLogs.length === 0 ? (
+                    <div className="rounded-[18px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-4 text-center text-xs text-[#4D6659] dark:text-[#9CC2AE]">
+                      Belum ada catatan aktivitas admin/staff di cloud.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                      {auditLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="rounded-[14px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                                  log.actorRole === 'SUPER_ADMIN'
+                                    ? 'bg-[#064E3B] text-[#6EE7B7]'
+                                    : log.actorRole === 'CO_SUPER_ADMIN'
+                                      ? 'bg-[#FEF3C7] text-[#B45309] dark:bg-[#451A03] dark:text-[#FCD34D]'
+                                      : 'bg-[#ECFDF5] text-[#047857] dark:bg-[#064E3B] dark:text-[#A7F3D0]'
+                                }`}
+                              >
+                                {log.actorRole}
+                              </span>
+                              <span className="text-[10px] font-bold text-[#B45309] dark:text-[#FCD34D] truncate">
+                                {log.action}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] shrink-0 tabular-nums">
+                              {log.createdAtLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] leading-snug text-[#0B1F16] dark:text-[#ECFDF5]">
+                            {log.summary}
+                          </p>
+                          <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                            Oleh: {log.actorEmail} · Target: {log.targetType} ({log.targetId})
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

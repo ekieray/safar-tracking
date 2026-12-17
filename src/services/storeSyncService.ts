@@ -24,6 +24,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import { sanitizeProofImageDataUrl } from '../utils/imageCompress';
 import {
   StoreCategory,
   StoreDiscount,
@@ -187,6 +188,7 @@ function mapDocToOrder(id: string, d: Record<string, unknown>): StoreOrder {
     roamingActivationNote: String(d.roamingActivationNote || ''),
     paymentMethod: String(d.paymentMethod || ''),
     paymentProofNote: String(d.paymentProofNote || ''),
+    paymentProofImageUrl: sanitizeProofImageDataUrl(d.paymentProofImageUrl),
     buyerNote: String(d.buyerNote || ''),
     adminNotes: String(d.adminNotes || ''),
     orderStatus,
@@ -484,13 +486,18 @@ export async function buyerSubmitPaymentProof(
   orderId: string,
   paymentMethod: string,
   paymentProofNote: string,
-  buyerNote?: string
+  buyerNote?: string,
+  paymentProofImageUrl?: string
 ): Promise<void> {
   const path = `store_orders/${orderId}`;
+  const cleanProofImageUrl = sanitizeProofImageDataUrl(paymentProofImageUrl);
   try {
     await updateDoc(doc(db, 'store_orders', orderId), {
       paymentMethod: paymentMethod.trim().slice(0, 60),
       paymentProofNote: paymentProofNote.trim().slice(0, 240),
+      ...(typeof paymentProofImageUrl === 'string'
+        ? { paymentProofImageUrl: cleanProofImageUrl }
+        : {}),
       ...(buyerNote !== undefined ? { buyerNote: buyerNote.trim().slice(0, 240) } : {}),
       updatedAt: serverTimestamp(),
     });
@@ -683,6 +690,7 @@ export async function adminUpdateStoreOrderFulfillment(
     adminNotes?: string;
     shippingCostIdr?: number;
     totalIdr?: number;
+    paymentProofImageUrl?: string;
   }
 ): Promise<void> {
   const path = `store_orders/${orderId}`;
@@ -710,6 +718,11 @@ export async function adminUpdateStoreOrderFulfillment(
   }
   if (typeof patch.totalIdr === 'number') {
     payload.totalIdr = Math.max(0, Math.round(patch.totalIdr));
+  }
+  if (typeof patch.paymentProofImageUrl === 'string') {
+    payload.paymentProofImageUrl = sanitizeProofImageDataUrl(
+      patch.paymentProofImageUrl
+    );
   }
 
   try {

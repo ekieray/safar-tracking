@@ -42,6 +42,7 @@ import { AuthProviderId, GlobalAppConfig, ManasikProgressState, PlanEntitlements
 import { UmrahBooking } from '../../types/umrahBooking';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { DualTimezoneClockBar } from '../DualTimezoneClockBar';
+import { PWAInstallButton } from '../PWAInstallButton';
 import {
   TouringCanvasBackdrop,
   TouringHeroBanner,
@@ -249,6 +250,8 @@ export function RoleSelectionView({
             title="Dashboard Perjalanan Umroh"
             subtitle="Pantau pergerakan jamaah umroh, bus rombongan, dan titik kumpul Masjidil Haram secara real-time dengan GPS & Google Maps."
           />
+
+          <PWAInstallButton variant="card" />
 
           {/* Jam Lokasi Saat Ini + Jam Fix WIB */}
           {(() => {

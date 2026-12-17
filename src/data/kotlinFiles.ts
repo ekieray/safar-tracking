@@ -25,12 +25,15 @@ import navGraphKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/
 import convoyAvatarKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/ConvoyAvatar.kt?raw';
 import tomTomConvoyMapKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/TomTomConvoyMap.kt?raw';
 import viewModelKt from '../../android/app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyViewModel.kt?raw';
+import convoyAdminManasikDelegateKt from '../../android/app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyAdminManasikDelegate.kt?raw';
+import convoyStoreUmrahDelegateKt from '../../android/app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyStoreUmrahDelegate.kt?raw';
 import modelsKt from '../../android/app/src/main/java/com/konvoiku/touring/model/ConvoyModels.kt?raw';
 import geoUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/GeoUtils.kt?raw';
 import timezoneClockUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/TimezoneClockUtils.kt?raw';
 import gpsLocationTrackerKt from '../../android/app/src/main/java/com/konvoiku/touring/location/GpsLocationTracker.kt?raw';
 import safarBackgroundServiceKt from '../../android/app/src/main/java/com/konvoiku/touring/location/SafarBackgroundService.kt?raw';
 import firestoreConvoyRepositoryKt from '../../android/app/src/main/java/com/konvoiku/touring/data/FirestoreConvoyRepository.kt?raw';
+import firestoreStoreUmrahDelegateKt from '../../android/app/src/main/java/com/konvoiku/touring/data/FirestoreStoreUmrahDelegate.kt?raw';
 import liveRadioClientKt from '../../android/app/src/main/java/com/konvoiku/touring/data/LiveRadioClient.kt?raw';
 import localBrowserGoogleAuthServerKt from '../../android/app/src/main/java/com/konvoiku/touring/data/LocalBrowserGoogleAuthServer.kt?raw';
 import tomTomApiServiceKt from '../../android/app/src/main/java/com/konvoiku/touring/data/TomTomApiService.kt?raw';
@@ -275,6 +278,20 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     code: viewModelKt,
   },
   {
+    id: 'viewmodel_admin_manasik_delegate',
+    name: 'ConvoyAdminManasikDelegate.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyAdminManasikDelegate.kt',
+    category: 'Navigasi & State',
+    code: convoyAdminManasikDelegateKt,
+  },
+  {
+    id: 'viewmodel_store_umrah_delegate',
+    name: 'ConvoyStoreUmrahDelegate.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyStoreUmrahDelegate.kt',
+    category: 'Navigasi & State',
+    code: convoyStoreUmrahDelegateKt,
+  },
+  {
     id: 'models',
     name: 'ConvoyModels.kt',
     path: 'app/src/main/java/com/konvoiku/touring/model/ConvoyModels.kt',
@@ -315,6 +332,13 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     path: 'app/src/main/java/com/konvoiku/touring/data/FirestoreConvoyRepository.kt',
     category: 'Navigasi & State',
     code: firestoreConvoyRepositoryKt,
+  },
+  {
+    id: 'firestore_store_umrah_delegate',
+    name: 'FirestoreStoreUmrahDelegate.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/data/FirestoreStoreUmrahDelegate.kt',
+    category: 'Navigasi & State',
+    code: firestoreStoreUmrahDelegateKt,
   },
   {
     id: 'live_radio_client',

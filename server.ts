@@ -2,11 +2,15 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 import fs from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseCaller,
+} from './server/firebaseTokenVerifier.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,9 +86,114 @@ async function startServer() {
     process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
     '';
 
+  let firebaseAuthDomain = 'excellent-victor-7v0ns.firebaseapp.com';
+  let firebaseProjectId = process.env.FIREBASE_PROJECT_ID?.trim() || 'excellent-victor-7v0ns';
+  try {
+    const rawCfg = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsedCfg = JSON.parse(rawCfg) as { authDomain?: string; projectId?: string };
+    const candidate = parsedCfg.authDomain?.trim() || '';
+    if (/^[a-zA-Z0-9.-]+$/.test(candidate) && candidate.includes('.')) {
+      firebaseAuthDomain = candidate;
+    }
+    const cfgProjectId = parsedCfg.projectId?.trim() || '';
+    if (/^[a-z0-9-]+$/i.test(cfgProjectId)) {
+      firebaseProjectId = cfgProjectId;
+    }
+  } catch {
+    // Keep default Safar Tracking Firebase config
+  }
+
+  const requireFirebaseAuthApi = process.env.REQUIRE_FIREBASE_AUTH_API === 'true';
+
+  const isTrustedRequestOrigin = (req: Request): boolean => {
+    const originHeader = req.get('origin')?.trim();
+    if (!originHeader) return true;
+    try {
+      const parsedOrigin = new URL(originHeader);
+      const allowedHosts = new Set<string>([
+        new URL(DEV_FALLBACK_URL).host,
+        new URL(SHARED_FALLBACK_URL).host,
+      ]);
+      const reqHost = req.get('host')?.trim();
+      if (reqHost) allowedHosts.add(reqHost);
+      const appUrl = process.env.APP_URL?.trim();
+      if (appUrl) {
+        try {
+          allowedHosts.add(new URL(appUrl).host);
+        } catch {
+          // Ignore malformed APP_URL
+        }
+      }
+      if (
+        parsedOrigin.hostname === 'localhost' ||
+        parsedOrigin.hostname === '127.0.0.1'
+      ) {
+        return true;
+      }
+      return allowedHosts.has(parsedOrigin.host);
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveApiCaller = async (
+    req: Request,
+    strictRequireAuth: boolean
+  ): Promise<
+    | { ok: true; caller: VerifiedFirebaseCaller | null }
+    | { ok: false; status: number; error: string }
+  > => {
+    const authHeader = req.get('authorization')?.trim() || '';
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (!token) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Token autentikasi kosong. Silakan login ulang.',
+        };
+      }
+      try {
+        const caller = await verifyFirebaseIdToken(token, firebaseProjectId);
+        return { ok: true, caller };
+      } catch {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Sesi autentikasi tidak valid atau kedaluwarsa. Silakan muat ulang atau login ulang.',
+        };
+      }
+    }
+
+    if (strictRequireAuth) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Autentikasi akun Firebase diperlukan untuk mengakses fitur ini.',
+      };
+    }
+
+    return { ok: true, caller: null };
+  };
+
+  const serverStartedAt = Date.now();
+  let getRadioStats = (): { activeRadioRooms: number; activeRadioPeers: number } => ({
+    activeRadioRooms: 0,
+    activeRadioPeers: 0,
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, service: 'safar-tracking' });
+    const radioStats = getRadioStats();
+    res.json({
+      ok: true,
+      service: 'safar-tracking',
+      uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
+      activeRadioRooms: radioStats.activeRadioRooms,
+      activeRadioPeers: radioStats.activeRadioPeers,
+      authEnforcementEnabled: requireFirebaseAuthApi,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
@@ -152,8 +261,29 @@ async function startServer() {
   });
 
   app.post(['/api/gemini/chat', '/api/gemini/chat/'], async (req: Request, res: Response) => {
+    if (!isTrustedRequestOrigin(req)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Asal permintaan tidak diizinkan.',
+      });
+      return;
+    }
+
+    const authCheck = await resolveApiCaller(req, requireFirebaseAuthApi);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({
+        ok: false,
+        error: authCheck.error,
+      });
+      return;
+    }
+
     const clientIp = req.ip || 'unknown';
-    if (isRateLimited(`gemini:${clientIp}`, 25, 60_000)) {
+    const rateKey = authCheck.caller
+      ? `gemini:uid:${authCheck.caller.uid}`
+      : `gemini:ip:${clientIp}`;
+    const maxPerMinute = authCheck.caller ? 25 : 8;
+    if (isRateLimited(rateKey, maxPerMinute, 60_000)) {
       res.status(429).json({
         ok: false,
         error: 'Terlalu banyak permintaan ke Asisten AI dalam 1 menit. Silakan tunggu sebentar.',
@@ -420,8 +550,17 @@ async function startServer() {
   >();
 
   app.get('/api/maps/reverse', async (req: Request, res: Response) => {
+    const authCheck = await resolveApiCaller(req, false);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
     const clientIp = req.ip || 'unknown';
-    if (isRateLimited(`maps_reverse:${clientIp}`, 60, 60_000)) {
+    const rateKey = authCheck.caller
+      ? `maps_reverse:uid:${authCheck.caller.uid}`
+      : `maps_reverse:ip:${clientIp}`;
+    const maxPerMinute = authCheck.caller ? 60 : 30;
+    if (isRateLimited(rateKey, maxPerMinute, 60_000)) {
       res.status(429).json({ error: 'Terlalu banyak permintaan lokasi. Silakan coba sebentar lagi.' });
       return;
     }
@@ -770,18 +909,6 @@ async function startServer() {
 
   app.get(['/auth/callback', '/auth/callback/'], handleInstagramCallback);
 
-  // Proxy Firebase Auth & Hosting helper endpoints if hit on this origin
-  let firebaseAuthDomain = 'excellent-victor-7v0ns.firebaseapp.com';
-  try {
-    const rawCfg = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsedCfg = JSON.parse(rawCfg) as { authDomain?: string };
-    const candidate = parsedCfg.authDomain?.trim() || '';
-    if (/^[a-zA-Z0-9.-]+$/.test(candidate) && candidate.includes('.')) {
-      firebaseAuthDomain = candidate;
-    }
-  } catch {
-    // Keep default Safar Tracking authDomain
-  }
   app.all(['/__/auth/*', '/__/firebase/*'], async (req: Request, res: Response) => {
     const rawPath = req.originalUrl || '';
     if (
@@ -845,11 +972,42 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          if (
+            baseName === 'index.html' ||
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js' ||
+            baseName === 'manifest.webmanifest' ||
+            /^workbox-.*\.js$/.test(baseName)
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            return;
+          }
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+            return;
+          }
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled server error:', err instanceof Error ? err.message : err);
+    if (res.headersSent) return;
+    res.status(500).json({
+      ok: false,
+      error: 'Terjadi gangguan internal pada server. Silakan coba beberapa saat lagi.',
+    });
+  });
 
   const PORT = Number(process.env.PORT) || 3000;
   const server = app.listen(PORT, '0.0.0.0', () => {
@@ -919,6 +1077,16 @@ async function startServer() {
   };
 
   const radioRooms = new Map<string, Set<RadioPeer>>();
+  getRadioStats = () => {
+    let activeRadioPeers = 0;
+    for (const peers of radioRooms.values()) {
+      activeRadioPeers += peers.size;
+    }
+    return {
+      activeRadioRooms: radioRooms.size,
+      activeRadioPeers,
+    };
+  };
   const radioWss = new WebSocketServer({
     noServer: true,
     maxPayload: 65_536,
@@ -1236,6 +1404,30 @@ async function startServer() {
       }
     }
   }, 45_000);
+
+  let isShuttingDown = false;
+  const shutdownGracefully = () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    clearInterval(radioHeartbeat);
+    for (const peers of radioRooms.values()) {
+      for (const peer of peers) {
+        try {
+          peer.ws.close(1001, 'Server restarting');
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+    radioWss.close();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+
+  process.once('SIGTERM', shutdownGracefully);
+  process.once('SIGINT', shutdownGracefully);
 
   server.on('close', () => {
     clearInterval(radioHeartbeat);

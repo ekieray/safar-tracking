@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Database,
+  Image as ImageIcon,
   Pencil,
   Plane,
   Plus,
   Trash2,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { formatIdr } from '../data/storeCatalogSeed';
@@ -19,6 +21,10 @@ import {
   UMRAH_TICKET_STATUS_LABELS,
   UMRAH_VISA_STATUS_LABELS,
 } from '../data/umrahPackagesSeed';
+import {
+  AdminAuditRoleLabel,
+  recordAdminAuditLog,
+} from '../services/auditLogService';
 import {
   adminDeleteUmrahPackage,
   adminSaveUmrahPackage,
@@ -40,6 +46,7 @@ import {
 
 interface UmrahAdminBackendPanelProps {
   adminUid: string;
+  auditActorRole?: AdminAuditRoleLabel;
   canManageBookings?: boolean;
   canManagePackages?: boolean;
 }
@@ -75,6 +82,7 @@ const EMPTY_PKG_FORM: UmrahPackage = {
 
 export function UmrahAdminBackendPanel({
   adminUid,
+  auditActorRole = 'SUPER_ADMIN',
   canManageBookings = true,
   canManagePackages = true,
 }: UmrahAdminBackendPanelProps) {
@@ -86,6 +94,9 @@ export function UmrahAdminBackendPanel({
   const [editingPkg, setEditingPkg] = useState<UmrahPackage | null>(null);
   const [isNewPkg, setIsNewPkg] = useState(true);
   const [selectedBooking, setSelectedBooking] = useState<UmrahBooking | null>(
+    null
+  );
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(
     null
   );
 
@@ -204,6 +215,13 @@ export function UmrahAdminBackendPanel({
     setErrMsg(null);
     try {
       await adminSeedInitialUmrahPackages(adminUid);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'UMRAH_PACKAGES_SEEDED',
+        targetType: 'UMRAH_PACKAGE',
+        targetId: 'seed-4-packages',
+        summary: 'Memuat 4 paket umroh awal ke Firestore.',
+      });
       setFeedback('4 Paket Umroh Awal berhasil dimuat ke Firestore.');
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Gagal memuat paket awal.');
@@ -219,6 +237,13 @@ export function UmrahAdminBackendPanel({
     setErrMsg(null);
     try {
       await adminSaveUmrahPackage(adminUid, editingPkg, isNewPkg);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: isNewPkg ? 'UMRAH_PACKAGE_CREATED' : 'UMRAH_PACKAGE_UPDATED',
+        targetType: 'UMRAH_PACKAGE',
+        targetId: editingPkg.id || editingPkg.code || '-',
+        summary: `${isNewPkg ? 'Menambah' : 'Memperbarui'} paket ${editingPkg.code} (${editingPkg.title}).`,
+      });
       setFeedback(`Paket "${editingPkg.title}" berhasil disimpan.`);
       setEditingPkg(null);
     } catch (err) {
@@ -232,8 +257,16 @@ export function UmrahAdminBackendPanel({
     setBusy(true);
     setFeedback(null);
     setErrMsg(null);
+    const pkg = packages.find((item) => item.id === id);
     try {
       await adminDeleteUmrahPackage(id);
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'UMRAH_PACKAGE_DELETED',
+        targetType: 'UMRAH_PACKAGE',
+        targetId: id,
+        summary: `Menghapus paket umroh ${pkg ? `${pkg.code} (${pkg.title})` : id}.`,
+      });
       setFeedback('Paket umroh dihapus.');
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Gagal menghapus paket.');
@@ -259,7 +292,11 @@ export function UmrahAdminBackendPanel({
         nextDueDateLabel: nextDueInput,
         paymentStatus: paymentStatusInput,
         ...(shouldClearPending
-          ? { reportedPaymentAmountIdr: 0, paymentProofNote: '' }
+          ? {
+              reportedPaymentAmountIdr: 0,
+              paymentProofNote: '',
+              paymentProofImageUrl: '',
+            }
           : {}),
         paymentVerifiedNote: paymentVerifiedNoteInput,
         bookingStatus: bookingStatusInput,
@@ -288,6 +325,13 @@ export function UmrahAdminBackendPanel({
         ticketNumber: ticketNumInput,
         seatNumber: seatNumInput,
         adminNotes: adminNotesInput,
+      });
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'UMRAH_BOOKING_UPDATED',
+        targetType: 'UMRAH_BOOKING',
+        targetId: selectedBooking.bookingCode || selectedBooking.id,
+        summary: `Memperbarui booking ${selectedBooking.bookingCode} (${selectedBooking.pilgrimName}): terbayar ${formatIdr(Number(paidAmountInput) || 0)}, bayar ${paymentStatusInput}, visa ${visaStatusInput}, tiket ${ticketStatusInput}.`,
       });
       setFeedback(
         `Data jamaah ${selectedBooking.bookingCode} (${selectedBooking.pilgrimName}) diperbarui.`
@@ -338,6 +382,7 @@ export function UmrahAdminBackendPanel({
         paymentStatus: nextPayStatus,
         reportedPaymentAmountIdr: 0,
         paymentProofNote: '',
+        paymentProofImageUrl: '',
         paymentVerifiedNote: verifiedMsg,
         bookingStatus: nextBookStatus,
         passportStatus: passportStatusInput,
@@ -365,6 +410,13 @@ export function UmrahAdminBackendPanel({
         ticketNumber: ticketNumInput,
         seatNumber: seatNumInput,
         adminNotes: adminNotesInput,
+      });
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'UMRAH_PAYMENT_APPROVED',
+        targetType: 'UMRAH_BOOKING',
+        targetId: selectedBooking.bookingCode || selectedBooking.id,
+        summary: `Memverifikasi transfer ${formatIdr(reported)} untuk ${selectedBooking.bookingCode} (${selectedBooking.pilgrimName}). Sisa tagihan ${formatIdr(newRemaining)}.`,
       });
       setFeedback(
         `Pembayaran ${formatIdr(reported)} untuk ${selectedBooking.bookingCode} diverifikasi! Sisa tagihan sekarang ${formatIdr(newRemaining)}.`
@@ -402,6 +454,7 @@ export function UmrahAdminBackendPanel({
         paymentStatus: restoredStatus,
         reportedPaymentAmountIdr: 0,
         paymentProofNote: '',
+        paymentProofImageUrl: '',
         paymentVerifiedNote:
           paymentVerifiedNoteInput.trim() ||
           'Mutasi transfer belum ditemukan. Mohon kirim ulang bukti transfer yang valid.',
@@ -431,6 +484,13 @@ export function UmrahAdminBackendPanel({
         ticketNumber: ticketNumInput,
         seatNumber: seatNumInput,
         adminNotes: adminNotesInput,
+      });
+      void recordAdminAuditLog({
+        actorRole: auditActorRole,
+        action: 'UMRAH_PAYMENT_REJECTED',
+        targetType: 'UMRAH_BOOKING',
+        targetId: selectedBooking.bookingCode || selectedBooking.id,
+        summary: `Menolak laporan transfer untuk ${selectedBooking.bookingCode} (${selectedBooking.pilgrimName}).`,
       });
       setFeedback(
         `Laporan transfer ${selectedBooking.bookingCode} ditolak dan status dikembalikan.`
@@ -516,7 +576,8 @@ export function UmrahAdminBackendPanel({
                 </button>
               </div>
 
-              {selectedBooking.paymentProofNote &&
+              {(selectedBooking.paymentProofNote ||
+                selectedBooking.paymentProofImageUrl) &&
                 selectedBooking.reportedPaymentAmountIdr > 0 && (
                   <div className="rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800 p-3 text-[11px] space-y-2">
                     <div>
@@ -526,9 +587,35 @@ export function UmrahAdminBackendPanel({
                       <p className="font-semibold text-sky-950 dark:text-sky-100 tabular-nums mt-0.5">
                         {formatIdr(selectedBooking.reportedPaymentAmountIdr)} via{' '}
                         {selectedBooking.paymentMethod || '-'} · Ref:{' '}
-                        {selectedBooking.paymentProofNote}
+                        {selectedBooking.paymentProofNote || '-'}
                       </p>
                     </div>
+                    {selectedBooking.paymentProofImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewReceiptUrl(
+                            selectedBooking.paymentProofImageUrl || null
+                          )
+                        }
+                        className="w-full flex items-center gap-2.5 p-2 rounded-lg bg-white/80 dark:bg-[#091812] border border-sky-200 dark:border-sky-800 text-left cursor-pointer hover:border-sky-500"
+                      >
+                        <img
+                          src={selectedBooking.paymentProofImageUrl}
+                          alt="Foto struk transfer jamaah"
+                          className="w-12 h-12 rounded-md object-cover border border-sky-200 dark:border-sky-800 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1">
+                            <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span>Lihat Foto Struk Transfer</span>
+                          </p>
+                          <p className="text-[10px] text-sky-700 dark:text-sky-300 truncate">
+                            Ketuk untuk memperbesar bukti transfer sebelum verifikasi
+                          </p>
+                        </div>
+                      </button>
+                    )}
                     <div className="flex gap-2">
                       <button
                         type="button"
@@ -955,11 +1042,26 @@ export function UmrahAdminBackendPanel({
                         {UMRAH_VISA_STATUS_LABELS[b.visaStatus]} · Tiket:{' '}
                         {UMRAH_TICKET_STATUS_LABELS[b.ticketStatus]}
                       </p>
-                      {b.reportedPaymentAmountIdr > 0 && b.paymentProofNote && (
-                        <p className="mt-1 inline-block px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 text-[10px] font-bold tabular-nums">
-                          Cek Bukti Bayar: {formatIdr(b.reportedPaymentAmountIdr)}
-                        </p>
-                      )}
+                      {b.reportedPaymentAmountIdr > 0 &&
+                        (b.paymentProofNote || b.paymentProofImageUrl) && (
+                          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 text-[10px] font-bold tabular-nums">
+                              Cek Bukti Bayar: {formatIdr(b.reportedPaymentAmountIdr)}
+                            </span>
+                            {b.paymentProofImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewReceiptUrl(b.paymentProofImageUrl || null)
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                <ImageIcon className="w-3 h-3" />
+                                <span>Foto Struk</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                     </div>
                     <button
                       type="button"
@@ -1169,6 +1271,37 @@ export function UmrahAdminBackendPanel({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {previewReceiptUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewReceiptUrl(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3 space-y-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold">Foto Bukti Transfer Jamaah</p>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                aria-label="Tutup foto struk"
+                className="p-1.5 rounded-lg hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Foto bukti transfer jamaah"
+              className="w-full max-h-[70vh] object-contain rounded-xl bg-black/5"
+            />
+          </div>
         </div>
       )}
     </div>

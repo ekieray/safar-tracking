@@ -15,25 +15,92 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+function createFirestoreInstance(): Firestore {
+  const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreInstance();
 
 export const auth = getAuth(app);
 
+export function isFirestoreOfflineOrTransientError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const message = (
+    error instanceof Error ? error.message : String(error || '')
+  ).toLowerCase();
+
+  if (code === 'permission-denied' || message.includes('insufficient permissions')) {
+    return false;
+  }
+
+  return (
+    code === 'unavailable' ||
+    code === 'auth/network-request-failed' ||
+    (code === 'failed-precondition' && message.includes('offline')) ||
+    message.includes('the client is offline') ||
+    message.includes('could not reach cloud firestore backend') ||
+    message.includes('network-request-failed')
+  );
+}
+
 export async function testFirestoreConnection(): Promise<boolean> {
-  try {
+  const attemptCheck = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
+  };
+
+  try {
+    return await attemptCheck();
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration (client is offline).');
-      return false;
+    if (isFirestoreOfflineOrTransientError(error)) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        console.warn('Perangkat sedang offline; Firestore menggunakan cache lokal sementara.');
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      try {
+        return await attemptCheck();
+      } catch (retryError) {
+        if (
+          retryError instanceof Error &&
+          retryError.message.toLowerCase().includes('the client is offline') &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
+          console.warn(
+            'Koneksi Cloud Firestore tertunda (mode offline aktif sementara).'
+          );
+          return false;
+        }
+      }
     }
     return true;
   }

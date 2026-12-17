@@ -54,6 +54,9 @@ jobs:
           grep -oE '"package_name"[[:space:]]*:[[:space:]]*"[^"]+"' app/google-services.json || echo "(no package_name field found)"
         fi
 
+    - name: Run Android JVM Unit Tests
+      run: ./gradlew testDebugUnitTest --no-daemon
+
     - name: Build Debug APK
       env:
         TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY || secrets.MAPS_API_KEY }}

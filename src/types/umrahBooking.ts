@@ -88,6 +88,7 @@ export interface UmrahBooking {
   paymentMethod: string;
   reportedPaymentAmountIdr: number;
   paymentProofNote: string;
+  paymentProofImageUrl?: string;
   paymentVerifiedNote: string;
   bookingStatus: UmrahBookingStatus;
   passportStatus: UmrahDocItemStatus;

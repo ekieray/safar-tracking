@@ -1,3 +1,4 @@
+import { auth } from '../firebase';
 import { RouteInstruction, RoutePreference, VehicleType } from '../types/convoy';
 import { LatLngPoint } from '../utils/geo';
 
@@ -381,8 +382,20 @@ export async function reverseGeocodeGoogle(
 
   const requestPromise = (async () => {
     try {
+      const headers: Record<string, string> = {};
+      if (auth.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) {
+            headers.Authorization = `Bearer ${idToken}`;
+          }
+        } catch {
+          // Proceed without token if unavailable
+        }
+      }
       const res = await fetch(
-        `/api/maps/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
+        `/api/maps/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+        { headers }
       );
       if (res.status === 429) {
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));

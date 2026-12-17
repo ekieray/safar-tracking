@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { isDynamicImportError } from '../utils/lazyWithRetry';
 
 interface State {
   hasError: boolean;
@@ -23,19 +24,28 @@ export class FirestoreErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error) {
+    if (isDynamicImportError(error)) {
+      console.warn('Safar Tracking lazy module load interrupted:', error.message);
+      return;
+    }
     console.error('Safar Tracking ErrorBoundary caught:', error);
   }
 
   render() {
     if (this.state.hasError) {
-      let parsedSummary = this.state.errorMessage;
-      try {
-        const obj = JSON.parse(this.state.errorMessage);
-        if (obj?.error) {
-          parsedSummary = `Akses data ditolak atau gagal (${obj.operationType || 'sync'}): ${obj.error}`;
+      const isChunkLoadErr = isDynamicImportError(this.state.errorMessage);
+      let parsedSummary = isChunkLoadErr
+        ? 'Koneksi ke modul halaman terputus atau terdapat pembaruan versi aplikasi. Muat ulang halaman untuk melanjutkan.'
+        : this.state.errorMessage;
+      if (!isChunkLoadErr) {
+        try {
+          const obj = JSON.parse(this.state.errorMessage);
+          if (obj?.error) {
+            parsedSummary = `Akses data ditolak atau gagal (${obj.operationType || 'sync'}): ${obj.error}`;
+          }
+        } catch {
+          // Non-JSON error message
         }
-      } catch {
-        // Non-JSON error message
       }
 
       return (
@@ -45,7 +55,9 @@ export class FirestoreErrorBoundary extends React.Component<
               <AlertTriangle className="w-6 h-6" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold">Sinkronisasi Terhenti</h2>
+              <h2 className="text-base font-bold">
+                {isChunkLoadErr ? 'Halaman Perlu Dimuat Ulang' : 'Sinkronisasi Terhenti'}
+              </h2>
               <p className="text-xs text-[#4D6659] dark:text-[#9CC2AE] leading-relaxed break-words">
                 {parsedSummary}
               </p>

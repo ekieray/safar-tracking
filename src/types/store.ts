@@ -114,6 +114,7 @@ export interface StoreOrder {
   roamingActivationNote: string;
   paymentMethod: string;
   paymentProofNote: string;
+  paymentProofImageUrl?: string;
   buyerNote: string;
   adminNotes: string;
   orderStatus: StoreOrderStatus;

@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   ArrowLeft,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
   Globe,
+  Image as ImageIcon,
   Info,
   Minus,
   Package,
@@ -20,6 +22,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { compressReceiptImage } from '../../utils/imageCompress';
 import {
   DEFAULT_STORE_SETTINGS,
   evaluatePromoDiscount,
@@ -173,6 +176,9 @@ export function TokoSafarView({
   // Orders actions
   const [proofOrderId, setProofOrderId] = useState<string | null>(null);
   const [proofText, setProofText] = useState('');
+  const [proofImageUrl, setProofImageUrl] = useState('');
+  const [isCompressingProof, setIsCompressingProof] = useState(false);
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
   const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
 
@@ -549,14 +555,39 @@ export function TokoSafarView({
     }
   };
 
+  const handleSelectProofImage = async (file: File | undefined) => {
+    if (!file) return;
+    setStoreError(null);
+    setIsCompressingProof(true);
+    try {
+      const compressed = await compressReceiptImage(file);
+      setProofImageUrl(compressed);
+    } catch (err) {
+      setStoreError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memproses foto bukti pembayaran.'
+      );
+    } finally {
+      setIsCompressingProof(false);
+    }
+  };
+
   const handleSubmitPaymentProof = async (order: StoreOrder) => {
     if (!proofText.trim()) return;
     setOrderBusyId(order.id);
     setStoreError(null);
     try {
-      await buyerSubmitPaymentProof(order.id, order.paymentMethod, proofText);
+      await buyerSubmitPaymentProof(
+        order.id,
+        order.paymentMethod,
+        proofText,
+        undefined,
+        proofImageUrl
+      );
       setProofOrderId(null);
       setProofText('');
+      setProofImageUrl('');
       showToast('Konfirmasi pembayaran dikirim ke Admin Toko.');
     } catch (err) {
       setStoreError(
@@ -1095,6 +1126,25 @@ export function TokoSafarView({
                           Bukti dikirim: {order.paymentProofNote}
                         </p>
                       )}
+                      {order.paymentProofImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewReceiptUrl(order.paymentProofImageUrl || null)
+                          }
+                          className="inline-flex items-center gap-2 rounded-lg bg-white/80 dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-1 pr-2.5 cursor-pointer"
+                        >
+                          <img
+                            src={order.paymentProofImageUrl}
+                            alt="Foto bukti bayar Toko Safar"
+                            className="w-9 h-9 rounded object-cover shrink-0"
+                          />
+                          <span className="text-[10px] font-bold text-[#047857] dark:text-[#6EE7B7] flex items-center gap-1">
+                            <ImageIcon className="w-3 h-3" />
+                            Lihat Foto Struk
+                          </span>
+                        </button>
+                      )}
                       {isProofOpen ? (
                         <div className="space-y-1.5">
                           <input
@@ -1105,11 +1155,59 @@ export function TokoSafarView({
                             placeholder="Contoh: Transfer BSI Rp 245.000 a.n. Ahmad tgl 12 Des"
                             className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] text-xs outline-none"
                           />
+                          <div className="flex items-center gap-1.5">
+                            <label className="flex-1 py-1.5 px-2.5 rounded-lg border border-dashed border-[#047857]/50 bg-white/80 dark:bg-[#0C1E17] text-[#047857] dark:text-[#6EE7B7] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+                              <Camera className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {isCompressingProof
+                                  ? 'Mengompres...'
+                                  : proofImageUrl
+                                    ? 'Ganti Foto Struk'
+                                    : 'Foto Bukti (Opsional)'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={isCompressingProof || orderBusyId === order.id}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleSelectProofImage(file);
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                            {proofImageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setProofImageUrl('')}
+                                className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-600 text-[11px] font-bold cursor-pointer"
+                              >
+                                Hapus
+                              </button>
+                            )}
+                          </div>
+                          {proofImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewReceiptUrl(proofImageUrl)}
+                              className="inline-flex items-center gap-2 rounded-lg bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-1 pr-2 text-[10px] font-semibold cursor-pointer"
+                            >
+                              <img
+                                src={proofImageUrl}
+                                alt="Pratinjau foto struk"
+                                className="w-8 h-8 rounded object-cover shrink-0"
+                              />
+                              <span>Foto struk siap dikirim (ketuk perbesar)</span>
+                            </button>
+                          )}
                           <div className="flex gap-2">
                             <button
                               type="button"
                               disabled={
-                                orderBusyId === order.id || !proofText.trim()
+                                orderBusyId === order.id ||
+                                isCompressingProof ||
+                                !proofText.trim()
                               }
                               onClick={() =>
                                 void handleSubmitPaymentProof(order)
@@ -1120,7 +1218,10 @@ export function TokoSafarView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setProofOrderId(null)}
+                              onClick={() => {
+                                setProofOrderId(null);
+                                setProofImageUrl('');
+                              }}
                               className="px-3 py-2 rounded-lg border border-[#D8E6DD] text-xs cursor-pointer"
                             >
                               Batal
@@ -1134,6 +1235,7 @@ export function TokoSafarView({
                             onClick={() => {
                               setProofOrderId(order.id);
                               setProofText(order.paymentProofNote || '');
+                              setProofImageUrl(order.paymentProofImageUrl || '');
                             }}
                             className="flex-1 py-2 rounded-lg bg-[#047857] text-white text-xs font-bold cursor-pointer"
                           >
@@ -1636,6 +1738,37 @@ export function TokoSafarView({
                 </button>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {previewReceiptUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewReceiptUrl(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[400px] rounded-2xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold">Foto Bukti Pembayaran Toko Safar</p>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                aria-label="Tutup foto bukti transfer"
+                className="p-1.5 rounded-lg text-[#4D6659] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Foto struk pembayaran Toko Safar"
+              className="w-full max-h-[70vh] object-contain rounded-xl bg-black/5"
+            />
           </div>
         </div>
       )}

@@ -739,6 +739,7 @@
         "roamingActivationNote": { "type": "string", "maxLength": 300 },
         "paymentMethod": { "type": "string", "maxLength": 60 },
         "paymentProofNote": { "type": "string", "maxLength": 240 },
+        "paymentProofImageUrl": { "type": "string", "maxLength": 120000 },
         "buyerNote": { "type": "string", "maxLength": 240 },
         "adminNotes": { "type": "string", "maxLength": 300 },
         "orderStatus": {
@@ -890,6 +891,7 @@
         "paymentMethod": { "type": "string", "maxLength": 60 },
         "reportedPaymentAmountIdr": { "type": "number" },
         "paymentProofNote": { "type": "string", "maxLength": 240 },
+        "paymentProofImageUrl": { "type": "string", "maxLength": 120000 },
         "paymentVerifiedNote": { "type": "string", "maxLength": 240 },
         "bookingStatus": {
           "type": "string",
@@ -1039,6 +1041,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["emailHash", "role", "permissions", "active", "updatedByUid", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable append-only administrative activity log recording payment verifications, staff RBAC changes, and operational updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "enum": ["SUPER_ADMIN", "CO_SUPER_ADMIN", "ADMIN_TRAVEL"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z0-9_]+$" },
+        "targetType": {
+          "type": "string",
+          "enum": [
+            "STAFF_ACCESS",
+            "SUBSCRIPTION",
+            "GLOBAL_CONFIG",
+            "CONVOY_ROOM",
+            "UMRAH_PACKAGE",
+            "UMRAH_BOOKING",
+            "STORE_PRODUCT",
+            "STORE_DISCOUNT",
+            "STORE_ORDER",
+            "STORE_SETTINGS"
+          ]
+        },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
     }
   },
   "firestore": {
@@ -1149,6 +1182,10 @@
     "/umrah_bookings/{bookingId}": {
       "schema": { "$ref": "#/entities/UmrahBooking" },
       "description": "Pilgrim-owned Umrah booking, DP/installment balance, visa/passport/vaccine readiness, departure schedule, and flight ticket record."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable append-only audit trail of admin and Admin Travel operations."
     }
   }
 }

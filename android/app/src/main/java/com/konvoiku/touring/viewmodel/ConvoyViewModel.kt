@@ -57,8 +57,6 @@ import com.konvoiku.touring.model.FamilyGrantInfo
 import com.konvoiku.touring.model.GlobalAppConfig
 import com.konvoiku.touring.model.GpsTrackingStatus
 import com.konvoiku.touring.model.InAppAlertNotification
-import com.konvoiku.touring.model.ManasikCheckInRecord
-import com.konvoiku.touring.model.ManasikGuideProgress
 import com.konvoiku.touring.model.ManasikGuideType
 import com.konvoiku.touring.model.ManasikProgressState
 import com.konvoiku.touring.model.ManasikStepItem
@@ -71,7 +69,6 @@ import com.konvoiku.touring.model.PlanTier
 import com.konvoiku.touring.model.PriorityBroadcast
 import com.konvoiku.touring.model.ResolvedStaffRole
 import com.konvoiku.touring.model.RestCheckpoint
-import com.konvoiku.touring.model.RoomActivityItem
 import com.konvoiku.touring.model.RoomActivityMemberProgress
 import com.konvoiku.touring.model.RoomExpiryEvaluation
 import com.konvoiku.touring.model.RoomMessage
@@ -80,16 +77,12 @@ import com.konvoiku.touring.model.RoutePoint
 import com.konvoiku.touring.model.RoutePreference
 import com.konvoiku.touring.model.SosEmergencyState
 import com.konvoiku.touring.model.StaffAccessRole
-import com.konvoiku.touring.model.StoreCartItem
 import com.konvoiku.touring.model.StoreDiscount
 import com.konvoiku.touring.model.StoreOrder
-import com.konvoiku.touring.model.StoreOrderItem
 import com.konvoiku.touring.model.StoreOrderStatus
 import com.konvoiku.touring.model.StoreProduct
-import com.konvoiku.touring.model.StoreProductType
 import com.konvoiku.touring.model.StoreSettings
 import com.konvoiku.touring.model.StoreShippingCourier
-import com.konvoiku.touring.model.StoreStarterCatalog
 import com.konvoiku.touring.model.StragglerAlertState
 import com.konvoiku.touring.model.SubscriptionPlanCatalog
 import com.konvoiku.touring.model.TourRoom
@@ -132,17 +125,19 @@ import kotlin.math.roundToInt
 
 class ConvoyViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val _uiState = MutableStateFlow(ConvoyUiState())
+    internal val _uiState = MutableStateFlow(ConvoyUiState())
     val uiState: StateFlow<ConvoyUiState> = _uiState.asStateFlow()
 
     private val gpsTracker = GpsLocationTracker(application.applicationContext)
-    private val syncRepo = FirestoreConvoyRepository()
+    internal val syncRepo = FirestoreConvoyRepository()
     private val localBrowserAuthServer = LocalBrowserGoogleAuthServer()
     private val liveRadioClient = LiveRadioClient(application.applicationContext) { radio ->
         _uiState.update { it.copy(radioState = radio) }
     }
-    private val profilePrefs = application.applicationContext
+    internal val profilePrefs = application.applicationContext
         .getSharedPreferences("konvoiku_profiles", Context.MODE_PRIVATE)
+    private val adminManasikDelegate by lazy { ConvoyAdminManasikDelegate(this) }
+    private val storeUmrahDelegate by lazy { ConvoyStoreUmrahDelegate(this) }
 
     private data class RadioSessionKey(
         val roomId: String = "",
@@ -165,21 +160,21 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private var familyLinkUnsubscribe: (() -> Unit)? = null
     private var familyMonitorUnsubscribe: (() -> Unit)? = null
     private var configUnsubscribe: (() -> Unit)? = null
-    private var adminMonitorUnsubscribe: (() -> Unit)? = null
-    private var adminTourLeadersUnsubscribe: (() -> Unit)? = null
-    private var adminStaffUnsubscribe: (() -> Unit)? = null
+    internal var adminMonitorUnsubscribe: (() -> Unit)? = null
+    internal var adminTourLeadersUnsubscribe: (() -> Unit)? = null
+    internal var adminStaffUnsubscribe: (() -> Unit)? = null
     private var tourLeaderEligibilityUnsubscribe: (() -> Unit)? = null
     private var staffAccessUnsubscribe: (() -> Unit)? = null
     private var subscriptionUnsubscribe: (() -> Unit)? = null
     private var monthlyUsageUnsubscribe: (() -> Unit)? = null
-    private var storeProductsUnsubscribe: (() -> Unit)? = null
-    private var storeDiscountsUnsubscribe: (() -> Unit)? = null
-    private var storeSettingsUnsubscribe: (() -> Unit)? = null
-    private var myStoreOrdersUnsubscribe: (() -> Unit)? = null
-    private var adminStoreOrdersUnsubscribe: (() -> Unit)? = null
-    private var umrahPackagesUnsubscribe: (() -> Unit)? = null
-    private var myUmrahBookingsUnsubscribe: (() -> Unit)? = null
-    private var adminUmrahBookingsUnsubscribe: (() -> Unit)? = null
+    internal var storeProductsUnsubscribe: (() -> Unit)? = null
+    internal var storeDiscountsUnsubscribe: (() -> Unit)? = null
+    internal var storeSettingsUnsubscribe: (() -> Unit)? = null
+    internal var myStoreOrdersUnsubscribe: (() -> Unit)? = null
+    internal var adminStoreOrdersUnsubscribe: (() -> Unit)? = null
+    internal var umrahPackagesUnsubscribe: (() -> Unit)? = null
+    internal var myUmrahBookingsUnsubscribe: (() -> Unit)? = null
+    internal var adminUmrahBookingsUnsubscribe: (() -> Unit)? = null
     private var authUnsubscribe: (() -> Unit)? = null
     private var expiryTickerJob: Job? = null
     private var expiredHandledRoomId = ""
@@ -1229,7 +1224,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun normalizeEmail(raw: String): String = raw.trim().lowercase(Locale.ROOT)
+    internal fun normalizeEmail(raw: String): String = raw.trim().lowercase(Locale.ROOT)
 
     private fun saveProfileByEmail(profile: VehicleProfile) {
         val emailKey = normalizeEmail(profile.email)
@@ -5618,7 +5613,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         )
     )
 
-    private fun currentClockLabel(): String {
+    internal fun currentClockLabel(): String {
         return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
 
@@ -6191,182 +6186,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun isAdminEmailSession(): Boolean {
-        val state = _uiState.value
-        if (isFullAdminSession()) return true
-        val activeEmail = state.authUserEmail
-            .ifBlank { state.vehicleProfile.email }
-            .ifBlank { syncRepo.currentUserEmail() }
-        return syncRepo.isAdminEmail(activeEmail)
-    }
+    fun isAdminEmailSession(): Boolean = adminManasikDelegate.isAdminEmailSession()
 
-    fun isVerifiedAdminSession(): Boolean = isFullAdminSession()
+    fun isVerifiedAdminSession(): Boolean = adminManasikDelegate.isVerifiedAdminSession()
 
-    fun startAdminMonitoring() {
-        if (!syncRepo.isAvailable()) {
-            _uiState.update {
-                it.copy(
-                    isAdminMonitoringLoading = false,
-                    adminMonitorError = "Koneksi Firestore belum siap di perangkat. Periksa jaringan internet."
-                )
-            }
-            return
-        }
-        val fullAdmin = isFullAdminSession()
-        val travelAdmin = isTravelAdminSession()
-        if (!fullAdmin && !travelAdmin) {
-            _uiState.update {
-                it.copy(
-                    isAdminMonitoringLoading = false,
-                    isVerifiedAdmin = false,
-                    adminMonitorError = "Masuk dengan akun Google terverifikasi Super Admin / Co Super Admin / Admin Travel untuk membuka backend."
-                )
-            }
-            return
-        }
-        val perms = if (fullAdmin) AdminTravelPermissions.FULL else _uiState.value.myStaffAccess.permissions
+    fun startAdminMonitoring() = adminManasikDelegate.startAdminMonitoring()
 
-        stopAdminMonitoring()
-        _uiState.update {
-            it.copy(
-                isVerifiedAdmin = fullAdmin,
-                isPrimarySuperAdmin = syncRepo.isVerifiedAdminSession(),
-                isAdminMonitoringLoading = fullAdmin || perms.convoyMonitor,
-                adminMonitorError = null
-            )
-        }
+    fun adminAssignUserSubscription(targetUid: String, planTier: PlanTier, durationDays: Int) =
+        adminManasikDelegate.adminAssignUserSubscription(targetUid, planTier, durationDays)
 
-        if (fullAdmin || perms.convoyMonitor) {
-            adminMonitorUnsubscribe = syncRepo.subscribeToAdminMonitoring(
-                onPresence = { list ->
-                    _uiState.update {
-                        it.copy(
-                            adminPresenceList = list,
-                            isAdminMonitoringLoading = false
-                        )
-                    }
-                },
-                onRooms = { rooms ->
-                    _uiState.update {
-                        it.copy(
-                            adminRooms = rooms,
-                            isAdminMonitoringLoading = false
-                        )
-                    }
-                },
-                onUsers = { users ->
-                    _uiState.update {
-                        it.copy(
-                            adminUsers = users,
-                            isAdminMonitoringLoading = false
-                        )
-                    }
-                },
-                onSubscriptions = { subsMap ->
-                    _uiState.update {
-                        it.copy(adminSubscriptionsByUid = subsMap)
-                    }
-                },
-                onError = { msg ->
-                    _uiState.update {
-                        it.copy(
-                            isAdminMonitoringLoading = false,
-                            adminMonitorError = msg
-                        )
-                    }
-                }
-            )
-        }
+    fun stopAdminMonitoring() = adminManasikDelegate.stopAdminMonitoring()
 
-        if (fullAdmin) {
-            adminStaffUnsubscribe = syncRepo.subscribeToStaffAccessList(
-                onUpdate = { list ->
-                    _uiState.update { it.copy(adminStaffList = list) }
-                },
-                onError = { msg ->
-                    _uiState.update { it.copy(tourLeaderFeedback = msg) }
-                }
-            )
-            adminTourLeadersUnsubscribe = syncRepo.subscribeToRegisteredTourLeaders(
-                onUpdate = { list ->
-                    _uiState.update { it.copy(adminTourLeaders = list) }
-                },
-                onError = { msg ->
-                    _uiState.update { it.copy(tourLeaderFeedback = msg) }
-                }
-            )
-        }
-
-        if (fullAdmin || perms.storeOrders) {
-            adminStoreOrdersUnsubscribe = syncRepo.subscribeToAdminStoreOrders(
-                allowVerifiedStaff = true,
-                onUpdate = { orders ->
-                    _uiState.update { it.copy(adminStoreOrders = orders) }
-                },
-                onError = { msg ->
-                    _uiState.update { it.copy(storeError = msg) }
-                }
-            )
-        }
-
-        if (fullAdmin || perms.umrahBookings) {
-            adminUmrahBookingsUnsubscribe = syncRepo.subscribeToAllUmrahBookings(
-                allowVerifiedStaff = true,
-                onUpdate = { list ->
-                    _uiState.update { it.copy(adminUmrahBookings = list) }
-                },
-                onError = { msg ->
-                    _uiState.update { it.copy(umrahError = msg) }
-                }
-            )
-        }
-    }
-
-    fun adminAssignUserSubscription(targetUid: String, planTier: PlanTier, durationDays: Int) {
-        if (!isFullAdminSession() && !(isTravelAdminSession() && _uiState.value.myStaffAccess.permissions.convoyMonitor)) return
-        val adminUid = syncRepo.currentUid().orEmpty()
-        val adminEmail = syncRepo.currentUserEmail().ifBlank { FirestoreConvoyRepository.ADMIN_EMAIL }
-        val targetEmail = _uiState.value.adminUsers.firstOrNull { it.uid == targetUid }?.email
-            ?: _uiState.value.adminPresenceList.firstOrNull { it.uid == targetUid }?.email
-            ?: ""
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingAdminSubscriptionUid = targetUid, adminMonitorError = null) }
-            val result = syncRepo.adminSaveUserSubscription(
-                targetUid = targetUid,
-                planTier = planTier,
-                durationDays = durationDays,
-                adminEmail = adminEmail,
-                targetEmail = targetEmail,
-                adminUid = adminUid
-            )
-            _uiState.update { state ->
-                state.copy(
-                    isSavingAdminSubscriptionUid = null,
-                    adminMonitorError = result.exceptionOrNull()?.let { err ->
-                        "Gagal mengatur paket langganan: ${err.localizedMessage ?: err.message ?: "Coba lagi"}"
-                    }
-                )
-            }
-        }
-    }
-
-    fun stopAdminMonitoring() {
-        adminMonitorUnsubscribe?.invoke()
-        adminMonitorUnsubscribe = null
-        adminTourLeadersUnsubscribe?.invoke()
-        adminTourLeadersUnsubscribe = null
-        adminStaffUnsubscribe?.invoke()
-        adminStaffUnsubscribe = null
-        adminStoreOrdersUnsubscribe?.invoke()
-        adminStoreOrdersUnsubscribe = null
-        adminUmrahBookingsUnsubscribe?.invoke()
-        adminUmrahBookingsUnsubscribe = null
-        _uiState.update { it.copy(isAdminMonitoringLoading = false) }
-    }
-
-    fun clearGlobalConfigFeedback() {
-        _uiState.update { it.copy(globalConfigFeedback = null, tourLeaderFeedback = null) }
-    }
+    fun clearGlobalConfigFeedback() = adminManasikDelegate.clearGlobalConfigFeedback()
 
     fun saveStaffAccessEntry(
         rawEmail: String,
@@ -6374,566 +6205,80 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         role: StaffAccessRole,
         permissions: AdminTravelPermissions,
         active: Boolean = true
-    ) {
-        val uid = syncRepo.currentUid()
-        if (uid == null || !isFullAdminSession()) {
-            _uiState.update {
-                it.copy(tourLeaderFeedback = "Akses ditolak: perlu akun Super Admin atau Co Super Admin terverifikasi.")
-            }
-            return
-        }
-        val cleanEmail = normalizeEmail(rawEmail)
-        if (!syncRepo.isValidTourLeaderEmail(cleanEmail)) {
-            _uiState.update {
-                it.copy(tourLeaderFeedback = "Masukkan format email yang valid.")
-            }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingTourLeader = true, tourLeaderFeedback = null) }
-            val result = syncRepo.saveStaffAccessEntry(
-                adminUid = uid,
-                rawEmail = cleanEmail,
-                rawLabel = rawLabel,
-                role = role,
-                permissions = permissions,
-                active = active
-            )
-            _uiState.update { state ->
-                state.copy(
-                    isSavingTourLeader = false,
-                    tourLeaderFeedback = if (result.isSuccess) {
-                        "Akses $cleanEmail (${role.label}) berhasil disimpan."
-                    } else {
-                        "Gagal menyimpan akses staff: ${result.exceptionOrNull()?.message ?: "Coba lagi"}"
-                    }
-                )
-            }
-        }
-    }
+    ) = adminManasikDelegate.saveStaffAccessEntry(rawEmail, rawLabel, role, permissions, active)
 
-    fun removeStaffAccessEntry(accessId: String, email: String) {
-        if (!isFullAdminSession()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingTourLeader = true, tourLeaderFeedback = null) }
-            val result = syncRepo.removeStaffAccessEntry(accessId)
-            _uiState.update { state ->
-                state.copy(
-                    isSavingTourLeader = false,
-                    tourLeaderFeedback = if (result.isSuccess) {
-                        "Akses staff untuk $email telah dicabut."
-                    } else {
-                        "Gagal menghapus akses: ${result.exceptionOrNull()?.message ?: "Coba lagi"}"
-                    }
-                )
-            }
-        }
-    }
+    fun removeStaffAccessEntry(accessId: String, email: String) =
+        adminManasikDelegate.removeStaffAccessEntry(accessId, email)
 
-    fun addRegisteredTourLeader(rawEmail: String, rawLabel: String) {
-        saveStaffAccessEntry(
-            rawEmail = rawEmail,
-            rawLabel = rawLabel,
-            role = StaffAccessRole.MUTAWWIF,
-            permissions = AdminTravelPermissions(canCreateRooms = true),
-            active = true
-        )
-    }
+    fun addRegisteredTourLeader(rawEmail: String, rawLabel: String) =
+        adminManasikDelegate.addRegisteredTourLeader(rawEmail, rawLabel)
 
-    fun removeRegisteredTourLeader(leaderId: String, email: String) {
-        removeStaffAccessEntry(leaderId, email)
-    }
+    fun removeRegisteredTourLeader(leaderId: String, email: String) =
+        adminManasikDelegate.removeRegisteredTourLeader(leaderId, email)
 
-    fun saveGlobalConfig(config: GlobalAppConfig) {
-        val uid = syncRepo.currentUid()
-        val canSave = isFullAdminSession() || (isTravelAdminSession() && _uiState.value.myStaffAccess.permissions.featureVisibility)
-        if (uid == null || !canSave) {
-            _uiState.update {
-                it.copy(globalConfigFeedback = "Akses ditolak: perlu akun Super Admin / Co Super Admin atau izin Fitur & Info.")
-            }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingGlobalConfig = true, globalConfigFeedback = null) }
-            val result = syncRepo.saveGlobalAppConfig(uid, config)
-            _uiState.update { state ->
-                state.copy(
-                    isSavingGlobalConfig = false,
-                    globalConfigFeedback = if (result.isSuccess) {
-                        "Pengaturan global berhasil disimpan ke backend & langsung diterapkan."
-                    } else {
-                        "Gagal menyimpan pengaturan: ${result.exceptionOrNull()?.message ?: "Coba lagi"}"
-                    }
-                )
-            }
-        }
-    }
+    fun saveGlobalConfig(config: GlobalAppConfig) = adminManasikDelegate.saveGlobalConfig(config)
 
-    fun adminToggleRoomStatus(roomId: String, currentStatus: String) {
-        viewModelScope.launch {
-            val nextStatus = if (currentStatus == "ACTIVE") "FINISHED" else "ACTIVE"
-            val result = syncRepo.adminSetRoomStatus(roomId, nextStatus)
-            if (result.isFailure) {
-                _uiState.update {
-                    it.copy(adminMonitorError = "Gagal ubah status room $roomId: ${result.exceptionOrNull()?.message}")
-                }
-            }
-        }
-    }
+    fun adminToggleRoomStatus(roomId: String, currentStatus: String) =
+        adminManasikDelegate.adminToggleRoomStatus(roomId, currentStatus)
 
-    fun adminResolveSos(roomId: String) {
-        viewModelScope.launch {
-            val result = syncRepo.adminResolveRoomSos(roomId)
-            if (result.isFailure) {
-                _uiState.update {
-                    it.copy(adminMonitorError = "Gagal reset SOS room $roomId: ${result.exceptionOrNull()?.message}")
-                }
-            }
-        }
-    }
+    fun adminResolveSos(roomId: String) = adminManasikDelegate.adminResolveSos(roomId)
 
-    fun adminRemoveRoomMember(roomId: String, memberUid: String) {
-        viewModelScope.launch {
-            val result = syncRepo.adminRemoveMember(roomId, memberUid)
-            if (result.isFailure) {
-                _uiState.update {
-                    it.copy(adminMonitorError = "Gagal mengeluarkan anggota: ${result.exceptionOrNull()?.message}")
-                }
-            }
-        }
-    }
+    fun adminRemoveRoomMember(roomId: String, memberUid: String) =
+        adminManasikDelegate.adminRemoveRoomMember(roomId, memberUid)
 
-    fun adminDeleteRoom(roomId: String) {
-        viewModelScope.launch {
-            val result = syncRepo.adminDeleteRoom(roomId)
-            if (result.isFailure) {
-                _uiState.update {
-                    it.copy(adminMonitorError = "Gagal menghapus room $roomId: ${result.exceptionOrNull()?.message}")
-                }
-            }
-        }
-    }
+    fun adminDeleteRoom(roomId: String) = adminManasikDelegate.adminDeleteRoom(roomId)
 
     // --- Panduan Manasik & GPS Landmark Check-in ---
 
-    private fun manasikStorageKey(email: String): String {
-        val clean = normalizeEmail(email).ifBlank { "default" }
-        return "manasik_progress_$clean"
-    }
+    private fun saveLocalManasikProgress(email: String, state: ManasikProgressState) =
+        adminManasikDelegate.saveLocalManasikProgress(email, state)
 
-    private fun serializeGuideProgressJson(progress: ManasikGuideProgress): JSONObject {
-        val completedArr = JSONArray().apply {
-            progress.completedStepIds.forEach { put(it) }
-        }
-        val checkInsObj = JSONObject()
-        progress.checkInRecords.forEach { (stepId, rec) ->
-            checkInsObj.put(
-                stepId,
-                JSONObject().apply {
-                    put("stepId", rec.stepId)
-                    put("landmarkName", rec.landmarkName)
-                    put("checkedInAtLabel", rec.checkedInAtLabel)
-                    put("distanceMeters", rec.distanceMeters)
-                    put("latitude", rec.latitude)
-                    put("longitude", rec.longitude)
-                }
-            )
-        }
-        return JSONObject().apply {
-            put("completedStepIds", completedArr)
-            put("checkInRecords", checkInsObj)
-            put("updatedAtMs", progress.updatedAtMs)
-        }
-    }
-
-    private fun parseGuideProgressJson(obj: JSONObject?): ManasikGuideProgress {
-        if (obj == null) return ManasikGuideProgress()
-        val idsArr = obj.optJSONArray("completedStepIds")
-        val ids = mutableListOf<String>()
-        if (idsArr != null) {
-            for (i in 0 until idsArr.length()) {
-                val s = idsArr.optString(i).trim()
-                if (s.isNotEmpty()) ids += s
-            }
-        }
-        val checkIns = linkedMapOf<String, ManasikCheckInRecord>()
-        val cObj = obj.optJSONObject("checkInRecords")
-        if (cObj != null) {
-            val keys = cObj.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val r = cObj.optJSONObject(key) ?: continue
-                checkIns[key] = ManasikCheckInRecord(
-                    stepId = r.optString("stepId", key),
-                    landmarkName = r.optString("landmarkName"),
-                    checkedInAtLabel = r.optString("checkedInAtLabel"),
-                    distanceMeters = r.optInt("distanceMeters", 0),
-                    latitude = r.optDouble("latitude", 21.4225),
-                    longitude = r.optDouble("longitude", 39.8262)
-                )
-            }
-        }
-        return ManasikGuideProgress(
-            completedStepIds = ids.distinct(),
-            checkInRecords = checkIns,
-            updatedAtMs = obj.optLong("updatedAtMs", 0L)
-        )
-    }
-
-    private fun saveLocalManasikProgress(email: String, state: ManasikProgressState) {
-        val root = JSONObject().apply {
-            put("umrah", serializeGuideProgressJson(state.umrah))
-            put("haji", serializeGuideProgressJson(state.haji))
-        }
-        profilePrefs.edit().putString(manasikStorageKey(email), root.toString()).apply()
-    }
-
-    private fun loadLocalManasikProgress(email: String): ManasikProgressState {
-        val raw = profilePrefs.getString(manasikStorageKey(email), null)
-            ?: profilePrefs.getString("manasik_progress_default", null)
-            ?: return ManasikProgressState()
-        return runCatching {
-            val root = JSONObject(raw)
-            ManasikProgressState(
-                umrah = parseGuideProgressJson(root.optJSONObject("umrah")),
-                haji = parseGuideProgressJson(root.optJSONObject("haji"))
-            )
-        }.getOrDefault(ManasikProgressState())
-    }
-
-    private fun mergeGuideProgress(
-        local: ManasikGuideProgress,
-        cloud: ManasikGuideProgress
-    ): ManasikGuideProgress {
-        val useCloudFirst = cloud.updatedAtMs >= local.updatedAtMs
-        val primaryIds = if (useCloudFirst) cloud.completedStepIds else local.completedStepIds
-        val secondaryIds = if (useCloudFirst) local.completedStepIds else cloud.completedStepIds
-        val mergedCheckIns = linkedMapOf<String, ManasikCheckInRecord>().apply {
-            putAll(local.checkInRecords)
-            putAll(cloud.checkInRecords)
-        }
-        return ManasikGuideProgress(
-            completedStepIds = if (primaryIds.isNotEmpty() || !useCloudFirst) {
-                (primaryIds + secondaryIds).distinct()
-            } else {
-                emptyList()
-            },
-            checkInRecords = mergedCheckIns,
-            updatedAtMs = maxOf(local.updatedAtMs, cloud.updatedAtMs)
-        )
-    }
+    private fun loadLocalManasikProgress(email: String): ManasikProgressState =
+        adminManasikDelegate.loadLocalManasikProgress(email)
 
     private fun mergeManasikProgress(
         local: ManasikProgressState,
         cloud: ManasikProgressState
-    ): ManasikProgressState {
-        return ManasikProgressState(
-            umrah = mergeGuideProgress(local.umrah, cloud.umrah),
-            haji = mergeGuideProgress(local.haji, cloud.haji)
-        )
-    }
+    ): ManasikProgressState = adminManasikDelegate.mergeManasikProgress(local, cloud)
 
-    private fun commitManasikGuideProgress(
-        guideType: ManasikGuideType,
-        updatedGuide: ManasikGuideProgress
-    ) {
-        val state = _uiState.value
-        val nextAll = if (guideType == ManasikGuideType.UMRAH) {
-            state.manasikProgress.copy(umrah = updatedGuide)
-        } else {
-            state.manasikProgress.copy(haji = updatedGuide)
-        }
-        _uiState.update { it.copy(manasikProgress = nextAll) }
-        val email = state.authUserEmail.ifBlank { state.vehicleProfile.email }
-        saveLocalManasikProgress(email, nextAll)
-        val uid = syncRepo.currentUid()
-        if (uid != null && syncRepo.isAvailable()) {
-            viewModelScope.launch {
-                syncRepo.saveManasikProgress(uid, guideType, updatedGuide)
-            }
-        }
-    }
-
-    fun toggleManasikStep(guideType: ManasikGuideType, stepId: String) {
-        val currentAll = _uiState.value.manasikProgress
-        val guide = if (guideType == ManasikGuideType.UMRAH) currentAll.umrah else currentAll.haji
-        val already = stepId in guide.completedStepIds
-        val nextIds = if (already) {
-            guide.completedStepIds.filterNot { it == stepId }
-        } else {
-            (guide.completedStepIds + stepId).distinct()
-        }
-        val nextCheckIns = if (already) {
-            guide.checkInRecords - stepId
-        } else {
-            guide.checkInRecords
-        }
-        commitManasikGuideProgress(
-            guideType,
-            guide.copy(
-                completedStepIds = nextIds,
-                checkInRecords = nextCheckIns,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
-    }
+    fun toggleManasikStep(guideType: ManasikGuideType, stepId: String) =
+        adminManasikDelegate.toggleManasikStep(guideType, stepId)
 
     fun checkInManasikStep(
         guideType: ManasikGuideType,
         step: ManasikStepItem,
         userLat: Double,
         userLng: Double
-    ): Boolean {
-        val proximity = ManasikGuideData.evaluateLandmarkProximity(step, userLat, userLng)
-        if (!proximity.isWithinRadius) return false
-        val currentAll = _uiState.value.manasikProgress
-        val guide = if (guideType == ManasikGuideType.UMRAH) currentAll.umrah else currentAll.haji
-        val record = ManasikCheckInRecord(
-            stepId = step.id,
-            landmarkName = proximity.landmark.name,
-            checkedInAtLabel = currentClockLabel(),
-            distanceMeters = proximity.distanceMeters,
-            latitude = userLat,
-            longitude = userLng
-        )
-        commitManasikGuideProgress(
-            guideType,
-            guide.copy(
-                completedStepIds = (guide.completedStepIds + step.id).distinct(),
-                checkInRecords = guide.checkInRecords + (step.id to record),
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
-        return true
-    }
+    ): Boolean = adminManasikDelegate.checkInManasikStep(guideType, step, userLat, userLng)
 
-    fun resetManasikGuide(guideType: ManasikGuideType) {
-        commitManasikGuideProgress(
-            guideType,
-            ManasikGuideProgress(
-                completedStepIds = emptyList(),
-                checkInRecords = emptyMap(),
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
-    }
+    fun resetManasikGuide(guideType: ManasikGuideType) =
+        adminManasikDelegate.resetManasikGuide(guideType)
 
     // --- Checklist Kegiatan Umroh Rombongan (Draft & Live Room) ---
 
-    fun addDraftRoomActivity(title: String, timeLabel: String = "", locationNote: String = "") {
-        val cleanTitle = title.trim()
-        if (cleanTitle.isEmpty()) return
-        _uiState.update { state ->
-            if (state.draftRoomActivities.size >= 30) return@update state
-            val now = System.currentTimeMillis()
-            val newItem = RoomActivityItem(
-                id = "act-${now}-${state.draftRoomActivities.size + 1}",
-                title = cleanTitle.take(100),
-                timeLabel = timeLabel.trim().take(32),
-                locationNote = locationNote.trim().take(120),
-                orderIndex = state.draftRoomActivities.size,
-                createdByUid = syncRepo.currentUid() ?: "leader",
-                createdAtMs = now,
-                updatedAtMs = now
-            )
-            state.copy(draftRoomActivities = state.draftRoomActivities + newItem)
-        }
-    }
+    fun addDraftRoomActivity(title: String, timeLabel: String = "", locationNote: String = "") =
+        adminManasikDelegate.addDraftRoomActivity(title, timeLabel, locationNote)
 
-    fun removeDraftRoomActivity(activityId: String) {
-        _uiState.update { state ->
-            val updated = state.draftRoomActivities
-                .filterNot { it.id == activityId }
-                .mapIndexed { idx, item -> item.copy(orderIndex = idx) }
-            state.copy(draftRoomActivities = updated)
-        }
-    }
+    fun removeDraftRoomActivity(activityId: String) =
+        adminManasikDelegate.removeDraftRoomActivity(activityId)
 
-    fun moveDraftRoomActivity(activityId: String, direction: Int) {
-        _uiState.update { state ->
-            val list = state.draftRoomActivities.toMutableList()
-            val idx = list.indexOfFirst { it.id == activityId }
-            val target = idx + direction
-            if (idx < 0 || target !in list.indices) return@update state
-            val moved = list.removeAt(idx)
-            list.add(target, moved)
-            state.copy(draftRoomActivities = list.mapIndexed { i, item -> item.copy(orderIndex = i) })
-        }
-    }
+    fun moveDraftRoomActivity(activityId: String, direction: Int) =
+        adminManasikDelegate.moveDraftRoomActivity(activityId, direction)
 
-    fun applyStarterDraftActivities() {
-        val uid = syncRepo.currentUid() ?: "leader"
-        _uiState.update { state ->
-            val existingTitles = state.draftRoomActivities.map { it.title.lowercase(Locale.ROOT) }.toSet()
-            val toAdd = ManasikGuideData.createStarterRoomUmrahActivities(uid)
-                .filterNot { it.title.lowercase(Locale.ROOT) in existingTitles }
-            val combined = (state.draftRoomActivities + toAdd)
-                .take(30)
-                .mapIndexed { idx, item -> item.copy(orderIndex = idx) }
-            state.copy(draftRoomActivities = combined)
-        }
-    }
+    fun applyStarterDraftActivities() = adminManasikDelegate.applyStarterDraftActivities()
 
-    fun addRoomActivity(title: String, timeLabel: String = "", locationNote: String = "") {
-        val cleanTitle = title.trim()
-        if (cleanTitle.isEmpty()) return
-        val state = _uiState.value
-        val room = state.activeRoom ?: run {
-            addDraftRoomActivity(cleanTitle, timeLabel, locationNote)
-            return
-        }
-        if (state.roomActivities.size >= 40) return
-        val now = System.currentTimeMillis()
-        val uid = syncRepo.currentUid() ?: room.leaderUid.ifBlank { "leader" }
-        val newItem = RoomActivityItem(
-            id = "act-${now}-${state.roomActivities.size + 1}",
-            title = cleanTitle.take(100),
-            timeLabel = timeLabel.trim().take(32),
-            locationNote = locationNote.trim().take(120),
-            orderIndex = state.roomActivities.size,
-            createdByUid = uid,
-            createdAtMs = now,
-            updatedAtMs = now
-        )
-        if (room.isSyncedRoom && syncRepo.isAvailable()) {
-            val currentUid = syncRepo.currentUid() ?: return
-            viewModelScope.launch {
-                syncRepo.addSyncedRoomActivity(
-                    roomId = room.roomId,
-                    createdByUid = currentUid,
-                    activity = newItem.copy(createdByUid = currentUid)
-                )
-            }
-        } else {
-            _uiState.update { it.copy(roomActivities = it.roomActivities + newItem) }
-        }
-    }
+    fun addRoomActivity(title: String, timeLabel: String = "", locationNote: String = "") =
+        adminManasikDelegate.addRoomActivity(title, timeLabel, locationNote)
 
-    fun removeRoomActivity(activityId: String) {
-        val state = _uiState.value
-        val room = state.activeRoom ?: run {
-            removeDraftRoomActivity(activityId)
-            return
-        }
-        if (room.isSyncedRoom && syncRepo.isAvailable()) {
-            viewModelScope.launch {
-                syncRepo.removeSyncedRoomActivity(room.roomId, activityId)
-            }
-        } else {
-            _uiState.update { cur ->
-                val remaining = cur.roomActivities
-                    .filterNot { it.id == activityId }
-                    .mapIndexed { idx, item -> item.copy(orderIndex = idx) }
-                cur.copy(roomActivities = remaining)
-            }
-        }
-    }
+    fun removeRoomActivity(activityId: String) =
+        adminManasikDelegate.removeRoomActivity(activityId)
 
-    fun moveRoomActivity(activityId: String, direction: Int) {
-        val state = _uiState.value
-        val room = state.activeRoom ?: run {
-            moveDraftRoomActivity(activityId, direction)
-            return
-        }
-        val list = state.roomActivities.toMutableList()
-        val idx = list.indexOfFirst { it.id == activityId }
-        val target = idx + direction
-        if (idx < 0 || target !in list.indices) return
-        val itemA = list[idx]
-        val itemB = list[target]
-        list[idx] = itemB.copy(orderIndex = idx)
-        list[target] = itemA.copy(orderIndex = target)
-        _uiState.update { it.copy(roomActivities = list) }
-        if (room.isSyncedRoom && syncRepo.isAvailable()) {
-            viewModelScope.launch {
-                syncRepo.updateSyncedRoomActivityOrder(room.roomId, itemA.id, target)
-                syncRepo.updateSyncedRoomActivityOrder(room.roomId, itemB.id, idx)
-            }
-        }
-    }
+    fun moveRoomActivity(activityId: String, direction: Int) =
+        adminManasikDelegate.moveRoomActivity(activityId, direction)
 
-    fun applyStarterRoomActivities() {
-        val state = _uiState.value
-        val room = state.activeRoom ?: run {
-            applyStarterDraftActivities()
-            return
-        }
-        val uid = syncRepo.currentUid() ?: room.leaderUid.ifBlank { "leader" }
-        val existingTitles = state.roomActivities.map { it.title.lowercase(Locale.ROOT) }.toSet()
-        val startIndex = state.roomActivities.size
-        val toAdd = ManasikGuideData.createStarterRoomUmrahActivities(uid)
-            .filterNot { it.title.lowercase(Locale.ROOT) in existingTitles }
-            .mapIndexed { idx, item -> item.copy(orderIndex = startIndex + idx) }
-        if (toAdd.isEmpty()) return
+    fun applyStarterRoomActivities() = adminManasikDelegate.applyStarterRoomActivities()
 
-        if (room.isSyncedRoom && syncRepo.isAvailable()) {
-            val currentUid = syncRepo.currentUid() ?: return
-            viewModelScope.launch {
-                toAdd.forEach { act ->
-                    syncRepo.addSyncedRoomActivity(
-                        roomId = room.roomId,
-                        createdByUid = currentUid,
-                        activity = act.copy(createdByUid = currentUid)
-                    )
-                }
-            }
-        } else {
-            _uiState.update { cur ->
-                cur.copy(roomActivities = (cur.roomActivities + toAdd).take(40))
-            }
-        }
-    }
-
-    fun toggleRoomActivity(activityId: String) {
-        val state = _uiState.value
-        val room = state.activeRoom ?: return
-        val self = room.members.find { it.isCurrentUser }
-        val uid = if (room.isSyncedRoom) {
-            syncRepo.currentUid() ?: self?.id ?: "self"
-        } else {
-            self?.id ?: "self"
-        }
-        val memberName = self?.fullName?.ifBlank { state.vehicleProfile.fullName }
-            ?: state.vehicleProfile.fullName.ifBlank { state.authUserName }.ifBlank { "Jamaah" }
-
-        val existing = state.roomActivityProgress[uid] ?: RoomActivityMemberProgress(
-            uid = uid,
-            memberName = memberName
-        )
-        val alreadyDone = activityId in existing.completedActivityIds
-        val nextIds = if (alreadyDone) {
-            existing.completedActivityIds.filterNot { it == activityId }
-        } else {
-            (existing.completedActivityIds + activityId).distinct()
-        }
-        val nextTimes = if (alreadyDone) {
-            existing.completedAtByActivity - activityId
-        } else {
-            existing.completedAtByActivity + (activityId to currentClockLabel())
-        }
-        val updatedEntry = existing.copy(
-            uid = uid,
-            memberName = memberName,
-            completedActivityIds = nextIds,
-            completedAtByActivity = nextTimes,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        _uiState.update { cur ->
-            cur.copy(roomActivityProgress = cur.roomActivityProgress + (uid to updatedEntry))
-        }
-        if (room.isSyncedRoom && syncRepo.isAvailable()) {
-            val firebaseUid = syncRepo.currentUid() ?: return
-            viewModelScope.launch {
-                syncRepo.saveMemberRoomActivityProgress(
-                    roomId = room.roomId,
-                    uid = firebaseUid,
-                    memberName = memberName,
-                    completedIds = nextIds,
-                    completedAtByActivity = nextTimes
-                )
-            }
-        }
-    }
+    fun toggleRoomActivity(activityId: String) = adminManasikDelegate.toggleRoomActivity(activityId)
 
     fun flushOfflineQueueNow() {
         viewModelScope.launch {
@@ -7579,136 +6924,25 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         return (1..safeLen).map { chars[secureRandom.nextInt(chars.length)] }.joinToString("")
     }
 
-    // ==================== TOKO SAFAR & ADMIN STORE BACKEND ====================
+    // ==================== TOKO SAFAR & PEMESANAN UMROH (DELEGATED) ====================
 
-    private fun stopStoreSubscriptions() {
-        storeProductsUnsubscribe?.invoke()
-        storeProductsUnsubscribe = null
-        storeDiscountsUnsubscribe?.invoke()
-        storeDiscountsUnsubscribe = null
-        storeSettingsUnsubscribe?.invoke()
-        storeSettingsUnsubscribe = null
-        myStoreOrdersUnsubscribe?.invoke()
-        myStoreOrdersUnsubscribe = null
-    }
+    private fun stopStoreSubscriptions() = storeUmrahDelegate.stopStoreSubscriptions()
 
-    fun startStoreSubscriptions(uidOverride: String? = null) {
-        stopStoreSubscriptions()
-        val uid = uidOverride ?: syncRepo.currentUid()
-        if (uid.isNullOrBlank() || !syncRepo.isAvailable()) return
-        storeProductsUnsubscribe = syncRepo.subscribeToStoreProducts(
-            onUpdate = { products ->
-                _uiState.update { it.copy(storeProducts = products, storeProductsLoaded = true) }
-            },
-            onError = { msg ->
-                _uiState.update { it.copy(storeError = msg, storeProductsLoaded = true) }
-            }
-        )
-        storeDiscountsUnsubscribe = syncRepo.subscribeToStoreDiscounts(
-            onUpdate = { discounts ->
-                _uiState.update { it.copy(storeDiscounts = discounts) }
-            },
-            onError = { msg ->
-                _uiState.update { it.copy(storeError = msg) }
-            }
-        )
-        storeSettingsUnsubscribe = syncRepo.subscribeToStoreSettings { settings ->
-            _uiState.update { it.copy(storeSettings = settings) }
-        }
-        myStoreOrdersUnsubscribe = syncRepo.subscribeToMyStoreOrders(
-            uid = uid,
-            onUpdate = { orders ->
-                _uiState.update { it.copy(myStoreOrders = orders) }
-            },
-            onError = { msg ->
-                _uiState.update { it.copy(storeError = msg) }
-            }
-        )
-    }
+    fun startStoreSubscriptions(uidOverride: String? = null) =
+        storeUmrahDelegate.startStoreSubscriptions(uidOverride)
 
-    fun clearStoreMessages() {
-        _uiState.update { it.copy(storeFeedback = null, storeError = null) }
-    }
+    fun clearStoreMessages() = storeUmrahDelegate.clearStoreMessages()
 
-    fun addToStoreCart(product: StoreProduct, selectedVariant: String, quantity: Int = 1) {
-        val cleanVariant = selectedVariant.ifBlank { product.variantOptions.firstOrNull() ?: "Standar" }
-        val qtyToAdd = quantity.coerceAtLeast(1)
-        _uiState.update { state ->
-            val current = state.storeCart.toMutableList()
-            val idx = current.indexOfFirst {
-                it.product.id == product.id && it.selectedVariant == cleanVariant
-            }
-            if (idx >= 0) {
-                val existing = current[idx]
-                val nextQty = (existing.quantity + qtyToAdd).coerceAtMost(product.stock.coerceAtLeast(1))
-                current[idx] = existing.copy(quantity = nextQty, product = product)
-            } else {
-                current += StoreCartItem(
-                    product = product,
-                    selectedVariant = cleanVariant,
-                    quantity = qtyToAdd.coerceAtMost(product.stock.coerceAtLeast(1))
-                )
-            }
-            state.copy(
-                storeCart = current,
-                storeFeedback = "${product.title} ditambahkan ke keranjang.",
-                storeError = null
-            )
-        }
-    }
+    fun addToStoreCart(product: StoreProduct, selectedVariant: String, quantity: Int = 1) =
+        storeUmrahDelegate.addToStoreCart(product, selectedVariant, quantity)
 
-    fun updateStoreCartQty(productId: String, variant: String, delta: Int) {
-        _uiState.update { state ->
-            val updated = state.storeCart.mapNotNull { item ->
-                if (item.product.id == productId && item.selectedVariant == variant) {
-                    val next = item.quantity + delta
-                    if (next <= 0) null
-                    else item.copy(quantity = next.coerceAtMost(item.product.stock.coerceAtLeast(1)))
-                } else {
-                    item
-                }
-            }
-            state.copy(storeCart = updated)
-        }
-    }
+    fun updateStoreCartQty(productId: String, variant: String, delta: Int) =
+        storeUmrahDelegate.updateStoreCartQty(productId, variant, delta)
 
-    fun removeFromStoreCart(productId: String, variant: String) {
-        _uiState.update { state ->
-            state.copy(
-                storeCart = state.storeCart.filterNot {
-                    it.product.id == productId && it.selectedVariant == variant
-                }
-            )
-        }
-    }
+    fun removeFromStoreCart(productId: String, variant: String) =
+        storeUmrahDelegate.removeFromStoreCart(productId, variant)
 
-    fun applyStorePromoCode(rawCode: String) {
-        val clean = rawCode.trim().uppercase(Locale.ROOT)
-        if (clean.isEmpty()) {
-            _uiState.update { it.copy(storeAppliedPromoCode = "", storeFeedback = "Kode promo dihapus.", storeError = null) }
-            return
-        }
-        val state = _uiState.value
-        val activeDiscounts = state.storeDiscounts.ifEmpty { StoreStarterCatalog.starterDiscounts() }
-        val discount = activeDiscounts.firstOrNull { it.code.equals(clean, ignoreCase = true) }
-        val eval = StoreStarterCatalog.evaluatePromoDiscount(state.storeCart, discount)
-        if (eval.valid) {
-            _uiState.update {
-                it.copy(
-                    storeAppliedPromoCode = clean,
-                    storeFeedback = eval.message,
-                    storeError = null
-                )
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    storeAppliedPromoCode = "",
-                    storeError = eval.message
-                )
-            }
-        }
-    }
+    fun applyStorePromoCode(rawCode: String) = storeUmrahDelegate.applyStorePromoCode(rawCode)
 
     fun submitStoreOrder(
         buyerName: String,
@@ -7719,224 +6953,40 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         paymentMethod: String,
         buyerNote: String,
         onSuccess: (StoreOrder) -> Unit = {}
-    ) {
-        val state = _uiState.value
-        val cart = state.storeCart
-        if (cart.isEmpty()) {
-            _uiState.update { it.copy(storeError = "Keranjang belanja masih kosong.") }
-            return
-        }
-        if (!state.storeSettings.storeOpen) {
-            _uiState.update { it.copy(storeError = "Toko sedang ditutup sementara oleh admin.") }
-            return
-        }
-        val hasPhysical = cart.any { it.product.productType == StoreProductType.PHYSICAL }
-        val hasRoaming = cart.any { it.product.productType == StoreProductType.DIGITAL_ROAMING }
-        if (buyerName.trim().length < 2) {
-            _uiState.update { it.copy(storeError = "Isi nama lengkap penerima terlebih dahulu.") }
-            return
-        }
-        if (buyerPhone.trim().length < 8) {
-            _uiState.update { it.copy(storeError = "Isi nomor WhatsApp/HP aktif minimal 8 digit.") }
-            return
-        }
-        if (hasPhysical && shippingAddress.trim().length < 8) {
-            _uiState.update { it.copy(storeError = "Isi alamat pengiriman lengkap (jalan, kota, kode pos).") }
-            return
-        }
-        if (hasRoaming && roamingTargetNumber.trim().length < 8) {
-            _uiState.update { it.copy(storeError = "Isi nomor tujuan inject / WA pengiriman QR eSIM roaming.") }
-            return
-        }
+    ) = storeUmrahDelegate.submitStoreOrder(
+        buyerName = buyerName,
+        buyerPhone = buyerPhone,
+        shippingCourier = shippingCourier,
+        shippingAddress = shippingAddress,
+        roamingTargetNumber = roamingTargetNumber,
+        paymentMethod = paymentMethod,
+        buyerNote = buyerNote,
+        onSuccess = onSuccess
+    )
 
-        val subtotalIdr = cart.sumOf { it.product.priceIdr * it.quantity }
-        val activeDiscounts = state.storeDiscounts.ifEmpty { StoreStarterCatalog.starterDiscounts() }
-        val appliedDiscount = if (state.storeAppliedPromoCode.isNotBlank()) {
-            activeDiscounts.firstOrNull { it.code.equals(state.storeAppliedPromoCode, ignoreCase = true) }
-        } else null
-        val promoEval = if (appliedDiscount != null) {
-            StoreStarterCatalog.evaluatePromoDiscount(cart, appliedDiscount)
-        } else null
-        val discountAmountIdr = if (promoEval?.valid == true) promoEval.discountAmountIdr else 0L
-        val freeShipReached = subtotalIdr >= state.storeSettings.freeShippingThresholdIdr && state.storeSettings.freeShippingThresholdIdr > 0L
-        val shippingCostIdr = when {
-            hasPhysical && freeShipReached -> 0L
-            hasPhysical -> shippingCourier.rateFrom(state.storeSettings)
-            else -> state.storeSettings.roamingInstantFeeIdr
-        }
-        val orderItems = cart.map { item ->
-            StoreOrderItem(
-                productId = item.product.id,
-                sku = item.product.sku,
-                title = item.product.title,
-                category = item.product.category,
-                productType = item.product.productType,
-                selectedVariant = item.selectedVariant,
-                quantity = item.quantity,
-                unitPriceIdr = item.product.priceIdr,
-                lineTotalIdr = item.product.priceIdr * item.quantity,
-                countryName = item.product.countryName,
-                quotaLabel = item.product.quotaLabel,
-                validityDays = item.product.validityDays
-            )
-        }
+    fun submitStorePaymentProof(orderId: String, paymentMethod: String, paymentProofNote: String) =
+        storeUmrahDelegate.submitStorePaymentProof(orderId, paymentMethod, paymentProofNote)
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val result = syncRepo.createStoreOrder(
-                buyerName = buyerName,
-                buyerEmail = state.authUserEmail.ifBlank { state.vehicleProfile.email },
-                buyerPhone = buyerPhone,
-                items = orderItems,
-                subtotalIdr = subtotalIdr,
-                discountCode = if (discountAmountIdr > 0L) (appliedDiscount?.code.orEmpty()) else "",
-                discountAmountIdr = discountAmountIdr,
-                shippingCostIdr = shippingCostIdr,
-                shippingCourier = if (hasPhysical) shippingCourier.label else "Aktivasi Digital / eSIM",
-                shippingAddress = if (hasPhysical) shippingAddress else "Produk Digital (Dikirim ke WA/Akun)",
-                roamingTargetNumber = if (hasRoaming) roamingTargetNumber else "",
-                paymentMethod = paymentMethod,
-                buyerNote = buyerNote
-            )
-            result.onSuccess { createdOrder ->
-                _uiState.update {
-                    it.copy(
-                        isStoreBusy = false,
-                        storeCart = emptyList(),
-                        storeAppliedPromoCode = "",
-                        storeFeedback = "Pesanan ${createdOrder.orderCode} berhasil dibuat! Silakan unggah bukti pembayaran.",
-                        storeError = null
-                    )
-                }
-                onSuccess(createdOrder)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isStoreBusy = false,
-                        storeError = err.localizedMessage ?: "Gagal membuat pesanan toko."
-                    )
-                }
-            }
-        }
-    }
+    fun cancelStoreOrder(orderId: String, reason: String) =
+        storeUmrahDelegate.cancelStoreOrder(orderId, reason)
 
-    fun submitStorePaymentProof(orderId: String, paymentMethod: String, paymentProofNote: String) {
-        if (paymentProofNote.trim().isEmpty()) {
-            _uiState.update { it.copy(storeError = "Tulis nama pengirim / nomor referensi transfer.") }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null) }
-            val res = syncRepo.buyerSubmitStorePaymentProof(orderId, paymentMethod, paymentProofNote)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Bukti pembayaran dikirim untuk verifikasi admin.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim konfirmasi pembayaran.")
-                }
-            }
-        }
-    }
+    fun confirmStoreOrderCompleted(orderId: String) =
+        storeUmrahDelegate.confirmStoreOrderCompleted(orderId)
 
-    fun cancelStoreOrder(orderId: String, reason: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null) }
-            val res = syncRepo.buyerCancelStoreOrder(orderId, reason)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Pesanan dibatalkan.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal membatalkan pesanan.")
-                }
-            }
-        }
-    }
+    fun adminSaveStoreProduct(product: StoreProduct, isNew: Boolean, onDone: () -> Unit = {}) =
+        storeUmrahDelegate.adminSaveStoreProduct(product, isNew, onDone)
 
-    fun confirmStoreOrderCompleted(orderId: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null) }
-            val res = syncRepo.buyerConfirmStoreOrderCompleted(orderId)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Pesanan selesai diterima. Jazakumullahu khairan.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menyelesaikan pesanan.")
-                }
-            }
-        }
-    }
+    fun adminDeleteStoreProduct(productId: String) =
+        storeUmrahDelegate.adminDeleteStoreProduct(productId)
 
-    fun adminSaveStoreProduct(product: StoreProduct, isNew: Boolean, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val res = syncRepo.adminSaveStoreProduct(product, isNew)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Produk ${product.title} tersimpan ke Cloud.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan produk.")
-                }
-            }
-            if (res.isSuccess) onDone()
-        }
-    }
+    fun adminSaveStoreDiscount(discount: StoreDiscount, isNew: Boolean, onDone: () -> Unit = {}) =
+        storeUmrahDelegate.adminSaveStoreDiscount(discount, isNew, onDone)
 
-    fun adminDeleteStoreProduct(productId: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null) }
-            val res = syncRepo.adminDeleteStoreProduct(productId)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Produk dihapus.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menghapus produk.")
-                }
-            }
-        }
-    }
+    fun adminDeleteStoreDiscount(code: String) =
+        storeUmrahDelegate.adminDeleteStoreDiscount(code)
 
-    fun adminSaveStoreDiscount(discount: StoreDiscount, isNew: Boolean, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val res = syncRepo.adminSaveStoreDiscount(discount, isNew)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Kode promo ${discount.code.uppercase(Locale.ROOT)} tersimpan.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan diskon.")
-                }
-            }
-            if (res.isSuccess) onDone()
-        }
-    }
-
-    fun adminDeleteStoreDiscount(code: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null) }
-            val res = syncRepo.adminDeleteStoreDiscount(code)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Kode promo $code dihapus.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menghapus diskon.")
-                }
-            }
-        }
-    }
-
-    fun adminSaveStoreSettings(settings: StoreSettings) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val res = syncRepo.adminSaveStoreSettings(settings)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Pengaturan toko & tarif ongkir diperbarui.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan pengaturan toko.")
-                }
-            }
-        }
-    }
+    fun adminSaveStoreSettings(settings: StoreSettings) =
+        storeUmrahDelegate.adminSaveStoreSettings(settings)
 
     fun adminUpdateStoreOrderFulfillment(
         orderId: String,
@@ -7946,77 +6996,24 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         roamingActivationCode: String?,
         roamingActivationNote: String?,
         adminNotes: String?
-    ) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val res = syncRepo.adminUpdateStoreOrderFulfillment(
-                orderId = orderId,
-                orderStatus = orderStatus,
-                shippingCourier = shippingCourier,
-                trackingNumber = trackingNumber,
-                roamingActivationCode = roamingActivationCode,
-                roamingActivationNote = roamingActivationNote,
-                adminNotes = adminNotes
-            )
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "Status pesanan & pengiriman/aktivasi diperbarui.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal memperbarui pesanan.")
-                }
-            }
-        }
-    }
+    ) = storeUmrahDelegate.adminUpdateStoreOrderFulfillment(
+        orderId = orderId,
+        orderStatus = orderStatus,
+        shippingCourier = shippingCourier,
+        trackingNumber = trackingNumber,
+        roamingActivationCode = roamingActivationCode,
+        roamingActivationNote = roamingActivationNote,
+        adminNotes = adminNotes
+    )
 
-    fun adminSeedInitialStoreCatalog() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStoreBusy = true, storeError = null, storeFeedback = null) }
-            val res = syncRepo.adminSeedInitialStoreCatalog()
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isStoreBusy = false, storeFeedback = "14 produk, 3 promo & tarif ongkir awal berhasil dimuat ke Cloud.")
-                } else {
-                    state.copy(isStoreBusy = false, storeError = res.exceptionOrNull()?.localizedMessage ?: "Gagal memuat katalog awal.")
-                }
-            }
-        }
-    }
+    fun adminSeedInitialStoreCatalog() = storeUmrahDelegate.adminSeedInitialStoreCatalog()
 
-    // ==================== PEMESANAN PAKET & KESIAPAN UMROH ====================
+    private fun stopUmrahSubscriptions() = storeUmrahDelegate.stopUmrahSubscriptions()
 
-    private fun stopUmrahSubscriptions() {
-        umrahPackagesUnsubscribe?.invoke()
-        umrahPackagesUnsubscribe = null
-        myUmrahBookingsUnsubscribe?.invoke()
-        myUmrahBookingsUnsubscribe = null
-    }
+    fun startUmrahSubscriptions(uidOverride: String? = null) =
+        storeUmrahDelegate.startUmrahSubscriptions(uidOverride)
 
-    fun startUmrahSubscriptions(uidOverride: String? = null) {
-        stopUmrahSubscriptions()
-        val uid = uidOverride ?: syncRepo.currentUid()
-        if (uid.isNullOrBlank() || !syncRepo.isAvailable()) return
-        umrahPackagesUnsubscribe = syncRepo.subscribeToUmrahPackages(
-            onUpdate = { list ->
-                _uiState.update { it.copy(umrahPackages = list, umrahPackagesLoaded = true) }
-            },
-            onError = { msg ->
-                _uiState.update { it.copy(umrahError = msg, umrahPackagesLoaded = true) }
-            }
-        )
-        myUmrahBookingsUnsubscribe = syncRepo.subscribeToMyUmrahBookings(
-            uid = uid,
-            onUpdate = { bookings ->
-                _uiState.update { it.copy(myUmrahBookings = bookings) }
-            },
-            onError = { msg ->
-                _uiState.update { it.copy(umrahError = msg) }
-            }
-        )
-    }
-
-    fun clearUmrahMessages() {
-        _uiState.update { it.copy(umrahFeedback = null, umrahError = null) }
-    }
+    fun clearUmrahMessages() = storeUmrahDelegate.clearUmrahMessages()
 
     fun createUmrahBooking(
         pilgrimName: String,
@@ -8034,55 +7031,23 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         vaccineTypeNote: String,
         pilgrimNote: String,
         onSuccess: (UmrahBooking) -> Unit = {}
-    ) {
-        if (pilgrimName.trim().length < 2) {
-            _uiState.update { it.copy(umrahError = "Isi nama lengkap jamaah sesuai paspor/KTP.") }
-            return
-        }
-        if (pilgrimPhone.trim().length < 8) {
-            _uiState.update { it.copy(umrahError = "Isi nomor WhatsApp/HP aktif minimal 8 digit.") }
-            return
-        }
-        val state = _uiState.value
-        val email = state.authUserEmail.ifBlank { state.vehicleProfile.email }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.createUmrahBooking(
-                pilgrimName = pilgrimName,
-                pilgrimEmail = email,
-                pilgrimPhone = pilgrimPhone,
-                selectedPackage = selectedPackage,
-                roomType = roomType,
-                paxCount = paxCount,
-                installmentPlanType = installmentPlanType,
-                installmentTargetCount = installmentTargetCount,
-                paymentMethod = paymentMethod,
-                reportedPaymentAmountIdr = reportedPaymentAmountIdr,
-                paymentProofNote = paymentProofNote,
-                passportNumber = passportNumber,
-                passportExpiryLabel = passportExpiryLabel,
-                vaccineTypeNote = vaccineTypeNote,
-                pilgrimNote = pilgrimNote
-            )
-            res.onSuccess { created ->
-                _uiState.update {
-                    it.copy(
-                        isUmrahBusy = false,
-                        umrahFeedback = "Booking ${created.bookingCode} berhasil didaftarkan! Silakan konfirmasi pembayaran atau lengkapi syarat.",
-                        umrahError = null
-                    )
-                }
-                onSuccess(created)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isUmrahBusy = false,
-                        umrahError = err.localizedMessage ?: "Gagal menyimpan pemesanan paket umroh."
-                    )
-                }
-            }
-        }
-    }
+    ) = storeUmrahDelegate.createUmrahBooking(
+        pilgrimName = pilgrimName,
+        pilgrimPhone = pilgrimPhone,
+        selectedPackage = selectedPackage,
+        roomType = roomType,
+        paxCount = paxCount,
+        installmentPlanType = installmentPlanType,
+        installmentTargetCount = installmentTargetCount,
+        paymentMethod = paymentMethod,
+        reportedPaymentAmountIdr = reportedPaymentAmountIdr,
+        paymentProofNote = paymentProofNote,
+        passportNumber = passportNumber,
+        passportExpiryLabel = passportExpiryLabel,
+        vaccineTypeNote = vaccineTypeNote,
+        pilgrimNote = pilgrimNote,
+        onSuccess = onSuccess
+    )
 
     fun submitUmrahPaymentConfirmation(
         bookingId: String,
@@ -8090,39 +7055,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         reportedAmountIdr: Long,
         paymentProofNote: String,
         pilgrimNote: String? = null
-    ) {
-        if (reportedAmountIdr <= 0L) {
-            _uiState.update { it.copy(umrahError = "Masukkan nominal transfer lebih dari Rp 0.") }
-            return
-        }
-        if (paymentProofNote.trim().length < 3) {
-            _uiState.update { it.copy(umrahError = "Tuliskan nama pengirim / referensi transfer pembayaran (minimal 3 karakter).") }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.pilgrimSubmitUmrahPaymentConfirmation(
-                bookingId = bookingId,
-                paymentMethod = paymentMethod,
-                reportedAmountIdr = reportedAmountIdr,
-                paymentProofNote = paymentProofNote,
-                pilgrimNote = pilgrimNote
-            )
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahFeedback = "Laporan transfer ${StoreStarterCatalog.formatIdr(reportedAmountIdr)} dikirim! Status kini Menunggu Verifikasi Admin."
-                    )
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim laporan pembayaran."
-                    )
-                }
-            }
-        }
-    }
+    ) = storeUmrahDelegate.submitUmrahPaymentConfirmation(
+        bookingId = bookingId,
+        paymentMethod = paymentMethod,
+        reportedAmountIdr = reportedAmountIdr,
+        paymentProofNote = paymentProofNote,
+        pilgrimNote = pilgrimNote
+    )
 
     fun updateUmrahDocuments(
         bookingId: String,
@@ -8136,125 +7075,31 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         photoStatus: UmrahDocItemStatus,
         manasikEquipmentReady: Boolean,
         pilgrimNote: String
-    ) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.pilgrimUpdateUmrahDocuments(
-                bookingId = bookingId,
-                pilgrimPhone = pilgrimPhone,
-                passportStatus = passportStatus,
-                passportNumber = passportNumber,
-                passportExpiryLabel = passportExpiryLabel,
-                vaccineStatus = vaccineStatus,
-                vaccineTypeNote = vaccineTypeNote,
-                ktpKkStatus = ktpKkStatus,
-                photoStatus = photoStatus,
-                manasikEquipmentReady = manasikEquipmentReady,
-                pilgrimNote = pilgrimNote
-            )
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahFeedback = "Data dokumen, paspor & syarat keberangkatan berhasil diperbarui."
-                    )
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal memperbarui dokumen."
-                    )
-                }
-            }
-        }
-    }
+    ) = storeUmrahDelegate.updateUmrahDocuments(
+        bookingId = bookingId,
+        pilgrimPhone = pilgrimPhone,
+        passportStatus = passportStatus,
+        passportNumber = passportNumber,
+        passportExpiryLabel = passportExpiryLabel,
+        vaccineStatus = vaccineStatus,
+        vaccineTypeNote = vaccineTypeNote,
+        ktpKkStatus = ktpKkStatus,
+        photoStatus = photoStatus,
+        manasikEquipmentReady = manasikEquipmentReady,
+        pilgrimNote = pilgrimNote
+    )
 
-    fun cancelUmrahBooking(bookingId: String, reason: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.pilgrimCancelUmrahBooking(bookingId, reason)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isUmrahBusy = false, umrahFeedback = "Pemesanan paket umroh dibatalkan.")
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal membatalkan pemesanan."
-                    )
-                }
-            }
-        }
-    }
+    fun cancelUmrahBooking(bookingId: String, reason: String) =
+        storeUmrahDelegate.cancelUmrahBooking(bookingId, reason)
 
-    fun adminSeedInitialUmrahPackages() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.adminSeedInitialUmrahPackages()
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isUmrahBusy = false, umrahFeedback = "4 paket umroh awal berhasil dimuat ke Firestore.")
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal memuat paket umroh awal."
-                    )
-                }
-            }
-        }
-    }
+    fun adminSeedInitialUmrahPackages() = storeUmrahDelegate.adminSeedInitialUmrahPackages()
 
-    fun adminSaveUmrahPackage(pkg: UmrahPackage, isNew: Boolean, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.adminSaveUmrahPackage(pkg, isNew)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isUmrahBusy = false, umrahFeedback = "Paket ${pkg.title} tersimpan.")
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan paket umroh."
-                    )
-                }
-            }
-            if (res.isSuccess) onDone()
-        }
-    }
+    fun adminSaveUmrahPackage(pkg: UmrahPackage, isNew: Boolean, onDone: () -> Unit = {}) =
+        storeUmrahDelegate.adminSaveUmrahPackage(pkg, isNew, onDone)
 
-    fun adminDeleteUmrahPackage(packageId: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.adminDeleteUmrahPackage(packageId)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(isUmrahBusy = false, umrahFeedback = "Paket umroh dihapus.")
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal menghapus paket."
-                    )
-                }
-            }
-        }
-    }
+    fun adminDeleteUmrahPackage(packageId: String) =
+        storeUmrahDelegate.adminDeleteUmrahPackage(packageId)
 
-    fun adminUpdateUmrahBooking(booking: UmrahBooking, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isUmrahBusy = true, umrahError = null, umrahFeedback = null) }
-            val res = syncRepo.adminUpdateUmrahBooking(booking)
-            _uiState.update { state ->
-                if (res.isSuccess) {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahFeedback = "Booking ${booking.bookingCode} (${booking.pilgrimName}) diperbarui."
-                    )
-                } else {
-                    state.copy(
-                        isUmrahBusy = false,
-                        umrahError = res.exceptionOrNull()?.localizedMessage ?: "Gagal memperbarui booking umroh."
-                    )
-                }
-            }
-            if (res.isSuccess) onDone()
-        }
-    }
+    fun adminUpdateUmrahBooking(booking: UmrahBooking, onDone: () -> Unit = {}) =
+        storeUmrahDelegate.adminUpdateUmrahBooking(booking, onDone)
 }
