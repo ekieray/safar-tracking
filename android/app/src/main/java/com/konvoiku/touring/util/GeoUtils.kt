@@ -130,7 +130,7 @@ object GeoUtils {
             cumulative += len
         }
 
-        val totalMeters = cumulative.coerceAtLeast(totalRouteMetersFallback.toDouble()).coerceAtLeast(100.0)
+        val totalMeters = (if (cumulative > 0.0) cumulative else totalRouteMetersFallback.toDouble()).coerceAtLeast(100.0)
         var minPerpMeters = Double.MAX_VALUE
         var bestTraveled = 0.0
 
