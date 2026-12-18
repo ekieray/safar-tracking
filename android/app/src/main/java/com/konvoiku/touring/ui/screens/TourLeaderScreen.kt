@@ -117,6 +117,7 @@ import com.konvoiku.touring.model.TourRoom
 import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleType
 import com.konvoiku.touring.ui.components.ConvoyAvatar
+import com.konvoiku.touring.ui.components.RoomQrCodeCard
 import com.konvoiku.touring.ui.components.TomTomConvoyMap
 import com.konvoiku.touring.ui.components.TomTomMapPin
 import com.konvoiku.touring.ui.components.TomTomMapStyle
@@ -1929,6 +1930,19 @@ fun TourLeaderScreen(
                                     }
                                 }
                             }
+
+                            RoomQrCodeCard(
+                                roomId = activeRoom.roomId,
+                                roomTitle = activeRoom.roomTitle,
+                                webBaseUrl = activeWebBaseUrl,
+                                roomPassword = activeRoom.roomPassword,
+                                isRoomCreator = isRoomCreator,
+                                onFeedbackMessage = { msg ->
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                }
+                            )
 
                             // Link Browser (?room=...)
                             Surface(

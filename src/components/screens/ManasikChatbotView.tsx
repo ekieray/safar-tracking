@@ -7,7 +7,9 @@ import {
   Loader2,
   Send,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import {
   getDailyAiUsageCount,
@@ -20,6 +22,10 @@ import {
   ManasikProgressState,
   PlanEntitlements,
 } from '../../types/convoy';
+import {
+  speakAiTextWithPriority,
+  stopAiSpeechWithPriority,
+} from '../../utils/audioPriorityManager';
 import { TouringCanvasBackdrop } from '../TouringAtmosphereBackdrop';
 
 interface ManasikChatbotViewProps {
@@ -114,7 +120,15 @@ export function ManasikChatbotView({
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopAiSpeechWithPriority();
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -274,6 +288,27 @@ export function ManasikChatbotView({
     }
   };
 
+  const handleToggleSpeakAi = (msg: AssistantChatMessage) => {
+    setAudioNotice(null);
+    if (speakingMsgId === msg.id) {
+      stopAiSpeechWithPriority();
+      setSpeakingMsgId(null);
+      return;
+    }
+    const result = speakAiTextWithPriority(msg.text, {
+      onStart: () => setSpeakingMsgId(msg.id),
+      onEnd: () =>
+        setSpeakingMsgId((prev) => (prev === msg.id ? null : prev)),
+      onBlocked: (reason) => {
+        setSpeakingMsgId(null);
+        setAudioNotice(reason);
+      },
+    });
+    if (!result.started && result.reasonMessage) {
+      setAudioNotice(result.reasonMessage);
+    }
+  };
+
   useEffect(() => {
     if (initialPrompt && initialPrompt.trim().length > 0 && !isSending) {
       const promptToSend = initialPrompt;
@@ -311,6 +346,9 @@ export function ManasikChatbotView({
           <button
             type="button"
             onClick={() => {
+              stopAiSpeechWithPriority();
+              setSpeakingMsgId(null);
+              setAudioNotice(null);
               setMessages([]);
               setErrorMsg(null);
             }}
@@ -419,9 +457,34 @@ export function ManasikChatbotView({
                 >
                   {msg.text}
                 </div>
-                <span className="mt-1 px-1 text-[10px] text-[#4D6659] dark:text-[#9CC2AE] tabular-nums">
-                  {isUser ? 'Anda' : 'Mutawwif AI'} · {msg.timestampLabel}
-                </span>
+                <div className="mt-1 px-1 flex items-center gap-2 text-[10px] text-[#4D6659] dark:text-[#9CC2AE] tabular-nums">
+                  <span>
+                    {isUser ? 'Anda' : 'Mutawwif AI'} · {msg.timestampLabel}
+                  </span>
+                  {!isUser && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSpeakAi(msg)}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                        speakingMsgId === msg.id
+                          ? 'bg-[#047857] text-white'
+                          : 'bg-[#E6EFE9] dark:bg-[#132920] text-[#047857] dark:text-[#6EE7B7] hover:bg-[#D8E6DD]'
+                      }`}
+                    >
+                      {speakingMsgId === msg.id ? (
+                        <>
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                          <span>Hentikan</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-2.5 h-2.5" />
+                          <span>Bacakan</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -432,6 +495,12 @@ export function ManasikChatbotView({
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#047857] dark:text-[#34D399]" />
                 <span>Menyiapkan jawaban...</span>
               </div>
+            </div>
+          )}
+
+          {audioNotice && (
+            <div className="rounded-xl bg-[#FEF3C7] dark:bg-[#451A03]/80 border border-[#FDE68A] dark:border-[#92400E] px-3 py-2 text-[11px] font-medium text-[#92400E] dark:text-[#FDE68A]">
+              {audioNotice}
             </div>
           )}
 

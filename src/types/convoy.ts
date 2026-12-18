@@ -200,6 +200,8 @@ export interface ConvoyMember {
   avatarPhotoUrl?: string;
   conditionStatus: MemberConditionStatus;
   connectionStatus: ConnectionStatus;
+  batteryPercent?: number;
+  batterySaver?: boolean;
   lastLocationText: string;
   lastUpdatedLabel: string;
   lastUpdatedMs?: number;

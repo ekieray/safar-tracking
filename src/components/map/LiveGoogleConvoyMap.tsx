@@ -59,6 +59,7 @@ interface LiveGoogleConvoyMapProps {
   isNavigationMode?: boolean;
   cleanNavMode?: boolean;
   canPingRouting?: boolean;
+  showSosMarkers?: boolean;
   onToggleNavigationMode?: () => void;
   onSelectMember: (memberId: string) => void;
   onMemberMarkerClick?: (memberId: string) => void;
@@ -378,6 +379,7 @@ export function LiveGoogleConvoyMap({
   isNavigationMode = false,
   cleanNavMode = false,
   canPingRouting = true,
+  showSosMarkers = true,
   onToggleNavigationMode,
   onSelectMember,
   onMemberMarkerClick,
@@ -577,8 +579,9 @@ export function LiveGoogleConvoyMap({
           const isSelected = member.id === focusedMember?.id;
           const isNavHero = activeNavMode && member.id === navSubject?.id;
           const isSosBeacon =
-            member.conditionStatus === 'SOS' ||
-            (sosState.isActive && sosState.senderId === member.id);
+            showSosMarkers &&
+            (member.conditionStatus === 'SOS' ||
+              (sosState.isActive && sosState.senderId === member.id));
           const isOffRoute =
             member.offRouteMeters > routeConfig.offRouteToleranceMeters;
           const isStraggler =

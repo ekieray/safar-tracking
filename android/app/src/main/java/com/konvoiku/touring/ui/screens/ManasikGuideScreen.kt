@@ -1,5 +1,9 @@
 package com.konvoiku.touring.ui.screens
 
+import android.content.Context
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -29,6 +34,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
@@ -37,10 +43,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mosque
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -74,7 +84,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -138,12 +152,14 @@ fun ManasikGuideScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
 
     val hasActiveRoom = activeRoom != null
     var selectedMainTab by remember(initialTab, hasActiveRoom) {
         mutableStateOf(
             when {
                 initialTab == "activities" && hasActiveRoom -> "activities"
+                initialTab == "tawaf_lansia" -> "tawaf_lansia"
                 initialTab == "doa" -> "doa"
                 else -> "manasik"
             }
@@ -154,6 +170,83 @@ fun ManasikGuideScreen(
     var expandedStepId by remember { mutableStateOf<String?>(null) }
     var simLocationId by remember { mutableStateOf<String?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
+
+    // Elderly Tawaf state (persisted locally via SharedPreferences)
+    val tawafPrefs = remember(context) {
+        context.getSharedPreferences("safar_tawaf_lansia_prefs", Context.MODE_PRIVATE)
+    }
+    var tawafCompletedRounds by remember {
+        mutableIntStateOf(tawafPrefs.getInt("completed_rounds", 0).coerceIn(0, 7))
+    }
+    var tawafExtraLargeText by remember {
+        mutableStateOf(tawafPrefs.getBoolean("extra_large_text", false))
+    }
+    var tawafClosingDoneIds by remember {
+        mutableStateOf(tawafPrefs.getStringSet("closing_done_ids", emptySet()).orEmpty().toSet())
+    }
+    var tawafInspectRound by remember { mutableStateOf<Int?>(null) }
+    var showTawafResetConfirm by remember { mutableStateOf(false) }
+
+    var isTawafSpeaking by remember { mutableStateOf(false) }
+    var isTtsReady by remember { mutableStateOf(false) }
+    val tawafTts = remember(context) {
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val langRes = engine.setLanguage(Locale("id", "ID"))
+                if (langRes != TextToSpeech.LANG_MISSING_DATA && langRes != TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine.setSpeechRate(0.88f)
+                    isTtsReady = true
+                } else {
+                    isTtsReady = engine.setLanguage(Locale.getDefault()) >= 0
+                    engine.setSpeechRate(0.88f)
+                }
+            }
+        }
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                isTawafSpeaking = true
+            }
+
+            override fun onDone(utteranceId: String?) {
+                isTawafSpeaking = false
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                isTawafSpeaking = false
+            }
+        })
+        engine
+    }
+
+    DisposableEffect(tawafTts) {
+        onDispose {
+            runCatching {
+                tawafTts.stop()
+                tawafTts.shutdown()
+            }
+        }
+    }
+
+    LaunchedEffect(selectedMainTab) {
+        if (selectedMainTab != "tawaf_lansia" && isTawafSpeaking) {
+            runCatching { tawafTts.stop() }
+            isTawafSpeaking = false
+        }
+    }
+
+    fun persistTawafState(
+        rounds: Int = tawafCompletedRounds,
+        extraLarge: Boolean = tawafExtraLargeText,
+        closingIds: Set<String> = tawafClosingDoneIds
+    ) {
+        tawafPrefs.edit()
+            .putInt("completed_rounds", rounds.coerceIn(0, 7))
+            .putBoolean("extra_large_text", extraLarge)
+            .putStringSet("closing_done_ids", closingIds)
+            .apply()
+    }
 
     // Doa Kemenag/MUI state
     var selectedPrayerCategory by remember { mutableStateOf<PrayerCategory?>(null) }
@@ -210,6 +303,7 @@ fun ManasikGuideScreen(
                         Text(
                             text = when {
                                 selectedMainTab == "activities" && hasActiveRoom -> "Checklist Kegiatan Umroh"
+                                selectedMainTab == "tawaf_lansia" -> "Tawaf Khusus Lansia"
                                 selectedMainTab == "doa" -> "Kumpulan Doa Travel & Harian"
                                 else -> "Panduan Manasik"
                             },
@@ -220,6 +314,7 @@ fun ManasikGuideScreen(
                         Text(
                             text = when {
                                 selectedMainTab == "activities" && hasActiveRoom -> "${activeRoom?.roomId ?: ""} · ${activeRoom?.roomTitle ?: "Rombongan"}"
+                                selectedMainTab == "tawaf_lansia" -> "Huruf besar, hitungan 7 putaran mudah dipahami"
                                 selectedMainTab == "doa" -> "Standar Tuntunan Manasik Kemenag RI & MUI"
                                 else -> "Tuntunan Umroh & Haji + Check-in GPS"
                             },
@@ -286,74 +381,629 @@ fun ManasikGuideScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    val tabCount = if (hasActiveRoom) 3 else 2
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = selectedMainTab == "manasik",
-                            onClick = { selectedMainTab = "manasik" },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = tabCount),
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        ) {
-                            Text(
-                                text = if (hasActiveRoom) "Manasik" else "Panduan Manasik",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        SegmentedButton(
-                            selected = selectedMainTab == "doa",
-                            onClick = { selectedMainTab = "doa" },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = tabCount),
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Verified,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        ) {
-                            Text(
-                                text = if (hasActiveRoom) "Doa Kemenag" else "Doa Kemenag / MUI",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    val mainTabs = buildList {
+                        add(Triple("manasik", "Manasik", Icons.Rounded.MenuBook))
+                        add(Triple("tawaf_lansia", "Tawaf Lansia", Icons.Rounded.Mosque))
+                        add(Triple("doa", "Doa Kemenag", Icons.Rounded.Verified))
                         if (hasActiveRoom) {
-                            SegmentedButton(
-                                selected = selectedMainTab == "activities",
-                                onClick = { selectedMainTab = "activities" },
-                                shape = SegmentedButtonDefaults.itemShape(index = 2, count = tabCount),
-                                icon = {
+                            add(Triple("activities", "Kegiatan (${roomActivities.size})", Icons.Rounded.Checklist))
+                        }
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(mainTabs, key = { it.first }) { (tabKey, tabLabel, tabIcon) ->
+                            val isSelected = selectedMainTab == tabKey
+                            Surface(
+                                onClick = { selectedMainTab = tabKey },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                contentColor = if (isSelected) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Checklist,
+                                        imageVector = tabIcon,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    Text(
+                                        text = tabLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
                                 }
-                            ) {
-                                Text(
-                                    text = "Kegiatan (${roomActivities.size})",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
                 }
 
-                if (selectedMainTab == "doa") {
+                if (selectedMainTab == "tawaf_lansia") {
+                    val activeRoundNumber = (tawafInspectRound ?: (tawafCompletedRounds + 1)).coerceIn(1, 7)
+                    val activeRound = ManasikGuideData.elderlyTawafRounds.first { it.roundNumber == activeRoundNumber }
+
+                    val titleSp = if (tawafExtraLargeText) 21.sp else 18.sp
+                    val bodySp = if (tawafExtraLargeText) 18.sp else 15.sp
+                    val bodyLineSp = if (tawafExtraLargeText) 26.sp else 22.sp
+                    val arabicSp = if (tawafExtraLargeText) 28.sp else 23.sp
+                    val arabicLineSp = if (tawafExtraLargeText) 44.sp else 36.sp
+
+                    // 1. Readability & Audio Controls
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Mode Tawaf Ramah Lansia",
+                                    fontSize = titleSp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Dirancang dengan huruf besar dan langkah sederhana. Tidak wajib menghafal doa panjang selama mengelilingi Ka'bah.",
+                                    fontSize = bodySp,
+                                    lineHeight = bodyLineSp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            tawafExtraLargeText = false
+                                            persistTawafState(extraLarge = false)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (!tawafExtraLargeText) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (!tawafExtraLargeText) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                            Text("Huruf Besar", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            tawafExtraLargeText = true
+                                            persistTawafState(extraLarge = true)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (tawafExtraLargeText) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (tawafExtraLargeText) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                            Text("Sangat Besar", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isTawafSpeaking) {
+                                            runCatching { tawafTts.stop() }
+                                            isTawafSpeaking = false
+                                        } else if (isTtsReady) {
+                                            val speechText = buildString {
+                                                append("Panduan ")
+                                                append(activeRound.title)
+                                                append(". ")
+                                                append(activeRound.focusTheme)
+                                                append(". ")
+                                                append(activeRound.startCue)
+                                                append(" ")
+                                                append(activeRound.duringWalkGuide)
+                                                append(" Catatan untuk lansia: ")
+                                                append(activeRound.elderlyTip)
+                                            }
+                                            val params = Bundle().apply {
+                                                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "tawaf_lansia_utterance")
+                                            }
+                                            tawafTts.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, "tawaf_lansia_utterance")
+                                            isTawafSpeaking = true
+                                        } else {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Suara teks belum siap di perangkat ini.")
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTawafSpeaking) Icons.Rounded.Close else Icons.Rounded.RecordVoiceOver,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isTawafSpeaking) "Hentikan Suara Panduan" else "Bacakan Panduan Putaran ${activeRound.roundNumber}",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Interactive 7-Round Counter Card
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (tawafCompletedRounds >= 7) Color(0xFFECFDF5) else MaterialTheme.colorScheme.surface
+                            ),
+                            border = BorderStroke(
+                                1.5.dp,
+                                if (tawafCompletedRounds >= 7) Color(0xFF047857) else MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (tawafCompletedRounds >= 7) {
+                                                "Alhamdulillah · 7 Putaran Selesai"
+                                            } else {
+                                                "Sedang di Putaran ke-${tawafCompletedRounds + 1}"
+                                            },
+                                            fontSize = titleSp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (tawafCompletedRounds >= 7) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Selesai $tawafCompletedRounds dari 7 putaran mengelilingi Ka'bah",
+                                            fontSize = if (tawafExtraLargeText) 16.sp else 14.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Surface(
+                                        color = if (tawafCompletedRounds >= 7) Color(0xFF047857) else MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "$tawafCompletedRounds / 7",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = if (tawafCompletedRounds >= 7) Color.White else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+
+                                // 7-round interactive strip
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    (1..7).forEach { r ->
+                                        val isDone = r <= tawafCompletedRounds
+                                        val isCurrent = r == (tawafCompletedRounds + 1) && tawafCompletedRounds < 7
+                                        val isInspecting = r == activeRoundNumber
+                                        Surface(
+                                            onClick = { tawafInspectRound = r },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = when {
+                                                isDone -> Color(0xFF047857)
+                                                isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                                                else -> MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            border = BorderStroke(
+                                                width = if (isInspecting) 2.dp else 1.dp,
+                                                color = when {
+                                                    isInspecting -> MaterialTheme.colorScheme.primary
+                                                    isDone -> Color(0xFF047857)
+                                                    else -> MaterialTheme.colorScheme.outline
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (isDone) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "Putaran $r selesai",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "$r",
+                                                        fontSize = 16.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (tawafCompletedRounds < 7) {
+                                    val nextNum = tawafCompletedRounds + 1
+                                    Button(
+                                        onClick = {
+                                            val updated = (tawafCompletedRounds + 1).coerceAtMost(7)
+                                            tawafCompletedRounds = updated
+                                            tawafInspectRound = null
+                                            showTawafResetConfirm = false
+                                            persistTawafState(rounds = updated)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF047857),
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 60.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(22.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (nextNum < 7) {
+                                                "Selesai Putaran $nextNum · Lanjut ke-${nextNum + 1}"
+                                            } else {
+                                                "Selesai Putaran ke-7 (Tawaf Selesai)"
+                                            },
+                                            fontSize = if (tawafExtraLargeText) 17.sp else 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val updated = (tawafCompletedRounds - 1).coerceAtLeast(0)
+                                            tawafCompletedRounds = updated
+                                            tawafInspectRound = null
+                                            persistTawafState(rounds = updated)
+                                        },
+                                        enabled = tawafCompletedRounds > 0,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Mundur 1", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { showTawafResetConfirm = !showTawafResetConfirm },
+                                        enabled = tawafCompletedRounds > 0 || tawafClosingDoneIds.isNotEmpty(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Mulai Ulang", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showTawafResetConfirm) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFFEF2F2),
+                                        border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Yakin ingin mengulang hitungan Tawaf dari putaran ke-1?",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF991B1B)
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = {
+                                                        tawafCompletedRounds = 0
+                                                        tawafClosingDoneIds = emptySet()
+                                                        tawafInspectRound = null
+                                                        showTawafResetConfirm = false
+                                                        persistTawafState(rounds = 0, closingIds = emptySet())
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                                ) {
+                                                    Text("Ya, Ulangi", fontWeight = FontWeight.Bold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { showTawafResetConfirm = false },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                                ) {
+                                                    Text("Batal", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Round Guide Card (or Post-Tawaf priority when all 7 finished)
+                    if (tawafCompletedRounds >= 7 && tawafInspectRound == null) {
+                        item {
+                            ElderlyPostTawafChecklistCard(
+                                doneIds = tawafClosingDoneIds,
+                                titleSp = titleSp,
+                                bodySp = bodySp,
+                                bodyLineSp = bodyLineSp,
+                                onToggleStep = { id ->
+                                    val updated = if (id in tawafClosingDoneIds) {
+                                        tawafClosingDoneIds - id
+                                    } else {
+                                        tawafClosingDoneIds + id
+                                    }
+                                    tawafClosingDoneIds = updated
+                                    persistTawafState(closingIds = updated)
+                                }
+                            )
+                        }
+                    }
+
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = activeRound.title,
+                                    fontSize = titleSp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = activeRound.focusTheme,
+                                    fontSize = bodySp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = bodyLineSp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+
+                                // Orientation box (Lampu Hijau & Ka'bah di bahu kiri)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFECFDF5),
+                                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Posisi Awal · Garis Lampu Hijau (Hajar Aswad)",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF047857)
+                                        )
+                                        Text(
+                                            text = activeRound.startCue,
+                                            fontSize = bodySp,
+                                            lineHeight = bodyLineSp,
+                                            color = Color(0xFF064E3B)
+                                        )
+                                        Text(
+                                            text = "Pastikan Ka'bah selalu berada di sebelah kiri bahu Anda.",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
+                                }
+
+                                // Calm walk guide
+                                Text(
+                                    text = activeRound.duringWalkGuide,
+                                    fontSize = bodySp,
+                                    lineHeight = bodyLineSp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+
+                                // Recommended Dzikir box
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFF0FDF4),
+                                    border = BorderStroke(1.dp, Color(0xFF86EFAC)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Dzikir Ringan Putaran Ke-${activeRound.roundNumber}",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF047857)
+                                        )
+                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                            Text(
+                                                text = activeRound.recommendedZikirArabic,
+                                                fontSize = arabicSp,
+                                                lineHeight = arabicLineSp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF064E3B),
+                                                textAlign = TextAlign.Right,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        Text(
+                                            text = activeRound.recommendedZikirLatin,
+                                            fontSize = bodySp,
+                                            lineHeight = bodyLineSp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF047857)
+                                        )
+                                        Text(
+                                            text = "Artinya: \"${activeRound.recommendedZikirMeaning}\"",
+                                            fontSize = if (tawafExtraLargeText) 16.sp else 14.sp,
+                                            lineHeight = bodyLineSp,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
+                                }
+
+                                // Rukun Yamani Sapu Jagat
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFFFFBEB),
+                                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Doa antara Rukun Yamani & Hajar Aswad (Sapu Jagat)",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF92400E)
+                                        )
+                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                            Text(
+                                                text = activeRound.yamaniArabic,
+                                                fontSize = arabicSp,
+                                                lineHeight = arabicLineSp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF78350F),
+                                                textAlign = TextAlign.Right,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        Text(
+                                            text = activeRound.yamaniLatin,
+                                            fontSize = bodySp,
+                                            lineHeight = bodyLineSp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFB45309)
+                                        )
+                                        Text(
+                                            text = "Artinya: \"${activeRound.yamaniMeaning}\"",
+                                            fontSize = if (tawafExtraLargeText) 16.sp else 14.sp,
+                                            lineHeight = bodyLineSp,
+                                            color = Color(0xFF92400E)
+                                        )
+                                    }
+                                }
+
+                                // Elderly Rukhshah Tip
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = activeRound.elderlyTip,
+                                            fontSize = if (tawafExtraLargeText) 16.sp else 14.sp,
+                                            lineHeight = bodyLineSp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (tawafCompletedRounds < 7 || tawafInspectRound != null) {
+                        item {
+                            ElderlyPostTawafChecklistCard(
+                                doneIds = tawafClosingDoneIds,
+                                titleSp = titleSp,
+                                bodySp = bodySp,
+                                bodyLineSp = bodyLineSp,
+                                onToggleStep = { id ->
+                                    val updated = if (id in tawafClosingDoneIds) {
+                                        tawafClosingDoneIds - id
+                                    } else {
+                                        tawafClosingDoneIds + id
+                                    }
+                                    tawafClosingDoneIds = updated
+                                    persistTawafState(closingIds = updated)
+                                }
+                            )
+                        }
+                    }
+                } else if (selectedMainTab == "doa") {
                     item {
                         Card(
                             shape = RoundedCornerShape(18.dp),
@@ -1695,4 +2345,85 @@ private fun PrayerLibraryCard(
         }
     }
 }
+
+@Composable
+private fun ElderlyPostTawafChecklistCard(
+    doneIds: Set<String>,
+    titleSp: androidx.compose.ui.unit.TextUnit,
+    bodySp: androidx.compose.ui.unit.TextUnit,
+    bodyLineSp: androidx.compose.ui.unit.TextUnit,
+    onToggleStep: (String) -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Langkah Setelah 7 Putaran Tawaf",
+                fontSize = titleSp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Sentuh setiap langkah setelah dikerjakan agar tidak terlewat sebelum Sa'i.",
+                fontSize = if (bodySp.value >= 18f) 16.sp else 14.sp,
+                lineHeight = bodyLineSp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            ManasikGuideData.elderlyTawafClosingSteps.forEach { step ->
+                val isDone = step.id in doneIds
+                Surface(
+                    onClick = { onToggleStep(step.id) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDone) Color(0xFFECFDF5) else MaterialTheme.colorScheme.background,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDone) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isDone) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (isDone) "Sudah selesai" else "Belum selesai",
+                            tint = if (isDone) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = step.title,
+                                fontSize = bodySp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDone) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = step.detail,
+                                fontSize = if (bodySp.value >= 18f) 16.sp else 13.sp,
+                                lineHeight = bodyLineSp,
+                                color = if (isDone) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

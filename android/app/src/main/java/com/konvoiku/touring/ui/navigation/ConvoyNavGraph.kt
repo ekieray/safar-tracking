@@ -191,7 +191,7 @@ fun ConvoyNavGraph(
             (currentNavRoute == ConvoyRoute.TripHistory.route || currentNavRoute == ConvoyRoute.TripDetail.route) && cfg.hideTripHistory -> true
             currentNavRoute == ConvoyRoute.ManasikGuide.route -> {
                 val tabArg = currentBackStackEntry?.arguments?.getString("initialTab") ?: "manasik"
-                (tabArg == "manasik" && cfg.hideManasikGuide) || (tabArg == "doa" && cfg.hidePrayerGuide)
+                ((tabArg == "manasik" || tabArg == "tawaf_lansia") && cfg.hideManasikGuide) || (tabArg == "doa" && cfg.hidePrayerGuide)
             }
             else -> false
         }
@@ -734,6 +734,7 @@ fun ConvoyNavGraph(
                 isJoining = uiState.isJoiningRoom,
                 onInputChange = viewModel::updateJoinInput,
                 onPasswordChange = viewModel::updateJoinPasswordInput,
+                onQrScanned = viewModel::applyScannedRoomQr,
                 onJoinSubmit = {
                     viewModel.joinConvoyRoom {
                         navController.navigate(ConvoyRoute.LiveMap.route)

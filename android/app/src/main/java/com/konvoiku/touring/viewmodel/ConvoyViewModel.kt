@@ -20,6 +20,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.util.Base64
 import androidx.core.app.NotificationCompat
@@ -97,6 +98,8 @@ import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleProfile
 import com.konvoiku.touring.model.VehicleType
 import com.konvoiku.touring.model.VisitedCheckpointLog
+import com.konvoiku.touring.util.AudioInterruptReason
+import com.konvoiku.touring.util.AudioPriorityCoordinator
 import com.konvoiku.touring.util.GeoUtils
 import com.konvoiku.touring.util.LatLngGeo
 import com.konvoiku.touring.util.RouteEvaluationResult
@@ -133,6 +136,16 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
     private val localBrowserAuthServer = LocalBrowserGoogleAuthServer()
     private val liveRadioClient = LiveRadioClient(application.applicationContext) { radio ->
         _uiState.update { it.copy(radioState = radio) }
+        val speakingOrRx = if (radio.isTransmitter) {
+            radio.isTransmitterSpeaking
+        } else {
+            radio.isReceivingAudio || radio.isRemoteSpeaking
+        }
+        AudioPriorityCoordinator.Shared.updateRadioState(
+            isOn = radio.isRadioOn,
+            isTransmitter = radio.isTransmitter,
+            isSpeakingOrReceiving = speakingOrRx
+        )
     }
     internal val profilePrefs = application.applicationContext
         .getSharedPreferences("konvoiku_profiles", Context.MODE_PRIVATE)
@@ -352,6 +365,37 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         registerNetworkObserver()
         startPresenceHeartbeatLoop()
         startLiveMapTicker()
+        AudioPriorityCoordinator.Shared.setHandlers(
+            stopVoicePlayback = { reason ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    stopVoicePlayback()
+                    showVoiceStatus(
+                        if (reason == AudioInterruptReason.SOS_ALERT) {
+                            "Pemutaran pesan suara dijeda demi Peringatan SOS Darurat."
+                        } else {
+                            "Pemutaran pesan suara dijeda karena Radio Live sedang aktif."
+                        }
+                    )
+                }
+            },
+            stopVoiceRecord = { reason ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (_uiState.value.isRecordingVoice) {
+                        stopAndSendVoiceRecording()
+                        showVoiceStatus(
+                            if (reason == AudioInterruptReason.SOS_ALERT) {
+                                "Rekaman suara dihentikan demi Peringatan SOS Darurat."
+                            } else {
+                                "Rekaman suara dihentikan karena Radio Live aktif."
+                            }
+                        )
+                    }
+                }
+            },
+            radioDuckGainChanged = { gain ->
+                liveRadioClient.setRxDuckGain(gain)
+            }
+        )
         startRoomExpiryTicker()
         viewModelScope.launch {
             val savedCustomUrl = profilePrefs.getString("custom_web_base_url", null)
@@ -558,6 +602,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         voiceStatusClearJob?.cancel()
         releaseVoiceRecorder(deleteFile = true)
         stopVoicePlayback()
+        AudioPriorityCoordinator.Shared.updateRadioState(
+            isOn = false,
+            isTransmitter = false,
+            isSpeakingOrReceiving = false
+        )
+        AudioPriorityCoordinator.Shared.releaseVoiceChat()
+        AudioPriorityCoordinator.Shared.setHandlers()
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
@@ -884,6 +935,8 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         lastTelemetryLng = sample.longitude
                         lastSentSpeedKmh = sample.speedKmh
                         lastSentOffRoute = isOffRouteNow
+                        val batteryPct = readDeviceBatteryPercent()
+                        val saverOn = state.batterySaverMode
                         if (!state.isNetworkOnline) {
                             enqueueTelemetry(
                                 roomId = room.roomId,
@@ -893,7 +946,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                 speedKmh = sample.speedKmh,
                                 heading = sample.headingDegrees,
                                 accuracyMeters = sample.accuracyMeters,
-                                routeProgress = eval.routeProgress
+                                routeProgress = eval.routeProgress,
+                                batteryPercent = batteryPct,
+                                batterySaver = saverOn
                             )
                         } else {
                             viewModelScope.launch {
@@ -905,7 +960,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                     speedKmh = sample.speedKmh,
                                     heading = sample.headingDegrees,
                                     accuracyMeters = sample.accuracyMeters,
-                                    routeProgress = eval.routeProgress
+                                    routeProgress = eval.routeProgress,
+                                    batteryPercent = batteryPct,
+                                    batterySaver = saverOn
                                 )
                                 if (res.isSuccess) {
                                     val pushedAt = System.currentTimeMillis()
@@ -924,7 +981,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                                         speedKmh = sample.speedKmh,
                                         heading = sample.headingDegrees,
                                         accuracyMeters = sample.accuracyMeters,
-                                        routeProgress = eval.routeProgress
+                                        routeProgress = eval.routeProgress,
+                                        batteryPercent = batteryPct,
+                                        batterySaver = saverOn
                                     )
                                 }
                             }
@@ -1079,7 +1138,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                             speedKmh = quickSample?.speedKmh ?: 0,
                             heading = quickSample?.headingDegrees ?: 0,
                             accuracyMeters = quickSample?.accuracyMeters ?: latestState.gpsAccuracyMeters,
-                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress
+                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress,
+                            batteryPercent = readDeviceBatteryPercent(),
+                            batterySaver = latestState.batterySaverMode
                         )
                         if (hbRes.isSuccess) {
                             BackgroundKeepAliveBridge.lastTelemetryPushMs = tickNowMs
@@ -1971,9 +2032,13 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         ))
                 )
             if (isRoomInvite) {
+                val qrPwd = (dataUri.getQueryParameter("pwd") ?: dataUri.getQueryParameter("password") ?: "")
+                    .trim()
+                    .take(32)
                 _uiState.update {
                     it.copy(
                         joinInput = roomCode,
+                        joinPasswordInput = if (qrPwd.isNotEmpty()) qrPwd else it.joinPasswordInput,
                         joinError = null,
                         pendingInviteRoomId = roomCode,
                         selectedRole = UserRole.MEMBER
@@ -3373,6 +3438,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             },
             onMessages = { msgs ->
                 val curUid = currentUserUid()
+                val isLeaderNow = isEffectiveLeaderForState(_uiState.value)
                 if (seededChatRoomId != roomId) {
                     seededChatRoomId = roomId
                     seenChatMessageIds.clear()
@@ -3380,29 +3446,39 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     val freshIncoming = msgs.filter { msg ->
                         val isNew = seenChatMessageIds.add(msg.id)
-                        val isChatKind = msg.type == ChatMessageType.TEXT || msg.type == ChatMessageType.VOICE
+                        val isChatKind =
+                            msg.type == ChatMessageType.TEXT ||
+                                msg.type == ChatMessageType.VOICE ||
+                                (!isLeaderNow && msg.type == ChatMessageType.SOS_ALERT)
                         val isOtherSender = !msg.isFromCurrentUser && msg.senderId != curUid
                         isNew && isChatKind && isOtherSender
                     }
                     val latest = freshIncoming.lastOrNull()
                     if (latest != null) {
-                        val chatBody = if (latest.type == ChatMessageType.VOICE) {
-                            "Mengirim pesan suara (${latest.voiceDurationSec.coerceAtLeast(1)} dtk)"
-                        } else {
-                            latest.textContent
+                        val isCalmSosNotice = !isLeaderNow && latest.type == ChatMessageType.SOS_ALERT
+                        val chatBody = when {
+                            latest.type == ChatMessageType.VOICE ->
+                                "Mengirim pesan suara (${latest.voiceDurationSec.coerceAtLeast(1)} dtk)"
+                            isCalmSosNotice ->
+                                "Info koordinasi di kolom chat (${latest.timestampLabel.ifBlank { currentClockLabel() }}). Sedang ditindaklanjuti Mutawwif."
+                            else -> latest.textContent
                         }
                         val isChatOpenNow = _uiState.value.isChatSheetOpen
                         dispatchIncomingAlert(
                             alert = InAppAlertNotification(
                                 id = "chat-${latest.id}",
                                 type = AlertNotificationType.CHAT,
-                                title = "Pesan dari ${latest.senderName}",
+                                title = if (isCalmSosNotice) {
+                                    "Notif Chat · ${latest.senderName}"
+                                } else {
+                                    "Pesan dari ${latest.senderName}"
+                                },
                                 senderLabel = latest.senderName,
                                 body = chatBody,
                                 timeLabel = latest.timestampLabel.ifBlank { currentClockLabel() },
                                 roomId = roomId
                             ),
-                            showPopup = !isChatOpenNow,
+                            showPopup = if (isCalmSosNotice) false else !isChatOpenNow,
                             showFloating = !isChatOpenNow
                         )
                     }
@@ -3623,6 +3699,18 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateJoinPasswordInput(value: String) {
         _uiState.update { it.copy(joinPasswordInput = value, joinError = null) }
+    }
+
+    fun applyScannedRoomQr(roomId: String, roomPassword: String) {
+        val cleanId = extractRoomId(roomId).ifEmpty { roomId.trim().uppercase(Locale.ROOT) }
+        val cleanPwd = roomPassword.trim().take(32)
+        _uiState.update {
+            it.copy(
+                joinInput = cleanId,
+                joinPasswordInput = if (cleanPwd.isNotEmpty()) cleanPwd else it.joinPasswordInput,
+                joinError = null
+            )
+        }
     }
 
     fun extractRoomId(rawInput: String): String {
@@ -4469,6 +4557,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             voiceOutputFile?.let { runCatching { it.delete() } }
             voiceOutputFile = null
         }
+        AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = true)
     }
 
     private fun stopVoicePlayback() {
@@ -4481,6 +4570,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { player.release() }
         }
         _uiState.update { it.copy(playingMessageId = null) }
+        AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = false)
     }
 
     fun startVoiceRecording() {
@@ -4501,8 +4591,20 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val audioLock = AudioPriorityCoordinator.Shared.acquireVoiceChat(isRecording = true)
+        if (!audioLock.allowed) {
+            showVoiceStatus(audioLock.reasonMessage ?: "Audio prioritas lebih tinggi sedang aktif.")
+            return
+        }
+
         stopVoicePlayback()
         releaseVoiceRecorder(deleteFile = true)
+        // Re-acquire after cleanup since releaseVoiceRecorder clears recording lock
+        val reLock = AudioPriorityCoordinator.Shared.acquireVoiceChat(isRecording = true)
+        if (!reLock.allowed) {
+            showVoiceStatus(reLock.reasonMessage ?: "Audio prioritas lebih tinggi sedang aktif.")
+            return
+        }
         _uiState.update { it.copy(voiceStatusMessage = null) }
 
         val folder = File(appContext.cacheDir, "voice_ptt").apply { mkdirs() }
@@ -4541,6 +4643,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { recorder.reset() }
             runCatching { recorder.release() }
             runCatching { outFile.delete() }
+            AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = true)
             showVoiceStatus("Gagal mengaktifkan mikrofon perangkat.")
             return
         }
@@ -4588,6 +4691,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         voiceOutputFile = null
 
         _uiState.update { it.copy(isRecordingVoice = false, recordingSeconds = 0) }
+        AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = true)
 
         if (!stopOk || capturedFile == null || !capturedFile.exists() || capturedFile.length() < 512L) {
             capturedFile?.let { runCatching { it.delete() } }
@@ -4653,6 +4757,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         }
         val msg = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return
         stopVoicePlayback()
+        val audioLock = AudioPriorityCoordinator.Shared.acquireVoiceChat(isRecording = false)
+        if (!audioLock.allowed) {
+            showVoiceStatus(audioLock.reasonMessage ?: "Audio prioritas lebih tinggi sedang aktif.")
+            return
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             val appContext = getApplication<Application>().applicationContext
@@ -4688,6 +4797,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
 
             if (playableFile == null || !playableFile.exists()) {
                 withContext(Dispatchers.Main) {
+                    AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = false)
                     showVoiceStatus("Rekaman audio tidak tersedia untuk pesan suara ini.")
                 }
                 return@launch
@@ -4704,6 +4814,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     setOnCompletionListener { mp ->
                         runCatching { mp.release() }
                         if (voicePlayer === mp) voicePlayer = null
+                        AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = false)
                         _uiState.update {
                             if (it.playingMessageId == messageId) it.copy(playingMessageId = null) else it
                         }
@@ -4711,6 +4822,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     setOnErrorListener { mp, _, _ ->
                         runCatching { mp.release() }
                         if (voicePlayer === mp) voicePlayer = null
+                        AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = false)
                         _uiState.update {
                             if (it.playingMessageId == messageId) it.copy(playingMessageId = null) else it
                         }
@@ -4730,6 +4842,7 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(playingMessageId = messageId, voiceStatusMessage = null) }
                 } else {
                     runCatching { player.release() }
+                    AudioPriorityCoordinator.Shared.releaseVoiceChat(isRecording = false)
                     showVoiceStatus("Format audio tidak dapat diputar oleh perangkat.")
                 }
             }
@@ -6132,14 +6245,21 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (showFloating && _uiState.value.routeConfig.soundAlertEnabled) {
-            runCatching {
-                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                val toneType = when (alert.type) {
-                    AlertNotificationType.CHAT -> ToneGenerator.TONE_PROP_ACK
-                    AlertNotificationType.BROADCAST -> ToneGenerator.TONE_PROP_BEEP2
-                    AlertNotificationType.ADMIN_ANNOUNCEMENT -> ToneGenerator.TONE_PROP_PROMPT
+            val decision = AudioPriorityCoordinator.Shared.evaluateNotificationTone(
+                isSos = false,
+                isChatOnly = alert.type == AlertNotificationType.CHAT
+            )
+            if (decision.shouldPlay) {
+                runCatching {
+                    val vol = (85 * decision.volumeMultiplier).toInt().coerceIn(20, 100)
+                    val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, vol)
+                    val toneType = when (alert.type) {
+                        AlertNotificationType.CHAT -> ToneGenerator.TONE_PROP_ACK
+                        AlertNotificationType.BROADCAST -> ToneGenerator.TONE_PROP_BEEP2
+                        AlertNotificationType.ADMIN_ANNOUNCEMENT -> ToneGenerator.TONE_PROP_PROMPT
+                    }
+                    tone.startTone(toneType, 220)
                 }
-                tone.startTone(toneType, 220)
             }
         }
         postHeadsUpNotification(alert)
@@ -6542,6 +6662,14 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         return count
     }
 
+    private fun readDeviceBatteryPercent(): Int? {
+        return runCatching {
+            val ctx = getApplication<Application>().applicationContext
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+        }.getOrNull()
+    }
+
     private fun enqueueTelemetry(
         roomId: String,
         uid: String,
@@ -6550,7 +6678,9 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
         speedKmh: Int,
         heading: Int,
         accuracyMeters: Int,
-        routeProgress: Float
+        routeProgress: Float,
+        batteryPercent: Int? = null,
+        batterySaver: Boolean = false
     ) {
         synchronized(offlineQueueLock) {
             val current = readOfflineQueue()
@@ -6573,6 +6703,10 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                     put("heading", heading)
                     put("accuracyMeters", accuracyMeters)
                     put("routeProgress", routeProgress.toDouble())
+                    if (batteryPercent != null && batteryPercent in 0..100) {
+                        put("batteryPercent", batteryPercent)
+                    }
+                    put("batterySaver", batterySaver)
                 }
             )
             writeOfflineQueue(next)
@@ -6669,7 +6803,11 @@ class ConvoyViewModel(application: Application) : AndroidViewModel(application) 
                         speedKmh = item.optInt("speedKmh", 0),
                         heading = item.optInt("heading", 0),
                         accuracyMeters = item.optInt("accuracyMeters", 20),
-                        routeProgress = item.optDouble("routeProgress", 0.05).toFloat()
+                        routeProgress = item.optDouble("routeProgress", 0.05).toFloat(),
+                        batteryPercent = if (item.has("batteryPercent")) {
+                            item.optInt("batteryPercent", -1).takeIf { it in 0..100 }
+                        } else null,
+                        batterySaver = item.optBoolean("batterySaver", false)
                     )
                     "message" -> syncRepo.sendMessageAwait(
                         roomId = item.optString("roomId"),

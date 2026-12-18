@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -38,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,8 +60,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.konvoiku.touring.model.VehicleProfile
 import com.konvoiku.touring.ui.components.ConvoyAvatar
+import com.konvoiku.touring.ui.components.RoomQrScannerDialog
+import com.konvoiku.touring.util.RoomQrUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,12 +77,18 @@ fun JoinTourScreen(
     isJoining: Boolean = false,
     onInputChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit = {},
+    onQrScanned: (String, String) -> Unit = { roomId, roomPwd ->
+        onInputChange(roomId)
+        if (roomPwd.isNotBlank()) onPasswordChange(roomPwd)
+    },
     onJoinSubmit: () -> Unit,
     onJoinDemoOffline: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
     var showPassword by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var qrBannerMessage by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -123,15 +135,70 @@ fun JoinTourScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "Masukkan Room ID atau tempel link undangan yang dibagikan oleh Mutawwif / Ketua.",
+                        text = "Pindai QR Code dari Mutawwif, masukkan Room ID, atau tempel link undangan rombongan.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    Button(
+                        onClick = {
+                            qrBannerMessage = null
+                            showQrScanner = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Scan QR Code Room", fontWeight = FontWeight.Bold)
+                    }
+
+                    if (!qrBannerMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFECFDF5),
+                            border = BorderStroke(1.dp, Color(0xFF86EFAC)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF047857),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = qrBannerMessage.orEmpty(),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF065F46),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
                     // Input kolom Room ID / Link
                     OutlinedTextField(
                         value = joinInput,
-                        onValueChange = onInputChange,
+                        onValueChange = {
+                            qrBannerMessage = null
+                            onInputChange(it)
+                        },
                         label = { Text("Room ID atau Link Undangan") },
                         placeholder = { Text("UMR-8492 atau https://safartracking.id/join/UMR-8492") },
                         leadingIcon = {
@@ -142,7 +209,13 @@ fun JoinTourScreen(
                                 onClick = {
                                     val clip = clipboardManager.getText()?.text
                                     if (!clip.isNullOrBlank()) {
-                                        onInputChange(clip)
+                                        val parsed = RoomQrUtils.parseRoomQrInput(clip)
+                                        if (parsed.roomId.isNotEmpty() && parsed.roomPassword.isNotEmpty()) {
+                                            onQrScanned(parsed.roomId, parsed.roomPassword)
+                                            qrBannerMessage = "Link terbaca: ${parsed.roomId} (password terisi)."
+                                        } else {
+                                            onInputChange(clip)
+                                        }
                                     }
                                 }
                             ) {
@@ -326,5 +399,20 @@ fun JoinTourScreen(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        RoomQrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onDetected = { parsed ->
+                showQrScanner = false
+                onQrScanned(parsed.roomId, parsed.roomPassword)
+                qrBannerMessage = if (parsed.roomPassword.isNotEmpty()) {
+                    "QR terbaca: ${parsed.roomId} (password otomatis terisi). Tekan Masuk Rombongan."
+                } else {
+                    "QR terbaca: ${parsed.roomId}. Masukkan password room bila diminta."
+                }
+            }
+        )
     }
 }

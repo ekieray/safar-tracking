@@ -1277,6 +1277,11 @@ export function subscribeToSyncedRoom(
           avatarPreset: (d.avatarPreset || 'HELMET_TOURING') as AvatarPreset,
           conditionStatus: (d.conditionStatus || 'AMAN') as MemberConditionStatus,
           connectionStatus: (d.connectionStatus || 'CONNECTED') as ConnectionStatus,
+          batteryPercent:
+            typeof d.batteryPercent === 'number' && Number.isFinite(d.batteryPercent)
+              ? Math.max(0, Math.min(100, Math.round(d.batteryPercent)))
+              : undefined,
+          batterySaver: typeof d.batterySaver === 'boolean' ? d.batterySaver : undefined,
           lastLocationText: String(d.lastLocationText || 'GPS Aktif'),
           lastUpdatedLabel: toClockLabel(d.updatedAt, 'Baru saja'),
           lastUpdatedMs: toMillis(d.updatedAt),
@@ -1496,10 +1501,21 @@ export async function publishMemberTelemetry(
     yFraction: number;
     lastLocationText?: string;
     conditionStatus?: MemberConditionStatus;
+    connectionStatus?: ConnectionStatus;
+    batteryPercent?: number;
+    batterySaver?: boolean;
   }
 ): Promise<void> {
   const path = `rooms/${roomId}/members/${uid}`;
   try {
+    const safeBattery =
+      typeof patch.batteryPercent === 'number' && Number.isFinite(patch.batteryPercent)
+        ? Math.max(0, Math.min(100, Math.round(patch.batteryPercent)))
+        : undefined;
+    const nextConnectionStatus: ConnectionStatus =
+      patch.connectionStatus === 'WEAK_SIGNAL' || patch.accuracyMeters > 120
+        ? 'WEAK_SIGNAL'
+        : 'CONNECTED';
     await updateDoc(doc(db, 'rooms', roomId, 'members', uid), {
       latitude: Math.max(-90, Math.min(90, patch.latitude)),
       longitude: Math.max(-180, Math.min(180, patch.longitude)),
@@ -1513,7 +1529,11 @@ export async function publishMemberTelemetry(
         ? { lastLocationText: patch.lastLocationText.slice(0, 160) }
         : {}),
       ...(patch.conditionStatus ? { conditionStatus: patch.conditionStatus } : {}),
-      connectionStatus: 'CONNECTED',
+      ...(typeof safeBattery === 'number' ? { batteryPercent: safeBattery } : {}),
+      ...(typeof patch.batterySaver === 'boolean'
+        ? { batterySaver: patch.batterySaver }
+        : {}),
+      connectionStatus: nextConnectionStatus,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

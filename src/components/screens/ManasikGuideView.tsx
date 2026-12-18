@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, BookOpen, BookOpenCheck, ClipboardCheck } from 'lucide-react';
+import { ArrowLeft, BookOpen, BookOpenCheck, ClipboardCheck, RotateCw } from 'lucide-react';
 import { GpsPermissionStatus } from '../../hooks/useDeviceGps';
 import {
   ManasikCheckInRecord,
@@ -12,12 +12,13 @@ import {
 import { ManasikChecklistPanel } from '../ManasikChecklistPanel';
 import { PrayerGuidePanel } from '../PrayerGuidePanel';
 import { RoomActivityChecklistPanel } from '../RoomActivityChecklistPanel';
+import { TawafLansiaPanel } from '../TawafLansiaPanel';
 import {
   TouringCanvasBackdrop,
   TouringHeroBanner,
 } from '../TouringAtmosphereBackdrop';
 
-export type ManasikViewTab = 'manasik' | 'doa' | 'activities';
+export type ManasikViewTab = 'manasik' | 'tawaf_lansia' | 'doa' | 'activities';
 
 interface ManasikGuideViewProps {
   progress: ManasikProgressState;
@@ -108,6 +109,8 @@ export function ManasikGuideView({
   const headerTitle =
     activeTab === 'activities' && activeRoom
       ? 'Checklist Kegiatan Umroh'
+      : activeTab === 'tawaf_lansia'
+      ? 'Tawaf Khusus Lansia'
       : activeTab === 'doa'
       ? 'Kumpulan Doa Travel & Harian'
       : 'Panduan & Check-in Manasik';
@@ -115,6 +118,8 @@ export function ManasikGuideView({
   const headerSubtitle =
     activeTab === 'activities' && activeRoom
       ? `${activeRoom.roomTitle} · ${doneCount}/${roomActivities.length} selesai`
+      : activeTab === 'tawaf_lansia'
+      ? 'Penghitung 7 putaran, huruf besar & tuntunan mudah dipahami'
       : activeTab === 'doa'
       ? 'Standar Tuntunan Manasik Kemenag RI & MUI'
       : 'Tandai & check-in lokasi GPS setiap tahapan Umroh & Haji';
@@ -146,13 +151,13 @@ export function ManasikGuideView({
         <div className="relative z-10 space-y-4">
           <div
             className={`grid gap-1.5 p-1 rounded-[16px] bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] ${
-              activeRoom ? 'grid-cols-3' : 'grid-cols-2'
+              activeRoom ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
             }`}
           >
             <button
               type="button"
               onClick={() => setActiveTab('manasik')}
-              className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'manasik'
                   ? 'bg-[#047857] text-white'
                   : 'text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24]'
@@ -163,23 +168,33 @@ export function ManasikGuideView({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('tawaf_lansia')}
+              className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'tawaf_lansia'
+                  ? 'bg-[#047857] text-white'
+                  : 'text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24]'
+              }`}
+            >
+              <RotateCw className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Tawaf Lansia</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('doa')}
-              className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'doa'
                   ? 'bg-[#047857] text-white'
                   : 'text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24]'
               }`}
             >
               <BookOpen className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {activeRoom ? 'Doa Kemenag' : 'Doa Kemenag / MUI'}
-              </span>
+              <span className="truncate">Doa Kemenag</span>
             </button>
             {activeRoom && (
               <button
                 type="button"
                 onClick={() => setActiveTab('activities')}
-                className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer tabular-nums ${
+                className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
                   activeTab === 'activities'
                     ? 'bg-[#047857] text-white'
                     : 'text-[#4D6659] dark:text-[#9CC2AE] hover:bg-[#F4F8F5] dark:hover:bg-[#132E24]'
@@ -210,6 +225,8 @@ export function ManasikGuideView({
               onMoveActivity={onMoveRoomActivity}
               onApplyStarterTemplates={onApplyRoomStarterTemplates}
             />
+          ) : activeTab === 'tawaf_lansia' ? (
+            <TawafLansiaPanel onOpenAssistant={onOpenAssistant} />
           ) : activeTab === 'doa' ? (
             <PrayerGuidePanel onOpenAssistant={onOpenAssistant} />
           ) : (

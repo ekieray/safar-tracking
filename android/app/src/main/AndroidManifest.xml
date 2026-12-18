@@ -17,12 +17,18 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Pemindaian QR Code Room Rombongan -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <!-- Fitur Perangkat Keras Opsional agar Kompatibel di Semua Perangkat -->
     <uses-feature
         android:name="android.hardware.location.gps"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
         android:required="false" />
 
     <!-- Package Visibility untuk Share Sheet (Gambar Kartu Rute, GPX, Teks) -->

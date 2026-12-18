@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -302,6 +303,11 @@ class SafarBackgroundService : Service() {
                                     val heading = if (useLastGoodCoord) 0 else if (loc.hasBearing() && loc.bearing >= 0f) {
                                         loc.bearing.roundToInt() % 360
                                     } else 0
+                                    val batteryPct = runCatching {
+                                        val bm = applicationContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                                        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                                            ?.takeIf { it in 0..100 }
+                                    }.getOrNull()
                                     val pushRes = runCatching {
                                         syncRepo.publishTelemetryAwait(
                                             roomId = roomId,
@@ -311,7 +317,9 @@ class SafarBackgroundService : Service() {
                                             speedKmh = speedKmh,
                                             heading = heading,
                                             accuracyMeters = acc,
-                                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress
+                                            routeProgress = BackgroundKeepAliveBridge.lastRouteProgress,
+                                            batteryPercent = batteryPct,
+                                            batterySaver = BackgroundKeepAliveBridge.batterySaverMode
                                         )
                                     }.getOrNull()
                                     if (pushRes?.isSuccess == true) {

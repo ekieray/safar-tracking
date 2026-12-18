@@ -55,6 +55,7 @@ import {
 } from '../../types/convoy';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { RoomActivityChecklistPanel } from '../RoomActivityChecklistPanel';
+import { RoomQrCodeCard } from '../RoomQrCodeCard';
 import { GoogleRoutePickerModal } from '../map/GoogleRoutePickerModal';
 import { generateRandomRoomPassword } from '../../services/convoySyncService';
 import {
@@ -2241,6 +2242,13 @@ export function TourLeaderView({
                     )}
                   </div>
                 )}
+
+                <RoomQrCodeCard
+                  roomId={activeRoom.roomId}
+                  roomTitle={activeRoom.roomTitle}
+                  roomPassword={activeRoom.roomPassword}
+                  isRoomCreator={isRoomCreator}
+                />
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F4F8F5] dark:bg-[#091812] px-3.5 py-2">

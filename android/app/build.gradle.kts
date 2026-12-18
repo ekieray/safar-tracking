@@ -226,6 +226,13 @@ dependencies {
     // OkHttp WebSocket untuk Radio Transmitter & Receiver Real-Time
     implementation(libs.okhttp)
 
+    // QR Code Generation & Camera Scanner (ZXing + CameraX)
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+
     // Testing & Debug Tooling
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

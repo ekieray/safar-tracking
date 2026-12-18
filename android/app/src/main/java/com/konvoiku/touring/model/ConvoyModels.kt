@@ -488,6 +488,8 @@ data class ConvoyMember(
     val avatarPhotoUri: String? = null,
     val conditionStatus: MemberConditionStatus = MemberConditionStatus.AMAN,
     val connectionStatus: ConnectionStatus = ConnectionStatus.CONNECTED,
+    val batteryPercent: Int? = null,
+    val batterySaver: Boolean = false,
     val lastLocationText: String = "Pelataran Masjidil Haram",
     val lastUpdatedLabel: String = "Baru saja",
     val routeDistanceMeters: Int = 1200,

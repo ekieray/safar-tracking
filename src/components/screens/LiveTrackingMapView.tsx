@@ -39,6 +39,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  RotateCw,
   Route,
   Search,
   Send,
@@ -89,6 +90,8 @@ import { DualTimezoneClockBar } from '../DualTimezoneClockBar';
 import { ManasikChecklistPanel } from '../ManasikChecklistPanel';
 import { PrayerGuidePanel } from '../PrayerGuidePanel';
 import { RoomActivityChecklistPanel } from '../RoomActivityChecklistPanel';
+import { TawafLansiaPanel } from '../TawafLansiaPanel';
+import { RoomQrCodeCard } from '../RoomQrCodeCard';
 import { LiveGoogleConvoyMap } from '../map/LiveGoogleConvoyMap';
 import { GpsPermissionStatus } from '../../hooks/useDeviceGps';
 import { LiveRadioHookState } from '../../hooks/useLiveRadio';
@@ -100,6 +103,7 @@ import {
 import { buildFamilyInviteLinks, generateRandomRoomPassword } from '../../services/convoySyncService';
 import { formatClockHHmm } from '../../utils/convoyHelpers';
 import { formatDistanceLabel, LatLngPoint } from '../../utils/geo';
+import { audioPriorityManager } from '../../utils/audioPriorityManager';
 
 interface LiveTrackingMapViewProps {
   activeRoom: TourRoom | null;
@@ -331,27 +335,26 @@ function conditionLabel(status: MemberConditionStatus): string {
 }
 
 function playAlertTone(isUrgent = false) {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = isUrgent ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(isUrgent ? 880 : 740, ctx.currentTime);
-    osc.frequency.setValueAtTime(isUrgent ? 660 : 580, ctx.currentTime + 0.14);
-    gain.gain.setValueAtTime(0.09, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.34);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.34);
-  } catch {
-    // Ignore AudioContext restriction
-  }
+  audioPriorityManager.playCoordinatedTone({
+    priority: isUrgent ? 'SOS_ALERT' : 'BROADCAST',
+    holdMs: isUrgent ? 1100 : undefined,
+    notes: [
+      {
+        offsetSec: 0,
+        freqHz: isUrgent ? 880 : 740,
+        durationSec: 0.14,
+        wave: isUrgent ? 'triangle' : 'sine',
+        gain: 0.09,
+      },
+      {
+        offsetSec: 0.14,
+        freqHz: isUrgent ? 660 : 580,
+        durationSec: 0.2,
+        wave: isUrgent ? 'triangle' : 'sine',
+        gain: 0.09,
+      },
+    ],
+  });
 }
 
 const WAVE_BARS = [10, 20, 14, 28, 18, 32, 22, 16, 26, 14, 20, 12];
@@ -489,7 +492,7 @@ export function LiveTrackingMapView({
   const [participantsExpanded, setParticipantsExpanded] = useState(false);
   const [showChatSheet, setShowChatSheet] = useState(false);
   const [showManasikSheet, setShowManasikSheet] = useState(false);
-  const [manasikSheetTab, setManasikSheetTab] = useState<'checklist' | 'doa'>('checklist');
+  const [manasikSheetTab, setManasikSheetTab] = useState<'checklist' | 'tawaf_lansia' | 'doa'>('checklist');
   const [showRoomActivitiesSheet, setShowRoomActivitiesSheet] = useState(false);
   const [showLeaderSettings, setShowLeaderSettings] = useState(false);
   const [showShareRoomModal, setShowShareRoomModal] = useState(false);
@@ -538,7 +541,24 @@ export function LiveTrackingMapView({
     }
   }, [openChatSignal]);
 
-  const currentSosKey = sosState.isActive
+  const [lastSeenChatCount, setLastSeenChatCount] = useState(messages.length);
+
+  useEffect(() => {
+    setLastSeenChatCount(messages.length);
+  }, [activeRoom?.roomId]);
+
+  useEffect(() => {
+    if (showChatSheet) {
+      setLastSeenChatCount(messages.length);
+    }
+  }, [showChatSheet, messages.length]);
+
+  const unreadChatCount = showChatSheet
+    ? 0
+    : Math.max(0, messages.length - lastSeenChatCount);
+
+  const sosAlertForLeader = isEffectiveLeader && sosState.isActive;
+  const currentSosKey = sosAlertForLeader
     ? `${sosState.senderId}|${sosState.triggeredAtLabel}`
     : '';
   const showSosFlashOverlay =
@@ -800,16 +820,16 @@ export function LiveTrackingMapView({
     const key = `${offRouteAlert.isOffRoute}-${stragglerAlert.isTriggered}-${currentSosKey}`;
     if (
       routeConfig.soundAlertEnabled &&
-      (offRouteAlert.isOffRoute || stragglerAlert.isTriggered || sosState.isActive) &&
+      (offRouteAlert.isOffRoute || stragglerAlert.isTriggered || sosAlertForLeader) &&
       key !== prevAlertKeyRef.current
     ) {
-      playAlertTone(sosState.isActive);
+      playAlertTone(sosAlertForLeader);
     }
     prevAlertKeyRef.current = key;
   }, [
     offRouteAlert.isOffRoute,
     stragglerAlert.isTriggered,
-    sosState.isActive,
+    sosAlertForLeader,
     currentSosKey,
     routeConfig.soundAlertEnabled,
   ]);
@@ -1201,13 +1221,19 @@ export function LiveTrackingMapView({
               {members.map((member) => {
                 const selected = member.id === focusedMember?.id;
                 const isMissing = missingMemberIds.has(member.id);
+                const memberIsLeaderVisibleSos =
+                  isEffectiveLeader && member.conditionStatus === 'SOS';
+                const effectiveCondStatus: MemberConditionStatus =
+                  !isEffectiveLeader && member.conditionStatus === 'SOS'
+                    ? 'AMAN'
+                    : member.conditionStatus;
                 const condColor = isMissing
                   ? 'text-[#DC2626] dark:text-[#F87171]'
-                  : member.conditionStatus === 'AMAN'
-                    ? 'text-[#047857] dark:text-[#34D399]'
-                    : member.conditionStatus === 'ISTIRAHAT'
+                  : memberIsLeaderVisibleSos || effectiveCondStatus === 'MOGOK'
+                    ? 'text-[#DC2626] dark:text-[#F87171]'
+                    : effectiveCondStatus === 'ISTIRAHAT'
                       ? 'text-[#B45309] dark:text-[#FBBF24]'
-                      : 'text-[#DC2626] dark:text-[#F87171]';
+                      : 'text-[#047857] dark:text-[#34D399]';
 
                 return (
                   <div
@@ -1320,19 +1346,19 @@ export function LiveTrackingMapView({
                         <div
                           className={`flex items-center justify-end gap-1 text-[11px] font-semibold ${condColor}`}
                         >
-                          {member.conditionStatus === 'AMAN' && (
+                          {effectiveCondStatus === 'AMAN' && (
                             <CheckCircle2 className="w-3 h-3" />
                           )}
-                          {member.conditionStatus === 'ISTIRAHAT' && (
+                          {effectiveCondStatus === 'ISTIRAHAT' && (
                             <Landmark className="w-3 h-3" />
                           )}
-                          {member.conditionStatus === 'MOGOK' && (
+                          {effectiveCondStatus === 'MOGOK' && (
                             <HeartPulse className="w-3 h-3" />
                           )}
-                          {member.conditionStatus === 'SOS' && (
+                          {effectiveCondStatus === 'SOS' && (
                             <AlertTriangle className="w-3 h-3" />
                           )}
-                          <span>{conditionLabel(member.conditionStatus)}</span>
+                          <span>{conditionLabel(effectiveCondStatus)}</span>
                         </div>
                         {(() => {
                           const memberEta = calculateDestinationEta(member, routeConfig);
@@ -1562,6 +1588,7 @@ export function LiveTrackingMapView({
             isNavigationMode={isNavigationMode}
             cleanNavMode={isCleanNavHud}
             canPingRouting={canPingRouting}
+            showSosMarkers={isEffectiveLeader}
             onToggleNavigationMode={() =>
               setIsNavigationMode((prev) => {
                 const next = !prev;
@@ -2734,7 +2761,7 @@ export function LiveTrackingMapView({
         >
           <div className="relative">
             <Info className="w-4 h-4 shrink-0" />
-            {(sosState.isActive ||
+            {(sosAlertForLeader ||
               offRouteAlert.isOffRoute ||
               stragglerAlert.isTriggered ||
               activeRoom?.leaderTroubleActive) && (
@@ -2788,7 +2815,14 @@ export function LiveTrackingMapView({
               : 'text-[#4D6659] dark:text-[#9CC2AE] hover:text-[#047857] dark:hover:text-[#A7F3D0]'
           }`}
         >
-          <MessageCircle className="w-4 h-4 shrink-0" />
+          <div className="relative">
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            {unreadChatCount > 0 && (
+              <span className="absolute -top-1 -right-2 min-w-[14px] h-[14px] px-1 rounded-full bg-[#047857] dark:bg-[#10B981] text-white dark:text-[#032217] text-[9px] font-extrabold leading-none flex items-center justify-center tabular-nums">
+                {unreadChatCount > 9 ? '9+' : unreadChatCount}
+              </span>
+            )}
+          </div>
           <span className="text-[10px] font-semibold leading-tight truncate max-w-full tabular-nums">
             Chat ({messages.length})
           </span>
@@ -2895,6 +2929,35 @@ export function LiveTrackingMapView({
                 }
 
                 if (msg.type === 'SOS_ALERT') {
+                  if (!isEffectiveLeader) {
+                    return (
+                      <div
+                        key={msg.id}
+                        className="rounded-2xl bg-[#ECFDF5] dark:bg-[#0D281D] border border-[#A7F3D0] dark:border-[#1B3B2E] p-3 flex items-start gap-2.5"
+                      >
+                        <ConvoyAvatar
+                          preset={msgPreset}
+                          photoUrl={msgPhoto}
+                          name={msg.senderName}
+                          sizeClass="w-8 h-8"
+                          ringClass="ring-2 ring-[#047857]"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-[11px] font-bold text-[#065F46] dark:text-[#6EE7B7]">
+                            INFO KOORDINASI · {msg.senderName}
+                            {msg.senderVehicle ? ` (${msg.senderVehicle})` : ''} ·{' '}
+                            {msg.timestampLabel}
+                          </p>
+                          <p className="text-xs text-[#1F3B2E] dark:text-[#D1E7DA]">
+                            {msg.textContent}
+                          </p>
+                          <p className="text-[11px] text-[#047857] dark:text-[#34D399] font-medium">
+                            Laporan telah diteruskan ke Mutawwif. Tetap tenang bersama rombongan.
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
                   return (
                     <div
                       key={msg.id}
@@ -3044,6 +3107,9 @@ export function LiveTrackingMapView({
 
             {/* Large Interactive Waveform PTT Button + Text Composer */}
             <div className="shrink-0 p-3 border-t border-[#D8E6DD] dark:border-[#1B3B2E] bg-white dark:bg-[#0C1E17] space-y-2.5">
+              <p className="text-[10px] font-medium text-[#4D6659] dark:text-[#9CC2AE] text-center">
+                Prioritas Audio: SOS Darurat &gt; Radio Live &gt; Voice Chat &gt; Audio AI
+              </p>
               {voiceStatusMessage && (
                 <div className="rounded-xl bg-[#FEF2F2] dark:bg-[#450A0A]/80 border border-[#FECACA] dark:border-[#991B1B] px-3 py-2 text-[11px] font-medium text-[#B91C1C] dark:text-[#FCA5A5] flex items-center gap-2">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -3266,7 +3332,7 @@ export function LiveTrackingMapView({
                   {(currentUser?.mapPosition.latitude ?? 21.4225).toFixed(4)},{' '}
                   {(currentUser?.mapPosition.longitude ?? 39.8262).toFixed(4)}
                 </span>
-                ) akan dikirim ke seluruh jamaah rombongan beserta penanda SOS di peta.
+                ) akan dikirimkan ke layar Mutawwif/Pembimbing untuk penanganan cepat serta dicatat di kolom chat rombongan.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
@@ -3466,6 +3532,14 @@ export function LiveTrackingMapView({
                 )}
               </div>
             )}
+
+            <RoomQrCodeCard
+              roomId={activeRoom.roomId}
+              roomTitle={activeRoom.roomTitle}
+              roomPassword={activeRoom.roomPassword}
+              isRoomCreator={isRoomCreator}
+              compact
+            />
 
             <div className="space-y-2">
               <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] p-2.5 flex items-center justify-between gap-2">
@@ -3921,6 +3995,8 @@ export function LiveTrackingMapView({
                   <div className="flex items-center gap-2 min-w-0">
                     {manasikSheetTab === 'doa' ? (
                       <BookOpen className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
+                    ) : manasikSheetTab === 'tawaf_lansia' ? (
+                      <RotateCw className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
                     ) : (
                       <BookOpenCheck className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
                     )}
@@ -3928,12 +4004,16 @@ export function LiveTrackingMapView({
                       <h3 className="text-sm font-bold truncate">
                         {manasikSheetTab === 'doa'
                           ? 'Kumpulan Doa Travel & Harian'
-                          : 'Checklist & Check-in Manasik'}
+                          : manasikSheetTab === 'tawaf_lansia'
+                            ? 'Tawaf Khusus Lansia (7 Putaran)'
+                            : 'Checklist & Check-in Manasik'}
                       </h3>
                       <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
                         {manasikSheetTab === 'doa'
                           ? 'Standar Tuntunan Manasik Kemenag RI & MUI'
-                          : 'Check-in GPS aktif otomatis saat di area landmark ibadah'}
+                          : manasikSheetTab === 'tawaf_lansia'
+                            ? 'Huruf besar, mudah dibaca & penghitung 7 putaran'
+                            : 'Check-in GPS aktif otomatis saat di area landmark ibadah'}
                       </p>
                     </div>
                   </div>
@@ -3947,36 +4027,60 @@ export function LiveTrackingMapView({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4F8F5] dark:bg-[#06130E] border border-[#D8E6DD] dark:border-[#1B3B2E]">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F8F5] dark:bg-[#06130E] border border-[#D8E6DD] dark:border-[#1B3B2E]">
                   <button
                     type="button"
                     onClick={() => setManasikSheetTab('checklist')}
-                    className={`min-h-[34px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`min-h-[36px] px-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                       manasikSheetTab === 'checklist'
                         ? 'bg-[#047857] text-white'
                         : 'text-[#4D6659] dark:text-[#9CC2AE]'
                     }`}
                   >
                     <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>Checklist Manasik</span>
+                    <span className="truncate">Manasik</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManasikSheetTab('tawaf_lansia')}
+                    className={`min-h-[36px] px-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      manasikSheetTab === 'tawaf_lansia'
+                        ? 'bg-[#047857] text-white'
+                        : 'text-[#4D6659] dark:text-[#9CC2AE]'
+                    }`}
+                  >
+                    <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Tawaf Lansia</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setManasikSheetTab('doa')}
-                    className={`min-h-[34px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`min-h-[36px] px-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                       manasikSheetTab === 'doa'
                         ? 'bg-[#047857] text-white'
                         : 'text-[#4D6659] dark:text-[#9CC2AE]'
                     }`}
                   >
                     <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                    <span>Doa Kemenag / MUI</span>
+                    <span className="truncate">Doa</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-3.5">
-                {manasikSheetTab === 'doa' ? (
+                {manasikSheetTab === 'tawaf_lansia' ? (
+                  <TawafLansiaPanel
+                    compact
+                    onOpenAssistant={
+                      onOpenManasikAssistant
+                        ? (prompt) => {
+                            setShowManasikSheet(false);
+                            onOpenManasikAssistant(prompt);
+                          }
+                        : undefined
+                    }
+                  />
+                ) : manasikSheetTab === 'doa' ? (
                   <PrayerGuidePanel
                     compact
                     onOpenAssistant={
@@ -4085,8 +4189,8 @@ export function LiveTrackingMapView({
         </div>
       )}
 
-      {/* 10-Second Full-Screen Flashing Red Overlay & Large SOS Notification Directly on Navigation Screen */}
-      {showSosFlashOverlay && sosState.isActive && (
+      {/* 10-Second Full-Screen Flashing Red Overlay & Large SOS Notification (Mutawwif / Leader Only) */}
+      {isEffectiveLeader && showSosFlashOverlay && sosState.isActive && (
         <div
           role="alertdialog"
           aria-live="assertive"
@@ -4381,7 +4485,7 @@ export function LiveTrackingMapView({
                     name={pm.fullName}
                     sizeClass="w-12 h-12"
                     ringClass={
-                      pmIsMissing || pm.conditionStatus === 'SOS'
+                      pmIsMissing || (isEffectiveLeader && pm.conditionStatus === 'SOS')
                         ? 'ring-2 ring-[#DC2626]'
                         : pm.isCurrentUser
                           ? 'ring-2 ring-[#B45309]'
@@ -4424,14 +4528,20 @@ export function LiveTrackingMapView({
                   </p>
                   <p
                     className={`text-xs font-bold mt-0.5 truncate ${
-                      pmIsMissing || pm.conditionStatus === 'SOS' || pm.conditionStatus === 'MOGOK'
+                      pmIsMissing ||
+                      (isEffectiveLeader && pm.conditionStatus === 'SOS') ||
+                      pm.conditionStatus === 'MOGOK'
                         ? 'text-[#DC2626] dark:text-[#FCA5A5]'
                         : pm.conditionStatus === 'ISTIRAHAT'
                           ? 'text-[#B45309] dark:text-[#FBBF24]'
                           : 'text-[#047857] dark:text-[#34D399]'
                     }`}
                   >
-                    {conditionLabel(pm.conditionStatus)}
+                    {conditionLabel(
+                      !isEffectiveLeader && pm.conditionStatus === 'SOS'
+                        ? 'AMAN'
+                        : pm.conditionStatus
+                    )}
                   </p>
                   <p className="text-[10px] text-[#4D6659] dark:text-[#9CC2AE] mt-0.5 truncate">
                     {connLabel}

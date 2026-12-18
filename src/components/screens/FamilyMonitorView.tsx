@@ -1,15 +1,21 @@
 import { useState } from 'react';
 import {
-  AlertTriangle,
+  Battery,
+  BatteryLow,
+  BatteryMedium,
   CheckCircle2,
   Clock,
   Eye,
+  Info,
   LocateFixed,
   LogOut,
   MapPin,
   Navigation,
   ShieldAlert,
   ShieldCheck,
+  Signal,
+  SignalLow,
+  WifiOff,
 } from 'lucide-react';
 import {
   ConvoyRouteConfig,
@@ -18,6 +24,10 @@ import {
   FamilyMonitorSnapshot,
   RoomActivityItem,
 } from '../../types/convoy';
+import {
+  deriveBatteryStatusSummary,
+  deriveSignalStatusSummary,
+} from '../../utils/familyTelemetryStatus';
 import { ConvoyAvatar } from '../ConvoyAvatar';
 import { DualTimezoneClockBar } from '../DualTimezoneClockBar';
 import { LiveGoogleConvoyMap } from '../map/LiveGoogleConvoyMap';
@@ -94,11 +104,15 @@ export function FamilyMonitorView({
   const completedActivities = activities.filter((a) => completedSet.has(a.id));
   const upcomingActivities = activities.filter((a) => !completedSet.has(a.id));
 
-  const isTargetMissing = Boolean(
-    target &&
-      (target.connectionStatus === 'OFFLINE' ||
-        (target.lastUpdatedMs && target.lastUpdatedMs > 0 && nowMs - target.lastUpdatedMs >= 75_000))
-  );
+  const batteryInfo = deriveBatteryStatusSummary(target?.batteryPercent, target?.batterySaver);
+  const signalInfo = deriveSignalStatusSummary({
+    connectionStatus: target?.connectionStatus,
+    accuracyMeters: target?.mapPosition.accuracyMeters,
+    lastUpdatedMs: target?.lastUpdatedMs,
+    nowMs,
+  });
+
+  const isTargetPaused = Boolean(target && signalInfo.isStaleOrOffline);
 
   const remainingMeters = target
     ? Math.max(
@@ -113,7 +127,7 @@ export function FamilyMonitorView({
     etaMinutes: null,
     isStopped: (target?.mapPosition.speedKmh ?? 0) <= 0,
     isArrived: remainingMeters <= 50,
-    durationLabel: remainingMeters <= 50 ? 'Tiba' : 'Pantau Live',
+    durationLabel: remainingMeters <= 50 ? 'Tiba' : 'Terakhir Terdeteksi',
     arrivalClockLabel: snapshot?.lastSyncLabel || '-',
     distanceLabel:
       remainingMeters >= 1000
@@ -149,6 +163,22 @@ export function FamilyMonitorView({
     );
   }
 
+  const batteryCardTone =
+    batteryInfo.tone === 'low'
+      ? 'bg-[#FFFBEB] dark:bg-[#422006]/50 border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A]'
+      : batteryInfo.tone === 'warn'
+        ? 'bg-[#FFFBEB] dark:bg-[#422006]/40 border-[#FDE68A] dark:border-[#78350F] text-[#92400E] dark:text-[#FCD34D]'
+        : batteryInfo.tone === 'good'
+          ? 'bg-[#F0FDF4] dark:bg-[#052E16]/45 border-[#BBF7D0] dark:border-[#14532D] text-[#065F46] dark:text-[#A7F3D0]'
+          : 'bg-[#F8FAFC] dark:bg-[#0F241C] border-[#D8E6DD] dark:border-[#1B3B2E] text-[#334155] dark:text-[#CBD5E1]';
+
+  const signalCardTone =
+    signalInfo.tone === 'paused'
+      ? 'bg-[#FFFBEB] dark:bg-[#422006]/50 border-[#FCD34D] dark:border-[#92400E] text-[#92400E] dark:text-[#FDE68A]'
+      : signalInfo.tone === 'weak'
+        ? 'bg-[#FFFBEB] dark:bg-[#422006]/40 border-[#FDE68A] dark:border-[#78350F] text-[#92400E] dark:text-[#FCD34D]'
+        : 'bg-[#F0FDF4] dark:bg-[#052E16]/45 border-[#BBF7D0] dark:border-[#14532D] text-[#065F46] dark:text-[#A7F3D0]';
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#F4F8F5] dark:bg-[#07140F] text-[#0B1F16] dark:text-[#ECFDF5]">
       {/* Header Bar */}
@@ -170,7 +200,7 @@ export function FamilyMonitorView({
         <button
           type="button"
           onClick={onLogoutFamily}
-          className="min-h-[40px] px-3 py-2 rounded-xl border border-[#C6DACD] dark:border-[#1E3F31] text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#450A0A]/50 flex items-center gap-1.5 cursor-pointer shrink-0"
+          className="min-h-[44px] px-3 py-2 rounded-xl border border-[#C6DACD] dark:border-[#1E3F31] text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#450A0A]/50 flex items-center gap-1.5 cursor-pointer shrink-0"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>Keluar</span>
@@ -187,19 +217,20 @@ export function FamilyMonitorView({
         </div>
       )}
 
-      {/* Missing Pilgrim Warning Banner for Family */}
-      {isTargetMissing && target && (
+      {/* Calm Anti-Panic Paused Signal Banner */}
+      {isTargetPaused && target && (
         <div
-          role="alert"
-          className="shrink-0 mx-3 mt-3 rounded-xl bg-[#B91C1C] text-white px-3.5 py-3 flex items-center justify-between gap-3 shadow-sm"
+          role="status"
+          className="shrink-0 mx-3 mt-2.5 rounded-xl bg-[#FFFBEB] dark:bg-[#422006]/70 border border-[#FCD34D] dark:border-[#92400E] px-3.5 py-2.5 flex items-center justify-between gap-3"
         >
           <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="text-xs font-bold">Sinyal Jamaah Tidak Terdeteksi</p>
-              <p className="text-[11px] text-white/90 truncate">
-                {target.fullName} · Terakhir terpantau {target.lastUpdatedLabel} ·{' '}
-                {target.lastLocationText}
+            <WifiOff className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-bold text-[#92400E] dark:text-[#FDE68A]">
+                Pembaruan Lokasi Sementara Terjeda
+              </p>
+              <p className="text-[11px] leading-snug text-[#78350F] dark:text-[#FDE68A]/90">
+                Keluarga tidak perlu panik. Halaman ini hanya menampilkan gambaran posisi terakhir terdeteksi ({target.lastUpdatedLabel}); pembaruan dapat tertunda karena kendala sinyal, kuota data, atau baterai perangkat.
               </p>
             </div>
           </div>
@@ -209,15 +240,15 @@ export function FamilyMonitorView({
               setActiveTab('map');
               setFocusPulse((n) => n + 1);
             }}
-            className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white text-[#B91C1C] text-[11px] font-bold shrink-0 cursor-pointer"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[11px] font-bold shrink-0 cursor-pointer"
           >
             Fokus Lokasi
           </button>
         </div>
       )}
 
-      {/* Single Tracked Jamaah Identity Summary */}
-      <div className="shrink-0 px-3 pt-3">
+      {/* Single Tracked Jamaah Identity + Telemetry Health Summary */}
+      <div className="shrink-0 px-3 pt-2.5">
         <div className="rounded-2xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E] p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -252,12 +283,62 @@ export function FamilyMonitorView({
             <div className="flex items-center gap-1.5 min-w-0">
               <MapPin className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0" />
               <span className="truncate">
-                {target?.lastLocationText || 'Menunggu sinyal posisi jamaah...'}
+                {target?.lastLocationText || 'Menunggu gambaran posisi terakhir jamaah...'}
               </span>
             </div>
             <span className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] shrink-0">
               Tujuan: {snapshot?.destinationName || routeConfig.destinationName}
             </span>
+          </div>
+
+          {/* Battery & Signal Telemetry Status Grid */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className={`rounded-xl border px-2.5 py-2 space-y-0.5 ${batteryCardTone}`}>
+              <div className="flex items-center gap-1.5">
+                {batteryInfo.tone === 'low' ? (
+                  <BatteryLow className="w-3.5 h-3.5 shrink-0" />
+                ) : batteryInfo.tone === 'warn' ? (
+                  <BatteryMedium className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Battery className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="text-[11px] font-bold truncate tabular-nums">
+                  {batteryInfo.label}
+                </span>
+              </div>
+              <p className="text-[10px] leading-snug opacity-85 line-clamp-2">
+                {batteryInfo.detail}
+              </p>
+            </div>
+
+            <div className={`rounded-xl border px-2.5 py-2 space-y-0.5 ${signalCardTone}`}>
+              <div className="flex items-center gap-1.5">
+                {signalInfo.tone === 'paused' ? (
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                ) : signalInfo.tone === 'weak' ? (
+                  <SignalLow className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Signal className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="text-[11px] font-bold truncate">
+                  {signalInfo.label}
+                </span>
+              </div>
+              <p className="text-[10px] leading-snug opacity-85 line-clamp-2">
+                {signalInfo.detail}
+              </p>
+            </div>
+          </div>
+
+          {/* Anti-Panik Keluarga Disclaimer */}
+          <div className="rounded-xl bg-[#F4F8F5] dark:bg-[#091812] border border-[#D8E6DD] dark:border-[#1B3B2E] px-3 py-2 flex items-start gap-2">
+            <Info className="w-3.5 h-3.5 text-[#047857] dark:text-[#34D399] shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-relaxed text-[#355346] dark:text-[#B7DFCB]">
+              <span className="font-semibold text-[#0B1F16] dark:text-[#ECFDF5]">
+                Catatan Ketenangan Keluarga:
+              </span>{' '}
+              Halaman ini hanya menampilkan gambaran posisi jamaah terakhir yang terdeteksi. Posisi dapat tampak bergeser atau terlambat diperbarui akibat kendala sinyal, kuota data, atau baterai perangkat—sehingga keluarga tidak perlu panik.
+            </p>
           </div>
 
           <DualTimezoneClockBar
@@ -273,25 +354,25 @@ export function FamilyMonitorView({
         </div>
       </div>
 
-      {/* Mode Switcher: Peta Live vs Progres Kegiatan */}
+      {/* Mode Switcher: Posisi Terakhir vs Progres Kegiatan */}
       <div className="shrink-0 px-3 pt-2.5">
         <div className="grid grid-cols-2 p-1 rounded-xl bg-white dark:bg-[#0C1E17] border border-[#D8E6DD] dark:border-[#1B3B2E]">
           <button
             type="button"
             onClick={() => setActiveTab('map')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'map'
                 ? 'bg-[#047857] text-white'
                 : 'text-[#4D6659] dark:text-[#9CC2AE]'
             }`}
           >
             <Navigation className="w-3.5 h-3.5" />
-            <span>Posisi Live</span>
+            <span>Posisi Terakhir</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('activities')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'activities'
                 ? 'bg-[#047857] text-white'
                 : 'text-[#4D6659] dark:text-[#9CC2AE]'
@@ -308,7 +389,7 @@ export function FamilyMonitorView({
       {/* Main Content Area */}
       <div className="flex-1 min-h-0 p-3 flex flex-col">
         {activeTab === 'map' ? (
-          <div className="relative flex-1 min-h-[280px] rounded-2xl overflow-hidden border border-[#D8E6DD] dark:border-[#1B3B2E] bg-[#EBF3EE] dark:bg-[#091812]">
+          <div className="relative flex-1 min-h-[260px] rounded-2xl overflow-hidden border border-[#D8E6DD] dark:border-[#1B3B2E] bg-[#EBF3EE] dark:bg-[#091812]">
             {target ? (
               <LiveGoogleConvoyMap
                 key={focusPulse}
@@ -333,8 +414,8 @@ export function FamilyMonitorView({
                 <LocateFixed className="w-7 h-7 text-[#047857] dark:text-[#34D399]" />
                 <p className="text-sm font-semibold">Menunggu Data Posisi Jamaah</p>
                 <p className="text-xs text-[#4D6659] dark:text-[#9CC2AE] max-w-xs">
-                  Posisi akan muncul otomatis segera setelah {grant.targetName} membagikan GPS di
-                  dalam rombongan aktif.
+                  Gambaran posisi terakhir akan muncul otomatis segera setelah {grant.targetName}{' '}
+                  membagikan GPS di dalam rombongan aktif.
                 </p>
               </div>
             )}
@@ -342,8 +423,10 @@ export function FamilyMonitorView({
             {/* Quick Read-Only Activity Summary Overlay */}
             <div className="absolute bottom-3 left-3 right-3 z-20 rounded-xl bg-white/95 dark:bg-[#0C1E17]/95 backdrop-blur-md border border-[#D8E6DD] dark:border-[#1B3B2E] px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-sm">
               <div className="min-w-0">
-                <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE]">
-                  Progres Kegiatan {target?.fullName || grant.targetName}
+                <p className="text-[11px] text-[#4D6659] dark:text-[#9CC2AE] truncate">
+                  {target
+                    ? `Gambaran posisi terakhir terdeteksi · Update: ${target.lastUpdatedLabel}`
+                    : `Progres Kegiatan ${grant.targetName}`}
                 </p>
                 <p className="text-xs font-bold truncate">
                   {activities.length === 0
@@ -360,7 +443,7 @@ export function FamilyMonitorView({
               <button
                 type="button"
                 onClick={() => setActiveTab('activities')}
-                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold shrink-0 cursor-pointer"
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#ECFDF5] dark:bg-[#064E3B] text-[#047857] dark:text-[#6EE7B7] text-xs font-semibold shrink-0 cursor-pointer"
               >
                 Lihat Daftar
               </button>

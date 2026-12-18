@@ -21,11 +21,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FamilyRestroom
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -305,8 +308,8 @@ fun FamilyMonitorScreen(
                         if (isTargetMissing && targetMember != null) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = SosRed,
-                                shadowElevation = 4.dp,
+                                color = RoadAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, RoadAmber.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -317,20 +320,20 @@ fun FamilyMonitorScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.WifiOff,
                                         contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
+                                        tint = RoadAmber,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "JAMAAH TIDAK TERDETEKSI",
+                                            text = "Pembaruan Lokasi Sementara Terjeda",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "${targetMember.fullName} terputus atau sinyal GPS tidak terdeteksi (>75 dtk). Terakhir di ${targetMember.lastLocationText} (${targetMember.lastUpdatedLabel}).",
+                                            text = "Keluarga tidak perlu panik. Halaman ini hanya menampilkan gambaran posisi terakhir terdeteksi (${targetMember.lastUpdatedLabel}); pembaruan bisa tertunda akibat sinyal, kuota data, atau baterai.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.94f)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     OutlinedButton(
@@ -343,9 +346,9 @@ fun FamilyMonitorScreen(
                                                 zoomLevel = 16.5
                                             )
                                         },
-                                        border = BorderStroke(1.dp, Color.White),
+                                        border = BorderStroke(1.dp, RoadAmber),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = Color.White
+                                            contentColor = RoadAmber
                                         ),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
@@ -382,7 +385,7 @@ fun FamilyMonitorScreen(
                                 },
                                 label = {
                                     Text(
-                                        text = "Peta Live",
+                                        text = "Posisi Terakhir",
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -463,11 +466,53 @@ private fun FamilyTargetHeaderCard(
     isTargetMissing: Boolean
 ) {
     val conditionColor = when {
-        isTargetMissing -> SosRed
+        isTargetMissing -> RoadAmber
         targetMember?.conditionStatus == MemberConditionStatus.SOS -> SosRed
         targetMember?.conditionStatus == MemberConditionStatus.MOGOK -> RoadAmber
         targetMember?.conditionStatus == MemberConditionStatus.ISTIRAHAT -> Color(0xFF0F766E)
         else -> TouringBlue
+    }
+
+    val batteryPct = targetMember?.batteryPercent
+    val saverOn = targetMember?.batterySaver == true
+    val batteryColor = when {
+        batteryPct != null && batteryPct <= 15 -> RoadAmber
+        batteryPct != null && batteryPct <= 30 -> RoadAmber
+        batteryPct != null -> TouringBlue
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val batteryTitle = when {
+        batteryPct != null && batteryPct <= 15 -> "Baterai Kritis ($batteryPct%)"
+        batteryPct != null && batteryPct <= 30 -> "Baterai Menipis ($batteryPct%)"
+        batteryPct != null -> "Baterai $batteryPct%"
+        saverOn -> "Mode Hemat Daya"
+        else -> "Baterai Belum Dilaporkan"
+    }
+    val batteryDetail = when {
+        batteryPct != null && batteryPct <= 15 -> "Daya hampir habis, lokasi terakhir tetap tersimpan."
+        saverOn -> "Hemat daya aktif · pembaruan berkala."
+        batteryPct != null && batteryPct <= 30 -> "Pembaruan dapat melambat saat daya rendah."
+        batteryPct != null -> "Daya perangkat jamaah dalam kondisi cukup."
+        else -> "Perangkat belum mengirim level baterai."
+    }
+
+    val accMeters = targetMember?.mapPosition?.accuracyMeters ?: 0
+    val isWeakSignal = targetMember?.connectionStatus == ConnectionStatus.WEAK_SIGNAL || accMeters > 120
+    val signalColor = when {
+        isTargetMissing -> RoadAmber
+        isWeakSignal -> RoadAmber
+        else -> TouringBlue
+    }
+    val signalTitle = when {
+        isTargetMissing -> "Sinyal Terjeda"
+        isWeakSignal -> "Sinyal Lemah"
+        else -> "Sinyal Terhubung"
+    }
+    val signalDetail = when {
+        isTargetMissing -> "Kendala sinyal, kuota data, atau baterai."
+        isWeakSignal && accMeters > 0 -> "Perkiraan ±$accMeters m · hanya gambaran posisi."
+        accMeters > 0 -> "Gambaran posisi terakhir (±$accMeters m)."
+        else -> "Gambaran posisi terakhir terdeteksi."
     }
 
     Card(
@@ -477,7 +522,7 @@ private fun FamilyTargetHeaderCard(
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = if (isTargetMissing) SosRed.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            color = if (isTargetMissing) RoadAmber.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -515,7 +560,7 @@ private fun FamilyTargetHeaderCard(
                             color = conditionColor.copy(alpha = 0.14f)
                         ) {
                             Text(
-                                text = if (isTargetMissing) "Terputus" else (targetMember?.conditionStatus?.label ?: "Terpantau"),
+                                text = if (isTargetMissing) "Terjeda" else (targetMember?.conditionStatus?.label ?: "Terpantau"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = conditionColor,
                                 fontWeight = FontWeight.Bold,
@@ -565,7 +610,7 @@ private fun FamilyTargetHeaderCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = targetMember?.lastLocationText?.ifBlank { "Menunggu pembaruan lokasi..." }
+                        text = targetMember?.lastLocationText?.ifBlank { "Menunggu gambaran posisi terakhir..." }
                             ?: "Jamaah sedang bersiap di rombongan",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
@@ -620,6 +665,130 @@ private fun FamilyTargetHeaderCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = batteryColor.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, batteryColor.copy(alpha = 0.30f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (batteryPct != null && batteryPct <= 20) {
+                                    Icons.Rounded.Warning
+                                } else {
+                                    Icons.Rounded.BatteryChargingFull
+                                },
+                                contentDescription = null,
+                                tint = batteryColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = batteryTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = batteryColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = batteryDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = signalColor.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, signalColor.copy(alpha = 0.30f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isTargetMissing || isWeakSignal) {
+                                    Icons.Rounded.WifiOff
+                                } else {
+                                    Icons.Rounded.Wifi
+                                },
+                                contentDescription = null,
+                                tint = signalColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = signalTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = signalColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = signalDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = TouringBlue,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(15.dp)
+                    )
+                    Text(
+                        text = "Catatan Ketenangan Keluarga: Halaman ini hanya menampilkan gambaran posisi jamaah terakhir terdeteksi. Posisi dapat kurang akurat atau terlambat diperbarui akibat kendala sinyal, kuota data, atau baterai sehingga keluarga tidak perlu panik.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -764,7 +933,7 @@ private fun FamilyLiveMapSection(
                         )
                         Text(
                             text = if (targetMember != null) {
-                                "Pantauan hanya lihat · Update: ${targetMember.lastUpdatedLabel}"
+                                "Gambaran posisi terakhir terdeteksi · Update: ${targetMember.lastUpdatedLabel}"
                             } else {
                                 "Menunggu data GPS jamaah..."
                             },

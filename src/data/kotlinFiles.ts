@@ -19,6 +19,7 @@ import adminStoreBackendPanelKt from '../../android/app/src/main/java/com/konvoi
 import adminUmrahBackendPanelKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/AdminUmrahBackendPanel.kt?raw';
 import alertNotificationOverlaysKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/AlertNotificationOverlays.kt?raw';
 import subscriptionPlansDialogKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/SubscriptionPlansDialog.kt?raw';
+import roomQrComponentsKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/RoomQrComponents.kt?raw';
 import tripSummaryCardRendererKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/TripSummaryCardRenderer.kt?raw';
 import touringAtmosphereKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/components/TouringAtmosphereBackground.kt?raw';
 import navGraphKt from '../../android/app/src/main/java/com/konvoiku/touring/ui/navigation/ConvoyNavGraph.kt?raw';
@@ -29,6 +30,8 @@ import convoyAdminManasikDelegateKt from '../../android/app/src/main/java/com/ko
 import convoyStoreUmrahDelegateKt from '../../android/app/src/main/java/com/konvoiku/touring/viewmodel/ConvoyStoreUmrahDelegate.kt?raw';
 import modelsKt from '../../android/app/src/main/java/com/konvoiku/touring/model/ConvoyModels.kt?raw';
 import geoUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/GeoUtils.kt?raw';
+import roomQrUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/RoomQrUtils.kt?raw';
+import audioPriorityCoordinatorKt from '../../android/app/src/main/java/com/konvoiku/touring/util/AudioPriorityCoordinator.kt?raw';
 import timezoneClockUtilsKt from '../../android/app/src/main/java/com/konvoiku/touring/util/TimezoneClockUtils.kt?raw';
 import gpsLocationTrackerKt from '../../android/app/src/main/java/com/konvoiku/touring/location/GpsLocationTracker.kt?raw';
 import safarBackgroundServiceKt from '../../android/app/src/main/java/com/konvoiku/touring/location/SafarBackgroundService.kt?raw';
@@ -264,6 +267,14 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     code: subscriptionPlansDialogKt,
   },
   {
+    id: 'room_qr_components',
+    name: 'RoomQrComponents.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/ui/components/RoomQrComponents.kt',
+    category: 'Layar Compose',
+    linkedRoute: 'join_tour',
+    code: roomQrComponentsKt,
+  },
+  {
     id: 'nav_graph',
     name: 'ConvoyNavGraph.kt',
     path: 'app/src/main/java/com/konvoiku/touring/ui/navigation/ConvoyNavGraph.kt',
@@ -304,6 +315,20 @@ export const KOTLIN_SOURCE_FILES: KotlinSourceFile[] = [
     path: 'app/src/main/java/com/konvoiku/touring/util/GeoUtils.kt',
     category: 'Navigasi & State',
     code: geoUtilsKt,
+  },
+  {
+    id: 'room_qr_utils',
+    name: 'RoomQrUtils.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/util/RoomQrUtils.kt',
+    category: 'Navigasi & State',
+    code: roomQrUtilsKt,
+  },
+  {
+    id: 'audio_priority_coordinator',
+    name: 'AudioPriorityCoordinator.kt',
+    path: 'app/src/main/java/com/konvoiku/touring/util/AudioPriorityCoordinator.kt',
+    category: 'Navigasi & State',
+    code: audioPriorityCoordinatorKt,
   },
   {
     id: 'timezone_clock_utils',

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InAppAlertNotification } from '../types/convoy';
+import { audioPriorityManager } from '../utils/audioPriorityManager';
 
 interface UseAlertDispatchOptions {
   soundAlertEnabled: boolean;
@@ -35,40 +36,26 @@ export function useAlertDispatch({
 
   const playNotificationTone = useCallback((type: InAppAlertNotification['type']) => {
     if (!soundEnabledRef.current) return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const offsets =
-        type === 'BROADCAST' ? [0, 0.18, 0.36] : type === 'ADMIN_ANNOUNCEMENT' ? [0, 0.16] : [0];
-      offsets.forEach((offset, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        const freq =
-          type === 'BROADCAST'
-            ? idx === 2
-              ? 987.77
-              : 783.99
-            : type === 'ADMIN_ANNOUNCEMENT'
-              ? idx === 1
-                ? 880
-                : 659.25
-              : 740;
-        osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
-        gain.gain.setValueAtTime(0.11, ctx.currentTime + offset);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.16);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + offset);
-        osc.stop(ctx.currentTime + offset + 0.16);
-      });
-    } catch {
-      // Ignore AudioContext restrictions
-    }
+    const notes =
+      type === 'BROADCAST'
+        ? [
+            { offsetSec: 0, freqHz: 783.99, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+            { offsetSec: 0.18, freqHz: 783.99, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+            { offsetSec: 0.36, freqHz: 987.77, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+          ]
+        : type === 'ADMIN_ANNOUNCEMENT'
+          ? [
+              { offsetSec: 0, freqHz: 659.25, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+              { offsetSec: 0.16, freqHz: 880, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+            ]
+          : [
+              { offsetSec: 0, freqHz: 740, durationSec: 0.16, wave: 'triangle' as OscillatorType, gain: 0.11 },
+            ];
+
+    audioPriorityManager.playCoordinatedTone({
+      priority: type === 'CHAT' ? 'CHAT' : 'BROADCAST',
+      notes,
+    });
   }, []);
 
   const handleAlertPrimaryAction = useCallback((notification: InAppAlertNotification) => {

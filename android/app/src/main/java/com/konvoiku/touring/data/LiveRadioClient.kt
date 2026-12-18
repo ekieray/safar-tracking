@@ -95,10 +95,20 @@ class LiveRadioClient(
     private var noiseSuppressor: NoiseSuppressor? = null
 
     private var audioTrack: AudioTrack? = null
+    @Volatile
+    private var rxDuckGain: Float = 1.0f
     private val rxPendingQueue = ArrayDeque<ByteArray>()
     private var rxBurstActive = false
     private var rxLastChunkAtMs = 0L
     private var rxLpState = 0.0
+
+    fun setRxDuckGain(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0f, 1f)
+        rxDuckGain = clamped
+        runCatching {
+            audioTrack?.setVolume(clamped)
+        }
+    }
 
     fun updateSession(
         roomId: String,
@@ -769,7 +779,10 @@ class LiveRadioClient(
                 rxLpState = 0.0
             }
         }
-        runCatching { track.play() }
+        runCatching {
+            track.setVolume(rxDuckGain)
+            track.play()
+        }
         return true
     }
 

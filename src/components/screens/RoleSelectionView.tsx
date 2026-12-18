@@ -20,6 +20,7 @@ import {
   Megaphone,
   Plane,
   RotateCcw,
+  RotateCw,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -77,6 +78,7 @@ interface RoleSelectionViewProps {
   onRepeatTour?: (trip: TripHistoryRecord) => void;
   onOpenTripHistory: () => void;
   onOpenManasikGuide?: () => void;
+  onOpenTawafLansia?: () => void;
   onOpenPrayerGuide?: () => void;
   onOpenRoomActivities?: () => void;
   onOpenAssistant?: () => void;
@@ -132,6 +134,7 @@ export function RoleSelectionView({
   onRepeatTour,
   onOpenTripHistory,
   onOpenManasikGuide,
+  onOpenTawafLansia,
   onOpenPrayerGuide,
   onOpenRoomActivities,
   onOpenAssistant,
@@ -962,6 +965,29 @@ export function RoleSelectionView({
                   </div>
 
                   <ArrowRight className="w-4 h-4 text-[#047857] dark:text-[#34D399] shrink-0" />
+                </button>
+              )}
+
+              {onOpenTawafLansia && !globalConfig?.hideManasikGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenTawafLansia}
+                  className="w-full min-h-[68px] text-left rounded-[18px] bg-[#ECFDF5]/60 dark:bg-[#064E3B]/35 border border-[#A7F3D0] dark:border-[#059669] p-4 flex items-center gap-3.5 hover:border-[#047857] transition-colors cursor-pointer"
+                >
+                  <div className="w-12 h-12 rounded-[14px] bg-[#047857] flex items-center justify-center text-white shrink-0">
+                    <RotateCw className="w-6 h-6" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="text-base font-bold text-[#0B1F16] dark:text-[#ECFDF5] truncate">
+                      Tawaf Khusus Lansia (7 Putaran)
+                    </p>
+                    <p className="text-xs text-[#2D4A3D] dark:text-[#A7F3D0] truncate">
+                      Huruf besar, hitung putaran mudah &amp; panduan suara
+                    </p>
+                  </div>
+
+                  <ArrowRight className="w-5 h-5 text-[#047857] dark:text-[#34D399] shrink-0" />
                 </button>
               )}
 

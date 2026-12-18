@@ -528,6 +528,8 @@ service cloud.firestore {
         'routeProgress',
         'xFraction',
         'yFraction',
+        'batteryPercent',
+        'batterySaver',
         'joinedAt',
         'updatedAt'
       ]) &&
@@ -547,6 +549,8 @@ service cloud.firestore {
       data.speedKmh is number && data.heading is number &&
       data.accuracyMeters is number && data.routeProgress is number &&
       data.xFraction is number && data.yFraction is number &&
+      (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100)) &&
+      (!('batterySaver' in data) || (data.batterySaver is bool)) &&
       data.joinedAt is timestamp && data.updatedAt is timestamp;
     }
 
@@ -2396,6 +2400,8 @@ service cloud.firestore {
                 'routeProgress',
                 'xFraction',
                 'yFraction',
+                'batteryPercent',
+                'batterySaver',
                 'updatedAt'
               ])
             ) ||

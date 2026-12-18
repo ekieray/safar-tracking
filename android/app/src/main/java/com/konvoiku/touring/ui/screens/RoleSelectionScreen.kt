@@ -1276,6 +1276,63 @@ fun RoleSelectionScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenManasik("tawaf_lansia") },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFFECFDF5)
+                        ),
+                        border = BorderStroke(1.5.dp, Color(0xFF047857).copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xFF047857),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mosque,
+                                        contentDescription = null,
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tawaf Khusus Lansia (7 Putaran)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF064E3B)
+                                )
+                                Text(
+                                    text = "Huruf besar, hitungan aman, dzikir singkat & tombol suara panduan",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF065F46),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Buka Tawaf Khusus Lansia",
+                                tint = Color(0xFF047857)
+                            )
+                        }
+                    }
                 }
 
                 if (!globalConfig.hidePrayerGuide) {

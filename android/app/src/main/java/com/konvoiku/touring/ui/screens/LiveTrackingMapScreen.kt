@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.provider.Settings
+import com.konvoiku.touring.util.AudioPriorityCoordinator
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
@@ -82,6 +83,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Mosque
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
@@ -192,6 +194,7 @@ import com.konvoiku.touring.model.UserRole
 import com.konvoiku.touring.model.VehicleType
 import com.konvoiku.touring.model.calculateDestinationEta
 import com.konvoiku.touring.ui.components.ConvoyAvatar
+import com.konvoiku.touring.ui.components.RoomQrCodeCard
 import com.konvoiku.touring.ui.components.TomTomConvoyMap
 import com.konvoiku.touring.ui.components.TomTomMapPin
 import com.konvoiku.touring.ui.components.TomTomMapStyle
@@ -356,10 +359,19 @@ fun LiveTrackingMapScreen(
     var showRadioServerUrlDialog by remember { mutableStateOf(false) }
     var radioServerUrlInput by remember(activeWebBaseUrl) { mutableStateOf(activeWebBaseUrl) }
 
-    val currentSosKey = remember(sosState.isActive, sosState.senderId, sosState.triggeredAtLabel) {
-        if (sosState.isActive) "${sosState.senderId}|${sosState.triggeredAtLabel}" else ""
+    var lastSeenChatCount by remember(activeRoom?.roomId) { mutableStateOf(messages.size) }
+    LaunchedEffect(showChatSheet, messages.size) {
+        if (showChatSheet) {
+            lastSeenChatCount = messages.size
+        }
     }
-    val showSosFlashOverlay = currentSosKey.isNotBlank() && currentSosKey != dismissedSosKey
+    val unreadChatCount = if (showChatSheet) 0 else (messages.size - lastSeenChatCount).coerceAtLeast(0)
+
+    val sosAlertForLeader = isEffectiveLeader && sosState.isActive
+    val currentSosKey = remember(sosAlertForLeader, sosState.senderId, sosState.triggeredAtLabel) {
+        if (sosAlertForLeader) "${sosState.senderId}|${sosState.triggeredAtLabel}" else ""
+    }
+    val showSosFlashOverlay = sosAlertForLeader && currentSosKey.isNotBlank() && currentSosKey != dismissedSosKey
 
     LaunchedEffect(currentSosKey, dismissedSosKey) {
         if (currentSosKey.isBlank()) {
@@ -678,16 +690,24 @@ fun LiveTrackingMapScreen(
         offRouteAlert.isOffRoute,
         missingPilgrimAlert.isTriggered,
         missingMemberIds.size,
-        sosState.isActive,
+        sosAlertForLeader,
         currentSosKey,
         routeConfig.soundAlertEnabled
     ) {
         if (routeConfig.soundAlertEnabled &&
-            (stragglerAlert.isTriggered || offRouteAlert.isOffRoute || missingPilgrimAlert.isTriggered || sosState.isActive)
+            (stragglerAlert.isTriggered || offRouteAlert.isOffRoute || missingPilgrimAlert.isTriggered || sosAlertForLeader)
         ) {
-            runCatching {
-                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
-                tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400)
+            val isSosUrgent = sosAlertForLeader || missingPilgrimAlert.isTriggered
+            val decision = AudioPriorityCoordinator.Shared.evaluateNotificationTone(
+                isSos = isSosUrgent,
+                isChatOnly = false
+            )
+            if (decision.shouldPlay) {
+                runCatching {
+                    val vol = (90 * decision.volumeMultiplier).toInt().coerceIn(20, 100)
+                    val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, vol)
+                    tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400)
+                }
             }
         }
     }
@@ -701,11 +721,18 @@ fun LiveTrackingMapScreen(
         ) {
             lastBeepedBroadcastId = activeBroadcast.id
             if (routeConfig.soundAlertEnabled) {
-                runCatching {
-                    val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 95)
-                    tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 260)
-                    delay(220L)
-                    tone.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
+                val decision = AudioPriorityCoordinator.Shared.evaluateNotificationTone(
+                    isSos = false,
+                    isChatOnly = false
+                )
+                if (decision.shouldPlay) {
+                    runCatching {
+                        val vol = (95 * decision.volumeMultiplier).toInt().coerceIn(20, 100)
+                        val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, vol)
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 260)
+                        delay(220L)
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
+                    }
                 }
             }
         }
@@ -1386,7 +1413,7 @@ fun LiveTrackingMapScreen(
                                     isSelected = member.id == focusedMember?.id,
                                     isOffRoute = member.offRouteMeters > routeConfig.offRouteToleranceMeters,
                                     isStraggler = stragglerAlert.isTriggered && stragglerAlert.trailingMember?.id == member.id,
-                                    isSosBeacon = member.conditionStatus == MemberConditionStatus.SOS || (sosState.isActive && sosState.senderId == member.id)
+                                    isSosBeacon = isEffectiveLeader && (member.conditionStatus == MemberConditionStatus.SOS || (sosState.isActive && sosState.senderId == member.id))
                                 )
                             )
                         }
@@ -1668,6 +1695,22 @@ fun LiveTrackingMapScreen(
                                     ) {
                                         Icon(Icons.Rounded.MenuBook, contentDescription = "Panduan Manasik", modifier = Modifier.size(13.dp))
                                         Text("Manasik", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onOpenManasik("tawaf_lansia") },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xEB065F46),
+                                    contentColor = Color.White,
+                                    shadowElevation = 3.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Mosque, contentDescription = "Tawaf Lansia", modifier = Modifier.size(13.dp))
+                                        Text("Tawaf Lansia", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -2029,7 +2072,7 @@ fun LiveTrackingMapScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                if (sosState.isActive || offRouteAlert.isOffRoute || stragglerAlert.isTriggered || missingPilgrimAlert.isTriggered || activeRoom?.leaderTroubleActive == true) {
+                                if (sosAlertForLeader || offRouteAlert.isOffRoute || stragglerAlert.isTriggered || missingPilgrimAlert.isTriggered || activeRoom?.leaderTroubleActive == true) {
                                     Box(
                                         modifier = Modifier
                                             .size(7.dp)
@@ -2262,7 +2305,18 @@ fun LiveTrackingMapScreen(
                                 contentDescription = "Buka Chat",
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text("Chat (${messages.size})", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(
+                                text = if (unreadChatCount > 0) "Chat (${messages.size}) · +$unreadChatCount" else "Chat (${messages.size})",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            if (unreadChatCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(Color(0xFFFDE68A), CircleShape)
+                                )
+                            }
                         }
                     }
 
@@ -2867,6 +2921,22 @@ fun LiveTrackingMapScreen(
                                                 Text("Kegiatan $myActivitiesDoneCount/$totalActivitiesCount", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                         }
+                                        if (!globalConfig.hideManasikGuide) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    showSideInfoDrawer = false
+                                                    onOpenManasik("tawaf_lansia")
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Color(0xFF047857).copy(alpha = 0.5f))
+                                            ) {
+                                                Icon(Icons.Rounded.Mosque, contentDescription = null, tint = Color(0xFF047857), modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Tawaf Khusus Lansia (7 Putaran)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF047857))
+                                            }
+                                        }
                                         if (!globalConfig.hidePrayerGuide) {
                                             OutlinedButton(
                                                 onClick = {
@@ -3243,8 +3313,8 @@ fun LiveTrackingMapScreen(
         }
         }
 
-        // 10-Second Full-Screen Flashing Red Screen & Large SOS Alert Directly on Navigation Screen
-        if (showSosFlashOverlay && sosState.isActive) {
+        // 10-Second Full-Screen Flashing Red Screen & Large SOS Alert (Mutawwif / Leader Only)
+        if (isEffectiveLeader && showSosFlashOverlay && sosState.isActive) {
             val flashTransition = rememberInfiniteTransition(label = "sosScreenFlash")
             val flashAlpha by flashTransition.animateFloat(
                 initialValue = 0.12f,
@@ -3523,6 +3593,7 @@ fun LiveTrackingMapScreen(
                             isPlaying = playingMessageId == msg.id,
                             onTogglePlay = { onToggleVoicePlay(msg.id) },
                             sosActive = sosState.isActive,
+                            viewerIsLeader = isEffectiveLeader,
                             onResolveSos = onResolveSos
                         )
                     }
@@ -3762,7 +3833,7 @@ fun LiveTrackingMapScreen(
             icon = { Icon(Icons.Rounded.Sos, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(32.dp)) },
             title = { Text("Kirim Sinyal Darurat SOS?", fontWeight = FontWeight.Bold) },
             text = {
-                Text("Sinyal bahaya dan koordinat lokasi Anda ($latStr, $lngStr) akan dikirimkan ke seluruh anggota rombongan safar.")
+                Text("Sinyal darurat dan koordinat lokasi Anda ($latStr, $lngStr) akan dikirimkan ke layar Mutawwif/Pembimbing serta dicatat di kolom chat rombongan.")
             },
             confirmButton = {
                 Button(
@@ -4018,6 +4089,16 @@ fun LiveTrackingMapScreen(
                             }
                         }
                     }
+
+                    RoomQrCodeCard(
+                        roomId = activeRoom.roomId,
+                        roomTitle = activeRoom.roomTitle,
+                        webBaseUrl = activeWebBaseUrl,
+                        roomPassword = activeRoom.roomPassword,
+                        isRoomCreator = isRoomCreator,
+                        compact = true,
+                        onFeedbackMessage = { msg -> copiedShareHint = msg }
+                    )
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -4640,7 +4721,7 @@ fun LiveTrackingMapScreen(
                         displayName = popupMember.fullName,
                         size = 44.dp,
                         borderColor = when {
-                            pmIsMissing || popupMember.conditionStatus == MemberConditionStatus.SOS -> Color(0xFFDC2626)
+                            pmIsMissing || (isEffectiveLeader && popupMember.conditionStatus == MemberConditionStatus.SOS) -> Color(0xFFDC2626)
                             popupMember.isCurrentUser -> MaterialTheme.colorScheme.secondary
                             else -> MaterialTheme.colorScheme.primary
                         }
@@ -4679,8 +4760,13 @@ fun LiveTrackingMapScreen(
                             modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            val popupDisplayStatus = if (!isEffectiveLeader && popupMember.conditionStatus == MemberConditionStatus.SOS) {
+                                MemberConditionStatus.AMAN
+                            } else {
+                                popupMember.conditionStatus
+                            }
                             Text(
-                                text = "Kondisi: ${popupMember.conditionStatus.label} · ${if (pmIsMissing) "Tidak Terdeteksi" else popupMember.connectionStatus.label}",
+                                text = "Kondisi: ${popupDisplayStatus.label} · ${if (pmIsMissing) "Tidak Terdeteksi" else popupMember.connectionStatus.label}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -5123,7 +5209,12 @@ private fun ParticipantExpandedRow(
     onRemoveMember: () -> Unit = {},
     onClick: () -> Unit
 ) {
-    val conditionColor = when (member.conditionStatus) {
+    val displayCondition = if (!viewerIsLeader && member.conditionStatus == MemberConditionStatus.SOS) {
+        MemberConditionStatus.AMAN
+    } else {
+        member.conditionStatus
+    }
+    val conditionColor = when (displayCondition) {
         MemberConditionStatus.AMAN -> Color(0xFF16A34A)
         MemberConditionStatus.ISTIRAHAT -> Color(0xFFD97706)
         MemberConditionStatus.MOGOK, MemberConditionStatus.SOS -> Color(0xFFDC2626)
@@ -5293,17 +5384,17 @@ private fun ParticipantExpandedRow(
             Column(horizontalAlignment = Alignment.End) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Icon(
-                        imageVector = when (member.conditionStatus) {
+                        imageVector = when (displayCondition) {
                             MemberConditionStatus.AMAN -> Icons.Rounded.CheckCircle
                             MemberConditionStatus.ISTIRAHAT -> Icons.Rounded.Coffee
                             MemberConditionStatus.MOGOK -> Icons.Rounded.Build
                             MemberConditionStatus.SOS -> Icons.Rounded.Sos
                         },
-                        contentDescription = member.conditionStatus.label,
+                        contentDescription = displayCondition.label,
                         tint = conditionColor,
                         modifier = Modifier.size(13.dp)
                     )
-                    Text(member.conditionStatus.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = conditionColor)
+                    Text(displayCondition.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = conditionColor)
                 }
                 Text(
                     text = "${member.mapPosition.speedKmh} km/j · ETA ${etaInfo.durationLabel}",
@@ -5414,6 +5505,7 @@ private fun MessengerChatBubble(
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     sosActive: Boolean = false,
+    viewerIsLeader: Boolean = false,
     onResolveSos: () -> Unit = {}
 ) {
     when (message.type) {
@@ -5428,51 +5520,96 @@ private fun MessengerChatBubble(
             }
         }
         ChatMessageType.SOS_ALERT -> {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFFFEF2F2),
-                border = BorderStroke(1.dp, Color(0xFFDC2626)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (!viewerIsLeader) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ConvoyAvatar(
-                        preset = avatarPreset,
-                        photoUri = avatarPhotoUri,
-                        displayName = message.senderName,
-                        size = 34.dp,
-                        borderColor = Color(0xFFDC2626)
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val vehicleLabel = if (message.senderVehicle.isNotBlank()) " (${message.senderVehicle})" else ""
-                        Text(
-                            text = "DARURAT SOS · ${message.senderName}$vehicleLabel · ${message.timestampLabel}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFF991B1B)
+                        ConvoyAvatar(
+                            preset = avatarPreset,
+                            photoUri = avatarPhotoUri,
+                            displayName = message.senderName,
+                            size = 34.dp,
+                            borderColor = Color(0xFF047857)
                         )
-                        Text(
-                            text = message.textContent,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF7F1D1D)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val vehicleLabel = if (message.senderVehicle.isNotBlank()) " (${message.senderVehicle})" else ""
+                            Text(
+                                text = "INFO KOORDINASI · ${message.senderName}$vehicleLabel · ${message.timestampLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFF065F46)
+                            )
+                            Text(
+                                text = message.textContent,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF1F3B2E)
+                            )
+                            Text(
+                                text = "Laporan telah diteruskan ke Mutawwif. Tetap tenang bersama rombongan.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF047857)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFEF2F2),
+                    border = BorderStroke(1.dp, Color(0xFFDC2626)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ConvoyAvatar(
+                            preset = avatarPreset,
+                            photoUri = avatarPhotoUri,
+                            displayName = message.senderName,
+                            size = 34.dp,
+                            borderColor = Color(0xFFDC2626)
                         )
-                        if (sosActive) {
-                            Button(
-                                onClick = onResolveSos,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFDC2626),
-                                    contentColor = Color.White
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text("Tandai SOS Selesai", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val vehicleLabel = if (message.senderVehicle.isNotBlank()) " (${message.senderVehicle})" else ""
+                            Text(
+                                text = "DARURAT SOS · ${message.senderName}$vehicleLabel · ${message.timestampLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFF991B1B)
+                            )
+                            Text(
+                                text = message.textContent,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF7F1D1D)
+                            )
+                            if (sosActive) {
+                                Button(
+                                    onClick = onResolveSos,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFDC2626),
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("Tandai SOS Selesai", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }

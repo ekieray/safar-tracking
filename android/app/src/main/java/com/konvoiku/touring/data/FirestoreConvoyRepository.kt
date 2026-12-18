@@ -1371,6 +1371,8 @@ class FirestoreConvoyRepository {
                         connectionStatus = runCatching {
                             ConnectionStatus.valueOf(doc.getString("connectionStatus") ?: "CONNECTED")
                         }.getOrDefault(ConnectionStatus.CONNECTED),
+                        batteryPercent = doc.getLong("batteryPercent")?.toInt()?.coerceIn(0, 100),
+                        batterySaver = doc.getBoolean("batterySaver") ?: false,
                         lastLocationText = doc.getString("lastLocationText") ?: "GPS Live",
                         lastUpdatedLabel = formatTimestamp(updatedTs, "Baru saja"),
                         convoyOrderRank = idx + 1,
@@ -2607,6 +2609,8 @@ class FirestoreConvoyRepository {
                                     connectionStatus = runCatching {
                                         ConnectionStatus.valueOf(mDoc.getString("connectionStatus") ?: "CONNECTED")
                                     }.getOrDefault(ConnectionStatus.CONNECTED),
+                                    batteryPercent = mDoc.getLong("batteryPercent")?.toInt()?.coerceIn(0, 100),
+                                    batterySaver = mDoc.getBoolean("batterySaver") ?: false,
                                     lastLocationText = mDoc.getString("lastLocationText") ?: "GPS Live",
                                     lastUpdatedLabel = formatTimestamp(mDoc.getTimestamp("updatedAt"), "Baru saja"),
                                     convoyOrderRank = idx + 1,
@@ -3316,27 +3320,38 @@ class FirestoreConvoyRepository {
         speedKmh: Int,
         heading: Int,
         accuracyMeters: Int,
-        routeProgress: Float
+        routeProgress: Float,
+        batteryPercent: Int? = null,
+        batterySaver: Boolean = false
     ): Result<Unit> {
         val db = getFirestore()
             ?: return Result.failure(IllegalStateException("Firestore tidak tersedia."))
         val cleanRoomId = normalizeRoomId(roomId)
+        val clampedAcc = accuracyMeters.coerceIn(0, 500_000)
+        val signalStatus = if (clampedAcc > 120) {
+            ConnectionStatus.WEAK_SIGNAL.name
+        } else {
+            ConnectionStatus.CONNECTED.name
+        }
+        val payload = hashMapOf<String, Any>(
+            "latitude" to latitude.coerceIn(-90.0, 90.0),
+            "longitude" to longitude.coerceIn(-180.0, 180.0),
+            "speedKmh" to speedKmh.coerceIn(0, 350),
+            "heading" to heading.coerceIn(0, 360),
+            "accuracyMeters" to clampedAcc,
+            "routeProgress" to routeProgress.toDouble().coerceIn(0.0, 1.0),
+            "lastLocationText" to "GPS Live (±${clampedAcc}m)",
+            "connectionStatus" to signalStatus,
+            "batterySaver" to batterySaver,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (batteryPercent != null && batteryPercent in 0..100) {
+            payload["batteryPercent"] = batteryPercent
+        }
         return runCatching {
             db.collection("rooms").document(cleanRoomId)
                 .collection("members").document(uid)
-                .update(
-                    mapOf(
-                        "latitude" to latitude.coerceIn(-90.0, 90.0),
-                        "longitude" to longitude.coerceIn(-180.0, 180.0),
-                        "speedKmh" to speedKmh.coerceIn(0, 350),
-                        "heading" to heading.coerceIn(0, 360),
-                        "accuracyMeters" to accuracyMeters.coerceIn(0, 500_000),
-                        "routeProgress" to routeProgress.toDouble().coerceIn(0.0, 1.0),
-                        "lastLocationText" to "GPS Live (±${accuracyMeters}m)",
-                        "connectionStatus" to ConnectionStatus.CONNECTED.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                .update(payload).await()
             Unit
         }
     }
@@ -4125,6 +4140,8 @@ class FirestoreConvoyRepository {
                             connectionStatus = runCatching {
                                 ConnectionStatus.valueOf(doc.getString("connectionStatus") ?: "CONNECTED")
                             }.getOrDefault(ConnectionStatus.CONNECTED),
+                            batteryPercent = doc.getLong("batteryPercent")?.toInt()?.coerceIn(0, 100),
+                            batterySaver = doc.getBoolean("batterySaver") ?: false,
                             lastLocationText = doc.getString("lastLocationText") ?: "GPS Aktif",
                             lastUpdatedLabel = formatTimestamp(updatedTs, "Baru saja"),
                             convoyOrderRank = 1,

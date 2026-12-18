@@ -172,6 +172,8 @@
         "routeProgress": { "type": "number" },
         "xFraction": { "type": "number" },
         "yFraction": { "type": "number" },
+        "batteryPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "batterySaver": { "type": "boolean" },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

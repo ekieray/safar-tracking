@@ -1,4 +1,9 @@
-import { AvatarPreset, ChatMessageType, MemberConditionStatus } from '../types/convoy';
+import {
+  AvatarPreset,
+  ChatMessageType,
+  ConnectionStatus,
+  MemberConditionStatus,
+} from '../types/convoy';
 import {
   publishMemberTelemetry,
   sendPriorityRoomBroadcast,
@@ -23,6 +28,9 @@ export interface QueuedTelemetryItem {
     yFraction: number;
     lastLocationText?: string;
     conditionStatus?: MemberConditionStatus;
+    connectionStatus?: ConnectionStatus;
+    batteryPercent?: number;
+    batterySaver?: boolean;
   };
 }
 

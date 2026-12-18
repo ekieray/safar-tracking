@@ -38,6 +38,7 @@ import { LoginView } from './components/screens/LoginView';
 import { RoleSelectionView } from './components/screens/RoleSelectionView';
 import type { UmrahBookingSectionTab } from './components/screens/UmrahBookingView';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { audioPriorityManager } from './utils/audioPriorityManager';
 
 const KotlinSourceExplorer = lazyWithRetry(
   () => import('./components/KotlinSourceExplorer').then((m) => ({ default: m.KotlinSourceExplorer })),
@@ -142,6 +143,7 @@ import {
 } from './firebase';
 import { useAlertDispatch } from './hooks/useAlertDispatch';
 import { useBackgroundKeepAlive } from './hooks/useBackgroundKeepAlive';
+import { useDeviceBattery } from './hooks/useDeviceBattery';
 import { LiveGpsFix, useDeviceGps } from './hooks/useDeviceGps';
 import { useManasikAndActivities } from './hooks/useManasikAndActivities';
 import { useVoiceNotes } from './hooks/useVoiceNotes';
@@ -366,7 +368,23 @@ export default function App() {
 
   const [activeRoom, setActiveRoom] = useState<TourRoom | null>(null);
   const [joinInput, setJoinInput] = useState(() => pendingInviteRoomId || '');
-  const [joinPassword, setJoinPassword] = useState('');
+  const [joinPassword, setJoinPassword] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mobile_auth') === 'google') return '';
+    const qPwd = (params.get('pwd') || params.get('password') || '').trim().slice(0, 32);
+    if (qPwd) {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('pwd');
+        cleanUrl.searchParams.delete('password');
+        window.history.replaceState({}, '', cleanUrl.toString());
+      } catch {
+        // Ignore history API issues
+      }
+    }
+    return qPwd;
+  });
   const [joinError, setJoinError] = useState<string | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [isSimulationRunning, setIsSimulationRunning] = useState(true);
@@ -425,7 +443,7 @@ export default function App() {
   );
   const [lastCompletedTrip, setLastCompletedTrip] = useState<TripHistoryRecord | null>(null);
   const [autoFinishNotice, setAutoFinishNotice] = useState<string | null>(null);
-  const [manasikInitialTab, setManasikInitialTab] = useState<'manasik' | 'doa' | 'activities'>('manasik');
+  const [manasikInitialTab, setManasikInitialTab] = useState<'manasik' | 'tawaf_lansia' | 'doa' | 'activities'>('manasik');
   const [myUmrahBookings, setMyUmrahBookings] = useState<UmrahBooking[]>([]);
   const [umrahBookingInitialTab, setUmrahBookingInitialTab] =
     useState<UmrahBookingSectionTab>('overview');
@@ -479,6 +497,7 @@ export default function App() {
   const expiredRoomHandledRef = useRef<string>('');
   const pendingFamilyRedemptionRef = useRef<{ code: string; name?: string } | null>(null);
   const recordedTrackRef = useRef<LatLngPoint[]>([]);
+  const { batteryPercentRef } = useDeviceBattery();
   const batterySaverModeRef = useRef<boolean>(batterySaverMode);
   batterySaverModeRef.current = batterySaverMode;
   const routeConfigRef = useRef<ConvoyRouteConfig>(routeConfig);
@@ -1126,12 +1145,21 @@ export default function App() {
         currentCfg.totalRouteMeters
       );
 
+      const liveConnectionStatus: ConnectionStatus =
+        fix.accuracyMeters > 120 ? 'WEAK_SIGNAL' : 'CONNECTED';
+      const currentBatteryPercent = batteryPercentRef.current;
+      const currentBatterySaver = batterySaverModeRef.current;
+
       // Update local self marker immediately for responsive UI
       const updatedMembers = currentRoom.members.map((m) =>
         m.isCurrentUser
           ? {
               ...m,
-              connectionStatus: 'CONNECTED' as ConnectionStatus,
+              connectionStatus: liveConnectionStatus,
+              ...(typeof currentBatteryPercent === 'number'
+                ? { batteryPercent: currentBatteryPercent }
+                : {}),
+              batterySaver: currentBatterySaver,
               lastLocationText: `GPS (${fix.latitude.toFixed(4)}, ${fix.longitude.toFixed(4)})`,
               lastUpdatedLabel: 'GPS Live',
               mapPosition: {
@@ -1155,7 +1183,7 @@ export default function App() {
         const movedMeters = prevPt
           ? haversineMeters(prevPt, { lat: fix.latitude, lng: fix.longitude })
           : 999;
-        const saverActive = batterySaverModeRef.current;
+        const saverActive = currentBatterySaver;
         const intervalThresholdMs = saverActive
           ? fix.speedKmh < 3
             ? 20_000
@@ -1179,6 +1207,11 @@ export default function App() {
             xFraction: Math.max(0.08, Math.min(0.92, geoEval.routeProgress)),
             yFraction: Math.max(0.08, Math.min(0.92, 1 - geoEval.routeProgress)),
             lastLocationText: `GPS Live (±${fix.accuracyMeters}m)`,
+            connectionStatus: liveConnectionStatus,
+            ...(typeof currentBatteryPercent === 'number'
+              ? { batteryPercent: currentBatteryPercent }
+              : {}),
+            batterySaver: saverActive,
           };
 
           if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1427,6 +1460,9 @@ export default function App() {
       onMessagesUpdate: (nextMsgs) => {
         const roomKey = activeRoomRef.current?.roomId || activeRoom.roomId;
         const myUid = authUserRef.current?.uid || '';
+        const curRoom = activeRoomRef.current;
+        const isLeaderNow =
+          curRoom && myUid ? isRoomEffectiveLeader(curRoom, myUid) : false;
         if (seededChatRoomIdRef.current !== roomKey) {
           seededChatRoomIdRef.current = roomKey;
           seenChatMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
@@ -1434,28 +1470,36 @@ export default function App() {
           const freshIncoming = nextMsgs.filter((msg) => {
             if (seenChatMessageIdsRef.current.has(msg.id)) return false;
             seenChatMessageIdsRef.current.add(msg.id);
-            const isChatKind = msg.type === 'TEXT' || msg.type === 'VOICE';
+            const isChatKind =
+              msg.type === 'TEXT' ||
+              msg.type === 'VOICE' ||
+              (!isLeaderNow && msg.type === 'SOS_ALERT');
             const isOtherSender = !msg.isFromCurrentUser && msg.senderId !== myUid;
             return isChatKind && isOtherSender;
           });
           const latest = freshIncoming[freshIncoming.length - 1];
           if (latest) {
+            const isCalmSosNotice = !isLeaderNow && latest.type === 'SOS_ALERT';
             const chatBody =
               latest.type === 'VOICE'
                 ? `Mengirim pesan suara (${Math.max(1, latest.voiceDurationSec ?? 1)} dtk)`
-                : latest.textContent;
+                : isCalmSosNotice
+                  ? `Info koordinasi di kolom chat (${latest.timestampLabel || currentClock()}). Sedang ditindaklanjuti Mutawwif.`
+                  : latest.textContent;
             const chatOpen = isChatSheetOpenRef.current;
             dispatchIncomingAlertRef.current(
               {
                 id: `chat-${latest.id}`,
                 type: 'CHAT',
-                title: `Pesan dari ${latest.senderName}`,
+                title: isCalmSosNotice
+                  ? `Notif Chat · ${latest.senderName}`
+                  : `Pesan dari ${latest.senderName}`,
                 senderLabel: latest.senderName,
                 body: chatBody,
                 timeLabel: latest.timestampLabel || currentClock(),
                 roomId: roomKey,
               },
-              { showPopup: !chatOpen, showFloating: !chatOpen }
+              { showPopup: isCalmSosNotice ? false : !chatOpen, showFloating: !chatOpen }
             );
           }
         }
@@ -2100,29 +2144,14 @@ export default function App() {
     lastAlertedMissingIdsRef.current = sig;
 
     if (routeConfigRef.current.soundAlertEnabled) {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext })
-            .webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          [0, 0.22].forEach((offset) => {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'sawtooth';
-            osc.frequency.setValueAtTime(660, ctx.currentTime + offset);
-            gain.gain.setValueAtTime(0.08, ctx.currentTime + offset);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.18);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(ctx.currentTime + offset);
-            osc.stop(ctx.currentTime + offset + 0.18);
-          });
-        }
-      } catch {
-        // Ignore AudioContext restriction
-      }
+      audioPriorityManager.playCoordinatedTone({
+        priority: 'SOS_ALERT',
+        holdMs: 1100,
+        notes: [
+          { offsetSec: 0, freqHz: 660, durationSec: 0.18, wave: 'sawtooth', gain: 0.08 },
+          { offsetSec: 0.22, freqHz: 660, durationSec: 0.18, wave: 'sawtooth', gain: 0.08 },
+        ],
+      });
     }
 
     if (
@@ -5246,6 +5275,10 @@ export default function App() {
                           setManasikInitialTab('manasik');
                           navigateTo('manasik_guide', 1);
                         }}
+                        onOpenTawafLansia={() => {
+                          setManasikInitialTab('tawaf_lansia');
+                          navigateTo('manasik_guide', 1);
+                        }}
                         onOpenPrayerGuide={() => {
                           setManasikInitialTab('doa');
                           navigateTo('manasik_guide', 1);
@@ -5438,6 +5471,13 @@ export default function App() {
                         }}
                         onPasswordChange={(val) => {
                           setJoinPassword(val);
+                          setJoinError(null);
+                        }}
+                        onQrScanned={(scannedRoomId, scannedPassword) => {
+                          setJoinInput(scannedRoomId);
+                          if (scannedPassword) {
+                            setJoinPassword(scannedPassword);
+                          }
                           setJoinError(null);
                         }}
                         onJoinSubmit={handleJoinSubmit}

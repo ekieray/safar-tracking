@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { audioPriorityManager } from '../utils/audioPriorityManager';
 
 export type RadioRole = 'transmitter' | 'receiver';
 
@@ -269,6 +270,7 @@ export function useLiveRadio({
 
   // Receiver jitter ring-buffer & native-rate playback refs
   const rxAudioCtxRef = useRef<AudioContext | null>(null);
+  const rxMasterGainRef = useRef<GainNode | null>(null);
   const rxNodesRef = useRef<AudioNode[]>([]);
   const rxProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const rxRingRef = useRef<Float32Array>(new Float32Array(RX_RING_CAPACITY));
@@ -369,6 +371,7 @@ export function useLiveRadio({
       }
     }
     rxNodesRef.current = [];
+    rxMasterGainRef.current = null;
     if (rxAudioCtxRef.current) {
       try {
         void rxAudioCtxRef.current.close();
@@ -846,11 +849,50 @@ export function useLiveRadio({
       }
     };
 
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = audioPriorityManager.computeRadioRxDuckGain();
+    rxMasterGainRef.current = masterGain;
+
     processor.connect(rxHighpass);
     rxHighpass.connect(rxLowpass);
-    rxLowpass.connect(ctx.destination);
-    rxNodesRef.current = [rxHighpass, rxLowpass];
+    rxLowpass.connect(masterGain);
+    masterGain.connect(ctx.destination);
+    rxNodesRef.current = [rxHighpass, rxLowpass, masterGain];
   }, [stopReceiverAudio]);
+
+  useEffect(() => {
+    return audioPriorityManager.registerRadioDuckHandler((gain) => {
+      const ctx = rxAudioCtxRef.current;
+      const gainNode = rxMasterGainRef.current;
+      if (!ctx || !gainNode) return;
+      try {
+        gainNode.gain.setTargetAtTime(gain, ctx.currentTime, 0.025);
+      } catch {
+        gainNode.gain.value = gain;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    audioPriorityManager.updateRadioState({
+      isOn: isRadioOn,
+      role,
+      isSpeakingOrReceiving:
+        role === 'transmitter'
+          ? isTransmitterSpeaking
+          : isReceivingAudio || isRemoteSpeaking,
+    });
+  }, [isRadioOn, role, isTransmitterSpeaking, isReceivingAudio, isRemoteSpeaking]);
+
+  useEffect(() => {
+    return () => {
+      audioPriorityManager.updateRadioState({
+        isOn: false,
+        role: 'receiver',
+        isSpeakingOrReceiving: false,
+      });
+    };
+  }, []);
 
   const toggleRadio = useCallback(async () => {
     if (!roomIdRef.current) return;

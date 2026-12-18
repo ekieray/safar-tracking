@@ -543,6 +543,11 @@ export function subscribeToFamilyMonitor(
         avatarPreset: (d.avatarPreset || 'HELMET_TOURING') as AvatarPreset,
         conditionStatus: (d.conditionStatus || 'AMAN') as MemberConditionStatus,
         connectionStatus: (d.connectionStatus || 'CONNECTED') as ConnectionStatus,
+        batteryPercent:
+          typeof d.batteryPercent === 'number' && Number.isFinite(d.batteryPercent)
+            ? Math.max(0, Math.min(100, Math.round(d.batteryPercent)))
+            : undefined,
+        batterySaver: typeof d.batterySaver === 'boolean' ? d.batterySaver : undefined,
         lastLocationText: String(d.lastLocationText || 'GPS Aktif'),
         lastUpdatedLabel: toClockLabel(d.updatedAt, 'Baru saja'),
         lastUpdatedMs: toMillis(d.updatedAt),

@@ -4,6 +4,7 @@ import { User } from 'firebase/auth';
 import { sendRoomMessage } from '../services/convoySyncService';
 import { RoomMessage, TourRoom, VehicleProfile } from '../types/convoy';
 import { currentClock } from '../utils/convoyHelpers';
+import { audioPriorityManager } from '../utils/audioPriorityManager';
 
 interface UseVoiceNotesOptions {
   activeRoom: TourRoom | null;
@@ -69,6 +70,7 @@ export function useVoiceNotes({
       audioPlayerRef.current = null;
     }
     setPlayingMessageId(null);
+    audioPriorityManager.releaseVoiceChat('play');
   }, []);
 
   const resetVoiceRecording = useCallback(() => {
@@ -79,15 +81,46 @@ export function useVoiceNotes({
     setIsRecordingVoice(false);
     setRecordingSeconds(0);
     setVoiceStatusMessage(null);
+    audioPriorityManager.releaseVoiceChat();
   }, [stopPlayback]);
 
   useEffect(() => {
+    const unregister = audioPriorityManager.registerVoiceChatHandlers({
+      onStopPlayback: (reason) => {
+        stopPlayback();
+        showVoiceStatus(
+          reason === 'SOS_ALERT'
+            ? 'Pemutaran pesan suara dijeda demi Peringatan SOS Darurat.'
+            : 'Pemutaran pesan suara dijeda karena Radio Live sedang aktif.'
+        );
+      },
+      onStopRecord: (reason) => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {
+            setIsRecordingVoice(false);
+            setRecordingSeconds(0);
+          }
+        } else {
+          setIsRecordingVoice(false);
+          setRecordingSeconds(0);
+        }
+        showVoiceStatus(
+          reason === 'SOS_ALERT'
+            ? 'Rekaman suara dihentikan demi Peringatan SOS Darurat.'
+            : 'Rekaman suara dihentikan karena Radio Live aktif.'
+        );
+      },
+    });
     return () => {
+      unregister();
+      audioPriorityManager.releaseVoiceChat();
       if (playbackTimeoutRef.current) clearTimeout(playbackTimeoutRef.current);
       if (voiceErrorTimerRef.current) clearTimeout(voiceErrorTimerRef.current);
       if (audioPlayerRef.current) audioPlayerRef.current.pause();
     };
-  }, []);
+  }, [showVoiceStatus, stopPlayback]);
 
   const blobToAudioDataUrl = (blob: Blob): Promise<string | undefined> =>
     new Promise((resolve) => {
@@ -177,6 +210,14 @@ export function useVoiceNotes({
       return;
     }
 
+    const audioLock = audioPriorityManager.acquireVoiceChat('record');
+    if (!audioLock.allowed) {
+      showVoiceStatus(
+        audioLock.reasonMessage || 'Audio prioritas lebih tinggi sedang aktif.'
+      );
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const preferredTypes = [
@@ -210,6 +251,7 @@ export function useVoiceNotes({
         }
       };
       recorder.onstop = async () => {
+        audioPriorityManager.releaseVoiceChat('record');
         stream.getTracks().forEach((t) => t.stop());
         const elapsedSec = Math.max(
           1,
@@ -249,6 +291,7 @@ export function useVoiceNotes({
       mediaRecorderRef.current = recorder;
       recorder.start(250);
     } catch {
+      audioPriorityManager.releaseVoiceChat('record');
       mediaRecorderRef.current = null;
       setIsRecordingVoice(false);
       setRecordingSeconds(0);
@@ -267,20 +310,22 @@ export function useVoiceNotes({
       try {
         mediaRecorderRef.current.stop();
       } catch {
+        audioPriorityManager.releaseVoiceChat('record');
         setIsRecordingVoice(false);
         setRecordingSeconds(0);
       }
     } else {
+      audioPriorityManager.releaseVoiceChat('record');
       setIsRecordingVoice(false);
       setRecordingSeconds(0);
     }
   };
 
   const handleToggleVoicePlay = (msg: RoomMessage) => {
+    const isTogglingOff = playingMessageId === msg.id;
     stopPlayback();
 
-    if (playingMessageId === msg.id) {
-      setPlayingMessageId(null);
+    if (isTogglingOff) {
       return;
     }
 
@@ -290,21 +335,32 @@ export function useVoiceNotes({
       return;
     }
 
+    const audioLock = audioPriorityManager.acquireVoiceChat('play');
+    if (!audioLock.allowed) {
+      showVoiceStatus(
+        audioLock.reasonMessage || 'Audio prioritas lebih tinggi sedang aktif.'
+      );
+      return;
+    }
+
     setPlayingMessageId(msg.id);
     const audio = new Audio(msg.voiceAudioUrl);
     audioPlayerRef.current = audio;
     audio.onended = () => {
       setPlayingMessageId(null);
       audioPlayerRef.current = null;
+      audioPriorityManager.releaseVoiceChat('play');
     };
     audio.onerror = () => {
       setPlayingMessageId(null);
       audioPlayerRef.current = null;
+      audioPriorityManager.releaseVoiceChat('play');
       showVoiceStatus('Gagal memutar rekaman suara. Format audio tidak didukung browser.');
     };
     audio.play().catch(() => {
       setPlayingMessageId(null);
       audioPlayerRef.current = null;
+      audioPriorityManager.releaseVoiceChat('play');
       showVoiceStatus('Browser memblokir pemutaran audio otomatis. Ketuk tombol putar lagi.');
     });
   };
