@@ -26,7 +26,7 @@ class RoomQrUtilsTest {
             roomPassword = "Umrah 2026!",
             includePassword = true
         )
-        assertEquals("https://app.safar.id/?room=UMR-9A2K&pwd=Umrah%202026!", url)
+        assertEquals("https://app.safar.id/?room=UMR-9A2K&pwd=Umrah%202026%21", url)
 
         val parsed = RoomQrUtils.parseRoomQrInput(url)
         assertEquals(ParsedRoomQrPayload("UMR-9A2K", "Umrah 2026!"), parsed)
