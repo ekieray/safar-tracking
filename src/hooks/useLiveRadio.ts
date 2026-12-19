@@ -1,5 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { audioPriorityManager } from '../utils/audioPriorityManager';
+import {
+  RADIO_BASE_RECONNECT_MS,
+  RADIO_CHANNELS,
+  RADIO_FLAG_BURST_START,
+  RADIO_MAX_BUFFER_MS,
+  RADIO_MAX_FRAME_AGE_MS,
+  RADIO_MAX_RECONNECT_MS,
+  RADIO_OPUS_BITRATE_BPS,
+  RADIO_OPUS_FRAME_SAMPLES,
+  RADIO_PING_INTERVAL_MS,
+  RADIO_PONG_TIMEOUT_MS,
+  RADIO_PREBUFFER_MS,
+  RADIO_SAMPLE_RATE,
+  RADIO_ULAW_CHUNK_SAMPLES,
+  RadioCodec,
+  StaleFrameDetector,
+  buildOpusHeadBytes,
+  decodeRadioAudioFrame,
+  encodeRadioAudioFrame,
+} from '../utils/radioProtocol';
 
 export type RadioRole = 'transmitter' | 'receiver';
 
@@ -104,21 +124,138 @@ export interface LiveRadioHookState {
   listenerCount: number;
   isReceivingAudio: boolean;
   radioStatusMessage: string | null;
+  activeCodec?: RadioCodec;
   toggleRadio: () => Promise<void>;
   turnOffRadio: () => void;
 }
 
-const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = 800; // 50 ms @ 16 kHz = 800 bytes u-law (low latency, smooth jitter recovery)
+// Minimal WebCodecs interfaces for portable TypeScript compilation
+interface WcEncodedAudioChunk {
+  byteLength: number;
+  copyTo(destination: BufferSource): void;
+}
+
+interface WcAudioData {
+  numberOfFrames: number;
+  copyTo(destination: BufferSource, options: { planeIndex: number; format?: string }): void;
+  close(): void;
+}
+
+interface WcAudioEncoder {
+  state: string;
+  configure(config: Record<string, unknown>): void;
+  encode(data: WcAudioData): void;
+  flush(): Promise<void>;
+  close(): void;
+}
+
+interface WcAudioDecoder {
+  state: string;
+  configure(config: Record<string, unknown>): void;
+  decode(chunk: WcEncodedAudioChunk): void;
+  close(): void;
+}
+
+interface WcConstructors {
+  AudioEncoder?: {
+    new (init: {
+      output: (chunk: WcEncodedAudioChunk) => void;
+      error: (err: unknown) => void;
+    }): WcAudioEncoder;
+    isConfigSupported(config: Record<string, unknown>): Promise<{ supported?: boolean }>;
+  };
+  AudioDecoder?: {
+    new (init: {
+      output: (data: WcAudioData) => void;
+      error: (err: unknown) => void;
+    }): WcAudioDecoder;
+    isConfigSupported(config: Record<string, unknown>): Promise<{ supported?: boolean }>;
+  };
+  AudioData?: new (init: {
+    format: string;
+    sampleRate: number;
+    numberOfFrames: number;
+    numberOfChannels: number;
+    timestamp: number;
+    data: Float32Array;
+  }) => WcAudioData;
+  EncodedAudioChunk?: new (init: {
+    type: 'key' | 'delta';
+    timestamp: number;
+    duration?: number;
+    data: Uint8Array;
+  }) => WcEncodedAudioChunk;
+}
+
+function getWebCodecs(): WcConstructors {
+  if (typeof globalThis === 'undefined') return {};
+  return globalThis as unknown as WcConstructors;
+}
+
+async function probeOpusSupport(): Promise<{ canEncode: boolean; canDecode: boolean }> {
+  const wc = getWebCodecs();
+  let canEncode = false;
+  let canDecode = false;
+  if (wc.AudioEncoder?.isConfigSupported && wc.AudioData) {
+    try {
+      const res = await wc.AudioEncoder.isConfigSupported({
+        codec: 'opus',
+        sampleRate: RADIO_SAMPLE_RATE,
+        numberOfChannels: RADIO_CHANNELS,
+        bitrate: RADIO_OPUS_BITRATE_BPS,
+        opus: {
+          frameDuration: 20_000, // 20 ms
+          application: 'voip',
+        },
+      });
+      canEncode = Boolean(res.supported);
+    } catch {
+      try {
+        const res = await wc.AudioEncoder.isConfigSupported({
+          codec: 'opus',
+          sampleRate: RADIO_SAMPLE_RATE,
+          numberOfChannels: RADIO_CHANNELS,
+          bitrate: RADIO_OPUS_BITRATE_BPS,
+        });
+        canEncode = Boolean(res.supported);
+      } catch {
+        canEncode = false;
+      }
+    }
+  }
+  if (wc.AudioDecoder?.isConfigSupported && wc.EncodedAudioChunk) {
+    const opusHead = buildOpusHeadBytes(RADIO_SAMPLE_RATE, RADIO_CHANNELS);
+    try {
+      const res = await wc.AudioDecoder.isConfigSupported({
+        codec: 'opus',
+        sampleRate: RADIO_SAMPLE_RATE,
+        numberOfChannels: RADIO_CHANNELS,
+        description: opusHead,
+      });
+      canDecode = Boolean(res.supported);
+    } catch {
+      try {
+        const res = await wc.AudioDecoder.isConfigSupported({
+          codec: 'opus',
+          sampleRate: RADIO_SAMPLE_RATE,
+          numberOfChannels: RADIO_CHANNELS,
+        });
+        canDecode = Boolean(res.supported);
+      } catch {
+        canDecode = false;
+      }
+    }
+  }
+  return { canEncode, canDecode };
+}
+
+const TARGET_SAMPLE_RATE = RADIO_SAMPLE_RATE;
 const SPEECH_RMS_THRESHOLD = 0.016;
 const SPEECH_HOLD_MS = 600;
-const PING_INTERVAL_MS = 45_000;
-const BASE_RECONNECT_MS = 2_500;
-const MAX_RECONNECT_MS = 30_000;
 
-const RX_RING_CAPACITY = 16000; // 1.0 s ring buffer @ 16 kHz
-const RX_PREBUFFER_SAMPLES = 1920; // 120 ms jitter cushion before playback starts
-const RX_MAX_BUFFER_SAMPLES = 5600; // 350 ms latency cap
+const RX_RING_CAPACITY = TARGET_SAMPLE_RATE; // 1.0 s ring buffer @ 16 kHz
+const RX_PREBUFFER_SAMPLES = Math.round((TARGET_SAMPLE_RATE * RADIO_PREBUFFER_MS) / 1000); // 120 ms
+const RX_MAX_BUFFER_SAMPLES = Math.round((TARGET_SAMPLE_RATE * RADIO_MAX_BUFFER_MS) / 1000); // 700 ms hard cap
 
 const ULAW_BIAS = 0x84;
 const ULAW_CLIP = 32635;
@@ -238,6 +375,7 @@ export function useLiveRadio({
   const [listenerCount, setListenerCount] = useState(0);
   const [isReceivingAudio, setIsReceivingAudio] = useState(false);
   const [radioStatusMessage, setRadioStatusMessage] = useState<string | null>(null);
+  const [activeCodec, setActiveCodec] = useState<RadioCodec>('ulaw16');
   const [storedServerUrl, setStoredServerUrl] = useState<string>(() =>
     getStoredRadioServerUrl()
   );
@@ -246,6 +384,7 @@ export function useLiveRadio({
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const pingTimerRef = useRef<number | null>(null);
+  const pongTimeoutRef = useRef<number | null>(null);
   const audioActivityTimerRef = useRef<number | null>(null);
   const txSpeakingTimerRef = useRef<number | null>(null);
 
@@ -255,6 +394,22 @@ export function useLiveRadio({
   const roomIdRef = useRef<string | null>(roomId);
   const userNameRef = useRef(userName);
   const clientIdRef = useRef(clientId);
+
+  // Codec negotiation & Opus WebCodecs state
+  const opusSupportRef = useRef<{ canEncode: boolean; canDecode: boolean }>({
+    canEncode: false,
+    canDecode: false,
+  });
+  const recommendedCodecRef = useRef<RadioCodec>('opus16');
+  const txActiveCodecRef = useRef<RadioCodec>('ulaw16');
+  const txSeqRef = useRef<number>(0);
+  const txNeedsBurstFlagRef = useRef<boolean>(true);
+  const txOpusEncoderRef = useRef<WcAudioEncoder | null>(null);
+  const txOpusTimestampUsRef = useRef<number>(0);
+  const txFloatBufferRef = useRef<number[]>([]);
+  const rxOpusDecoderRef = useRef<WcAudioDecoder | null>(null);
+  const rxOpusTimestampUsRef = useRef<number>(0);
+  const rxStaleDetectorRef = useRef<StaleFrameDetector>(new StaleFrameDetector());
 
   // Transmitter audio capture & DSP refs (never persisted)
   const txStreamRef = useRef<MediaStream | null>(null);
@@ -286,13 +441,245 @@ export function useLiveRadio({
   userNameRef.current = userName;
   clientIdRef.current = clientId;
 
+  const getSupportedCodecs = useCallback((): RadioCodec[] => {
+    const sup = opusSupportRef.current;
+    if (roleRef.current === 'transmitter' ? sup.canEncode : sup.canDecode) {
+      return ['opus16', 'ulaw16'];
+    }
+    return ['ulaw16'];
+  }, []);
+
+  const resolveDesiredTxCodec = useCallback((): RadioCodec => {
+    if (opusSupportRef.current.canEncode && recommendedCodecRef.current === 'opus16') {
+      return 'opus16';
+    }
+    return 'ulaw16';
+  }, []);
+
+  const sendJoinFrame = useCallback(
+    (ws: WebSocket | null) => {
+      const activeRoomId = roomIdRef.current?.trim();
+      if (!ws || ws.readyState !== WebSocket.OPEN || !activeRoomId) return;
+      const supported = getSupportedCodecs();
+      const chosenCodec: RadioCodec =
+        roleRef.current === 'transmitter'
+          ? resolveDesiredTxCodec()
+          : supported.includes('opus16')
+            ? 'opus16'
+            : 'ulaw16';
+      txActiveCodecRef.current = chosenCodec;
+      setActiveCodec(chosenCodec);
+      ws.send(
+        JSON.stringify({
+          type: 'radio:join',
+          roomId: activeRoomId,
+          clientId: clientIdRef.current,
+          userName: userNameRef.current,
+          role: roleRef.current,
+          enabled: isRadioOnRef.current,
+          codec: chosenCodec,
+          supportedCodecs: supported,
+        })
+      );
+    },
+    [getSupportedCodecs, resolveDesiredTxCodec]
+  );
+
+  // Probe WebCodecs Opus capability once on mount
+  useEffect(() => {
+    let active = true;
+    void probeOpusSupport().then((result) => {
+      if (!active) return;
+      opusSupportRef.current = result;
+      const nextPreferred: RadioCodec =
+        roleRef.current === 'transmitter'
+          ? result.canEncode
+            ? 'opus16'
+            : 'ulaw16'
+          : result.canDecode
+            ? 'opus16'
+            : 'ulaw16';
+      txActiveCodecRef.current = nextPreferred;
+      setActiveCodec(nextPreferred);
+      sendJoinFrame(wsRef.current);
+    });
+    return () => {
+      active = false;
+    };
+  }, [sendJoinFrame]);
+
+  const closeTxOpusEncoder = useCallback(() => {
+    if (txOpusEncoderRef.current) {
+      try {
+        txOpusEncoderRef.current.close();
+      } catch {
+        // Ignore close errors
+      }
+      txOpusEncoderRef.current = null;
+    }
+    txFloatBufferRef.current = [];
+    txOpusTimestampUsRef.current = 0;
+  }, []);
+
+  const closeRxOpusDecoder = useCallback(() => {
+    if (rxOpusDecoderRef.current) {
+      try {
+        rxOpusDecoderRef.current.close();
+      } catch {
+        // Ignore close errors
+      }
+      rxOpusDecoderRef.current = null;
+    }
+    rxOpusTimestampUsRef.current = 0;
+  }, []);
+
+  const ensureTxOpusEncoder = useCallback((): WcAudioEncoder | null => {
+    if (!opusSupportRef.current.canEncode) return null;
+    if (txOpusEncoderRef.current && txOpusEncoderRef.current.state === 'configured') {
+      return txOpusEncoderRef.current;
+    }
+    const wc = getWebCodecs();
+    if (!wc.AudioEncoder) return null;
+    try {
+      const encoder = new wc.AudioEncoder({
+        output: (chunk: WcEncodedAudioChunk) => {
+          const ws = wsRef.current;
+          if (!isRadioOnRef.current || !ws || ws.readyState !== WebSocket.OPEN) return;
+          if (chunk.byteLength <= 0 || chunk.byteLength > 2_048) return;
+          const payload = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(payload);
+          const flags = txNeedsBurstFlagRef.current ? RADIO_FLAG_BURST_START : 0;
+          txNeedsBurstFlagRef.current = false;
+          const seq = txSeqRef.current;
+          txSeqRef.current = (seq + 1) & 0xffff;
+          const framed = encodeRadioAudioFrame('opus16', payload, seq, Date.now(), flags);
+          // Avoid sending into a heavily backed-up WebSocket (> ~800 ms)
+          if (ws.bufferedAmount <= 4_096) {
+            ws.send(framed.buffer);
+          }
+        },
+        error: () => {
+          // Graceful runtime fallback to G.711 u-law
+          opusSupportRef.current = { ...opusSupportRef.current, canEncode: false };
+          closeTxOpusEncoder();
+          txActiveCodecRef.current = 'ulaw16';
+          setActiveCodec('ulaw16');
+          sendJoinFrame(wsRef.current);
+        },
+      });
+      encoder.configure({
+        codec: 'opus',
+        sampleRate: RADIO_SAMPLE_RATE,
+        numberOfChannels: RADIO_CHANNELS,
+        bitrate: RADIO_OPUS_BITRATE_BPS,
+        opus: {
+          frameDuration: 20_000,
+          application: 'voip',
+        },
+      });
+      txOpusEncoderRef.current = encoder;
+      return encoder;
+    } catch {
+      opusSupportRef.current = { ...opusSupportRef.current, canEncode: false };
+      txActiveCodecRef.current = 'ulaw16';
+      setActiveCodec('ulaw16');
+      return null;
+    }
+  }, [closeTxOpusEncoder, sendJoinFrame]);
+
+  const pushDecodedFloatSamples = useCallback((samples: Float32Array, sampleCount: number) => {
+    const ctx = rxAudioCtxRef.current;
+    if (!ctx || sampleCount <= 0) return;
+
+    const ring = rxRingRef.current;
+    let writePos = rxWritePosRef.current;
+    let sumSq = 0;
+
+    for (let i = 0; i < sampleCount; i++) {
+      const val = samples[i];
+      ring[writePos] = val;
+      writePos = (writePos + 1) % RX_RING_CAPACITY;
+      sumSq += val * val;
+    }
+    rxWritePosRef.current = writePos;
+
+    let buffered = rxBufferedCountRef.current + sampleCount;
+    if (buffered > RX_MAX_BUFFER_SAMPLES) {
+      // Strict 700 ms latency cap: trim oldest stale audio cleanly
+      const drop = buffered - RX_PREBUFFER_SAMPLES;
+      rxReadPosRef.current = (rxReadPosRef.current + drop) % RX_RING_CAPACITY;
+      buffered = RX_PREBUFFER_SAMPLES;
+    }
+    rxBufferedCountRef.current = buffered;
+
+    if (rxBufferingRef.current && buffered >= RX_PREBUFFER_SAMPLES) {
+      rxBufferingRef.current = false;
+      rxFadeInSamplesRef.current = Math.max(1, Math.round(ctx.sampleRate * 0.006));
+    }
+
+    const rms = Math.sqrt(sumSq / sampleCount);
+    if (rms >= SPEECH_RMS_THRESHOLD) {
+      setIsReceivingAudio(true);
+      if (audioActivityTimerRef.current) {
+        window.clearTimeout(audioActivityTimerRef.current);
+      }
+      audioActivityTimerRef.current = window.setTimeout(() => {
+        setIsReceivingAudio(false);
+      }, SPEECH_HOLD_MS);
+    }
+  }, []);
+
+  const ensureRxOpusDecoder = useCallback((): WcAudioDecoder | null => {
+    if (!opusSupportRef.current.canDecode) return null;
+    if (rxOpusDecoderRef.current && rxOpusDecoderRef.current.state === 'configured') {
+      return rxOpusDecoderRef.current;
+    }
+    const wc = getWebCodecs();
+    if (!wc.AudioDecoder || !wc.EncodedAudioChunk) return null;
+    try {
+      const decoder = new wc.AudioDecoder({
+        output: (audioData: WcAudioData) => {
+          try {
+            if (!isRadioOnRef.current || roleRef.current !== 'receiver') return;
+            const frames = audioData.numberOfFrames;
+            if (frames > 0) {
+              const floats = new Float32Array(frames);
+              audioData.copyTo(floats, { planeIndex: 0, format: 'f32-planar' });
+              pushDecodedFloatSamples(floats, frames);
+            }
+          } finally {
+            audioData.close();
+          }
+        },
+        error: () => {
+          closeRxOpusDecoder();
+        },
+      });
+      decoder.configure({
+        codec: 'opus',
+        sampleRate: RADIO_SAMPLE_RATE,
+        numberOfChannels: RADIO_CHANNELS,
+        description: buildOpusHeadBytes(RADIO_SAMPLE_RATE, RADIO_CHANNELS),
+      });
+      rxOpusDecoderRef.current = decoder;
+      return decoder;
+    } catch {
+      opusSupportRef.current = { ...opusSupportRef.current, canDecode: false };
+      sendJoinFrame(wsRef.current);
+      return null;
+    }
+  }, [closeRxOpusDecoder, pushDecodedFloatSamples, sendJoinFrame]);
+
   const stopTransmitterAudio = useCallback(() => {
+    closeTxOpusEncoder();
     txSampleBufferRef.current = [];
+    txFloatBufferRef.current = [];
     txTailRef.current = new Float32Array(0);
     txPhaseRef.current = 0;
     txDcPrevXRef.current = 0;
     txDcPrevYRef.current = 0;
     txFadeInRemainingRef.current = 0;
+    txNeedsBurstFlagRef.current = true;
     if (txSpeakingTimerRef.current) {
       window.clearTimeout(txSpeakingTimerRef.current);
       txSpeakingTimerRef.current = null;
@@ -340,9 +727,11 @@ export function useLiveRadio({
       }
       txAudioCtxRef.current = null;
     }
-  }, []);
+  }, [closeTxOpusEncoder]);
 
   const stopReceiverAudio = useCallback(() => {
+    closeRxOpusDecoder();
+    rxStaleDetectorRef.current.reset();
     rxWritePosRef.current = 0;
     rxReadPosRef.current = 0;
     rxBufferedCountRef.current = 0;
@@ -380,73 +769,71 @@ export function useLiveRadio({
       }
       rxAudioCtxRef.current = null;
     }
-  }, []);
+  }, [closeRxOpusDecoder]);
 
-  const sendJoinFrame = useCallback((ws: WebSocket | null) => {
-    const activeRoomId = roomIdRef.current?.trim();
-    if (!ws || ws.readyState !== WebSocket.OPEN || !activeRoomId) return;
-    ws.send(
-      JSON.stringify({
-        type: 'radio:join',
-        roomId: activeRoomId,
-        clientId: clientIdRef.current,
-        userName: userNameRef.current,
-        role: roleRef.current,
-        enabled: isRadioOnRef.current,
-        codec: 'ulaw16',
-      })
-    );
-  }, []);
-
-  const playIncomingAudioFrame = useCallback((buffer: ArrayBuffer) => {
-    if (!isRadioOnRef.current || roleRef.current !== 'receiver') return;
-    const ctx = rxAudioCtxRef.current;
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-
-    const u8 = new Uint8Array(buffer);
-    if (u8.length === 0) return;
-
-    const ring = rxRingRef.current;
-    let writePos = rxWritePosRef.current;
-    let sumSq = 0;
-
-    for (let i = 0; i < u8.length; i++) {
-      const val = ULAW_TO_FLOAT32[u8[i]];
-      ring[writePos] = val;
-      writePos = (writePos + 1) % RX_RING_CAPACITY;
-      sumSq += val * val;
-    }
-    rxWritePosRef.current = writePos;
-
-    let buffered = rxBufferedCountRef.current + u8.length;
-    if (buffered > RX_MAX_BUFFER_SAMPLES) {
-      // Trim excess latency cleanly instead of accumulating delay
-      const drop = buffered - RX_PREBUFFER_SAMPLES;
-      rxReadPosRef.current =
-        (rxReadPosRef.current + drop) % RX_RING_CAPACITY;
-      buffered = RX_PREBUFFER_SAMPLES;
-    }
-    rxBufferedCountRef.current = buffered;
-
-    if (rxBufferingRef.current && buffered >= RX_PREBUFFER_SAMPLES) {
-      rxBufferingRef.current = false;
-      rxFadeInSamplesRef.current = Math.max(1, Math.round(ctx.sampleRate * 0.006));
-    }
-
-    const rms = Math.sqrt(sumSq / u8.length);
-    if (rms >= SPEECH_RMS_THRESHOLD) {
-      setIsReceivingAudio(true);
-      if (audioActivityTimerRef.current) {
-        window.clearTimeout(audioActivityTimerRef.current);
+  const playIncomingAudioFrame = useCallback(
+    (buffer: ArrayBuffer) => {
+      if (!isRadioOnRef.current || roleRef.current !== 'receiver') return;
+      const ctx = rxAudioCtxRef.current;
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
       }
-      audioActivityTimerRef.current = window.setTimeout(() => {
-        setIsReceivingAudio(false);
-      }, SPEECH_HOLD_MS);
-    }
-  }, []);
+
+      const raw = new Uint8Array(buffer);
+      const frame = decodeRadioAudioFrame(raw, 'ulaw16');
+      if (!frame || frame.payload.byteLength === 0) return;
+
+      // Drop delayed / stale / severely out-of-order frames (> 750 ms)
+      if (rxStaleDetectorRef.current.shouldDrop(frame, Date.now(), RADIO_MAX_FRAME_AGE_MS)) {
+        return;
+      }
+
+      if (frame.codec === 'opus16') {
+        const decoder = ensureRxOpusDecoder();
+        const wc = getWebCodecs();
+        if (!decoder || !wc.EncodedAudioChunk) return;
+        try {
+          const tsUs = rxOpusTimestampUsRef.current;
+          rxOpusTimestampUsRef.current = tsUs + 20_000;
+          const chunk = new wc.EncodedAudioChunk({
+            type: 'key',
+            timestamp: tsUs,
+            data: frame.payload,
+          });
+          decoder.decode(chunk);
+        } catch {
+          closeRxOpusDecoder();
+        }
+        return;
+      }
+
+      if (frame.codec === 'pcm16') {
+        const sampleCount = Math.floor(frame.payload.byteLength / 2);
+        if (sampleCount <= 0) return;
+        const floats = new Float32Array(sampleCount);
+        const view = new DataView(
+          frame.payload.buffer,
+          frame.payload.byteOffset,
+          sampleCount * 2
+        );
+        for (let i = 0; i < sampleCount; i++) {
+          floats[i] = view.getInt16(i * 2, true) / 32768;
+        }
+        pushDecodedFloatSamples(floats, sampleCount);
+        return;
+      }
+
+      // G.711 u-law 16 kHz fallback
+      const u8 = frame.payload;
+      const floats = new Float32Array(u8.length);
+      for (let i = 0; i < u8.length; i++) {
+        floats[i] = ULAW_TO_FLOAT32[u8[i]];
+      }
+      pushDecodedFloatSamples(floats, u8.length);
+    },
+    [closeRxOpusDecoder, ensureRxOpusDecoder, pushDecodedFloatSamples]
+  );
 
   const turnOffRadio = useCallback(() => {
     isRadioOnRef.current = false;
@@ -490,7 +877,7 @@ export function useLiveRadio({
 
   const resolvedWsUrl = resolveRadioWebSocketUrl(serverUrl || storedServerUrl);
 
-  // Maintain lightweight WebSocket connection while inside an active room
+  // Maintain resilient WebSocket connection with aggressive 7s heartbeat & instant reconnect
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const cleanRoomId = roomId?.trim();
@@ -505,29 +892,93 @@ export function useLiveRadio({
 
     let disposed = false;
 
+    const clearHeartbeats = () => {
+      if (pingTimerRef.current) {
+        window.clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
+      }
+      if (pongTimeoutRef.current) {
+        window.clearTimeout(pongTimeoutRef.current);
+        pongTimeoutRef.current = null;
+      }
+    };
+
+    const scheduleReconnectNow = (immediate = false) => {
+      if (disposed) return;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      const attempt = reconnectAttemptRef.current;
+      const delay = immediate
+        ? 150
+        : Math.min(RADIO_MAX_RECONNECT_MS, RADIO_BASE_RECONNECT_MS * Math.pow(2, attempt));
+      reconnectAttemptRef.current = immediate ? 0 : Math.min(attempt + 1, 5);
+      reconnectTimerRef.current = window.setTimeout(connect, delay);
+    };
+
     const connect = () => {
       if (disposed) return;
+      clearHeartbeats();
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore stale close errors
+        }
+        wsRef.current = null;
+      }
+
       const ws = LiveRadioClient.connect(serverUrl || storedServerUrl);
       wsRef.current = ws;
 
+      const resetPongWatchdog = () => {
+        if (pongTimeoutRef.current) {
+          window.clearTimeout(pongTimeoutRef.current);
+          pongTimeoutRef.current = null;
+        }
+      };
+
+      const startHeartbeat = () => {
+        clearHeartbeats();
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify({ type: 'radio:ping' }));
+            resetPongWatchdog();
+            pongTimeoutRef.current = window.setTimeout(() => {
+              // Missed pong -> force instant reconnect
+              try {
+                ws.close(4000, 'Heartbeat timeout');
+              } catch {
+                // Ignore close error
+              }
+            }, RADIO_PONG_TIMEOUT_MS);
+          } catch {
+            try {
+              ws.close();
+            } catch {
+              // Ignore close error
+            }
+          }
+        }, RADIO_PING_INTERVAL_MS);
+      };
+
       ws.onopen = () => {
-        if (disposed) {
+        if (disposed || wsRef.current !== ws) {
           ws.close();
           return;
         }
         reconnectAttemptRef.current = 0;
         setIsConnected(true);
         sendJoinFrame(ws);
-        if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
-        pingTimerRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'radio:ping' }));
-          }
-        }, PING_INTERVAL_MS);
+        startHeartbeat();
       };
 
       ws.onmessage = (event) => {
-        if (disposed) return;
+        if (disposed || wsRef.current !== ws) return;
+        resetPongWatchdog();
+
         if (event.data instanceof ArrayBuffer) {
           playIncomingAudioFrame(event.data);
           return;
@@ -540,8 +991,13 @@ export function useLiveRadio({
               isTransmitterSpeaking?: boolean;
               transmitterName?: string;
               listenerCount?: number;
+              activeCodec?: RadioCodec;
+              recommendedCodec?: RadioCodec;
               error?: string;
             };
+            if (msg.type === 'radio:pong') {
+              return;
+            }
             if (msg.type === 'radio:state') {
               setIsRemoteTransmitting(Boolean(msg.isTransmitting));
               setIsRemoteSpeaking(Boolean(msg.isTransmitterSpeaking));
@@ -549,6 +1005,26 @@ export function useLiveRadio({
               setListenerCount(
                 typeof msg.listenerCount === 'number' ? msg.listenerCount : 0
               );
+              if (
+                msg.recommendedCodec === 'opus16' ||
+                msg.recommendedCodec === 'ulaw16'
+              ) {
+                recommendedCodecRef.current = msg.recommendedCodec;
+                if (roleRef.current === 'transmitter') {
+                  const desired = resolveDesiredTxCodec();
+                  if (desired !== txActiveCodecRef.current) {
+                    txActiveCodecRef.current = desired;
+                    setActiveCodec(desired);
+                    txSampleBufferRef.current = [];
+                    txFloatBufferRef.current = [];
+                    txNeedsBurstFlagRef.current = true;
+                    sendJoinFrame(ws);
+                  }
+                }
+              }
+              if (msg.activeCodec && roleRef.current === 'receiver') {
+                setActiveCodec(msg.activeCodec);
+              }
             } else if (msg.type === 'radio:error' && msg.error) {
               setRadioStatusMessage(msg.error);
             }
@@ -563,18 +1039,9 @@ export function useLiveRadio({
           wsRef.current = null;
         }
         setIsConnected(false);
-        if (pingTimerRef.current) {
-          window.clearInterval(pingTimerRef.current);
-          pingTimerRef.current = null;
-        }
+        clearHeartbeats();
         if (!disposed) {
-          const attempt = reconnectAttemptRef.current;
-          const delay = Math.min(
-            MAX_RECONNECT_MS,
-            BASE_RECONNECT_MS * Math.pow(2, attempt)
-          );
-          reconnectAttemptRef.current = Math.min(attempt + 1, 5);
-          reconnectTimerRef.current = window.setTimeout(connect, delay);
+          scheduleReconnectNow(false);
         }
       };
 
@@ -583,20 +1050,37 @@ export function useLiveRadio({
       };
     };
 
+    const handleOnlineOrWake = () => {
+      if (disposed) return;
+      if (document.visibilityState === 'hidden') return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        scheduleReconnectNow(true);
+      } else if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'radio:ping' }));
+        } catch {
+          scheduleReconnectNow(true);
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnlineOrWake);
+    document.addEventListener('visibilitychange', handleOnlineOrWake);
+
     reconnectAttemptRef.current = 0;
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', handleOnlineOrWake);
+      document.removeEventListener('visibilitychange', handleOnlineOrWake);
       reconnectAttemptRef.current = 0;
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
-      if (pingTimerRef.current) {
-        window.clearInterval(pingTimerRef.current);
-        pingTimerRef.current = null;
-      }
+      clearHeartbeats();
       if (wsRef.current) {
         try {
           wsRef.current.close();
@@ -608,7 +1092,17 @@ export function useLiveRadio({
       stopTransmitterAudio();
       stopReceiverAudio();
     };
-  }, [playIncomingAudioFrame, resolvedWsUrl, roomId, sendJoinFrame, serverUrl, stopReceiverAudio, stopTransmitterAudio, storedServerUrl]);
+  }, [
+    playIncomingAudioFrame,
+    resolveDesiredTxCodec,
+    resolvedWsUrl,
+    roomId,
+    sendJoinFrame,
+    serverUrl,
+    stopReceiverAudio,
+    stopTransmitterAudio,
+    storedServerUrl,
+  ]);
 
   // Re-sync display name / role if updated while connected
   useEffect(() => {
@@ -644,7 +1138,6 @@ export function useLiveRadio({
     txAudioCtxRef.current = ctx;
 
     const source = ctx.createMediaStreamSource(stream);
-    // Speech bandpass & anti-aliasing conditioning prior to 16 kHz decimation
     const highpass = ctx.createBiquadFilter();
     highpass.type = 'highpass';
     highpass.frequency.value = 140;
@@ -709,6 +1202,7 @@ export function useLiveRadio({
         if (!txSpeakingRef.current) {
           txSpeakingRef.current = true;
           txFadeInRemainingRef.current = 128; // 8 ms fade-in at 16 kHz
+          txNeedsBurstFlagRef.current = true;
           setIsTransmitterSpeaking(true);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'radio:speaking', speaking: true }));
@@ -718,8 +1212,10 @@ export function useLiveRadio({
         txSpeakingTimerRef.current = window.setTimeout(() => {
           txSpeakingTimerRef.current = null;
           txSampleBufferRef.current = [];
+          txFloatBufferRef.current = [];
           if (txSpeakingRef.current) {
             txSpeakingRef.current = false;
+            txNeedsBurstFlagRef.current = true;
             setIsTransmitterSpeaking(false);
             const activeWs = wsRef.current;
             if (activeWs && activeWs.readyState === WebSocket.OPEN) {
@@ -732,9 +1228,55 @@ export function useLiveRadio({
       // DTX silence suppression: transmit zero audio bytes during silence
       if (!txSpeakingRef.current) {
         txSampleBufferRef.current = [];
+        txFloatBufferRef.current = [];
         return;
       }
 
+      const useOpus =
+        txActiveCodecRef.current === 'opus16' && opusSupportRef.current.canEncode;
+      if (useOpus) {
+        const encoder = ensureTxOpusEncoder();
+        const wc = getWebCodecs();
+        if (encoder && wc.AudioData) {
+          const fbuf = txFloatBufferRef.current;
+          for (let i = 0; i < resampled.length; i++) {
+            let s = resampled[i];
+            if (txFadeInRemainingRef.current > 0) {
+              const factor = (128 - txFadeInRemainingRef.current + 1) / 128;
+              s *= factor;
+              txFadeInRemainingRef.current -= 1;
+            }
+            fbuf.push(s);
+          }
+          while (fbuf.length >= RADIO_OPUS_FRAME_SAMPLES) {
+            const frame = new Float32Array(fbuf.splice(0, RADIO_OPUS_FRAME_SAMPLES));
+            const tsUs = txOpusTimestampUsRef.current;
+            txOpusTimestampUsRef.current = tsUs + 20_000;
+            try {
+              const audioData = new wc.AudioData({
+                format: 'f32-planar',
+                sampleRate: RADIO_SAMPLE_RATE,
+                numberOfFrames: RADIO_OPUS_FRAME_SAMPLES,
+                numberOfChannels: RADIO_CHANNELS,
+                timestamp: tsUs,
+                data: frame,
+              });
+              encoder.encode(audioData);
+              audioData.close();
+            } catch {
+              opusSupportRef.current = { ...opusSupportRef.current, canEncode: false };
+              closeTxOpusEncoder();
+              txActiveCodecRef.current = 'ulaw16';
+              setActiveCodec('ulaw16');
+              sendJoinFrame(wsRef.current);
+              break;
+            }
+          }
+          return;
+        }
+      }
+
+      // G.711 u-law 16 kHz fallback framed with "SR" header for stale-frame drop
       const buf = txSampleBufferRef.current;
       for (let i = 0; i < resampled.length; i++) {
         let s = resampled[i];
@@ -746,14 +1288,19 @@ export function useLiveRadio({
         const intSample = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
         buf.push(intSample);
       }
-      while (buf.length >= CHUNK_SAMPLES) {
-        const chunkSamples = buf.splice(0, CHUNK_SAMPLES);
-        const ulawChunk = new Uint8Array(CHUNK_SAMPLES);
-        for (let i = 0; i < CHUNK_SAMPLES; i++) {
+      while (buf.length >= RADIO_ULAW_CHUNK_SAMPLES) {
+        const chunkSamples = buf.splice(0, RADIO_ULAW_CHUNK_SAMPLES);
+        const ulawChunk = new Uint8Array(RADIO_ULAW_CHUNK_SAMPLES);
+        for (let i = 0; i < RADIO_ULAW_CHUNK_SAMPLES; i++) {
           ulawChunk[i] = linearToUlawByte(chunkSamples[i]);
         }
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(ulawChunk.buffer);
+        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 16_384) {
+          const flags = txNeedsBurstFlagRef.current ? RADIO_FLAG_BURST_START : 0;
+          txNeedsBurstFlagRef.current = false;
+          const seq = txSeqRef.current;
+          txSeqRef.current = (seq + 1) & 0xffff;
+          const framed = encodeRadioAudioFrame('ulaw16', ulawChunk, seq, Date.now(), flags);
+          ws.send(framed.buffer);
         }
       }
     };
@@ -769,7 +1316,7 @@ export function useLiveRadio({
     processor.connect(silentGain);
     silentGain.connect(ctx.destination);
     txNodesRef.current = [source, highpass, lowpass, compressor, makeupGain, silentGain];
-  }, []);
+  }, [closeTxOpusEncoder, ensureTxOpusEncoder, sendJoinFrame]);
 
   const startReceiverAudio = useCallback(async () => {
     stopReceiverAudio();
@@ -777,7 +1324,6 @@ export function useLiveRadio({
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
-    // Use device native sample rate to avoid OS mixer resampling crackles
     const ctx = new AudioCtx();
     if (ctx.state === 'suspended') {
       await ctx.resume();
@@ -806,7 +1352,6 @@ export function useLiveRadio({
 
       for (let i = 0; i < output.length; i++) {
         if (rxBufferingRef.current) {
-          // Smooth exponential decay to 0 on underrun so there is no click
           const decayed = rxLastOutputRef.current * 0.94;
           rxLastOutputRef.current = Math.abs(decayed) < 1e-5 ? 0 : decayed;
           output[i] = rxLastOutputRef.current;
@@ -911,6 +1456,7 @@ export function useLiveRadio({
         setIsRadioOn(true);
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
+          sendJoinFrame(ws);
           ws.send(JSON.stringify({ type: 'radio:toggle', enabled: true }));
         }
       } catch (err) {
@@ -933,6 +1479,7 @@ export function useLiveRadio({
         setIsRadioOn(true);
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
+          sendJoinFrame(ws);
           ws.send(JSON.stringify({ type: 'radio:toggle', enabled: true }));
         }
       } catch {
@@ -942,7 +1489,14 @@ export function useLiveRadio({
         setRadioStatusMessage('Gagal mengaktifkan speaker penerima radio.');
       }
     }
-  }, [startReceiverAudio, startTransmitterAudio, stopReceiverAudio, stopTransmitterAudio, turnOffRadio]);
+  }, [
+    sendJoinFrame,
+    startReceiverAudio,
+    startTransmitterAudio,
+    stopReceiverAudio,
+    stopTransmitterAudio,
+    turnOffRadio,
+  ]);
 
   return {
     isRadioOn,
@@ -954,6 +1508,7 @@ export function useLiveRadio({
     listenerCount,
     isReceivingAudio,
     radioStatusMessage,
+    activeCodec,
     toggleRadio,
     turnOffRadio,
   };

@@ -1018,7 +1018,7 @@ async function startServer() {
 
   // Ephemeral Walkie-Talkie / Radio Relay (/ws/radio) — no audio stored or persisted
   type RadioRole = 'transmitter' | 'receiver';
-  type RadioCodec = 'pcm16' | 'ulaw16';
+  type RadioCodec = 'opus16' | 'ulaw16' | 'pcm16';
   interface RadioPeer {
     ws: WebSocket;
     roomId: string;
@@ -1026,11 +1026,101 @@ async function startServer() {
     userName: string;
     role: RadioRole;
     codec: RadioCodec;
+    supportedCodecs: Set<RadioCodec>;
     transmitting: boolean;
     speaking: boolean;
     receiverEnabled: boolean;
     isAlive: boolean;
+    lastAliveAtMs: number;
   }
+
+  const RADIO_FRAME_MAGIC_0 = 0x53; // 'S'
+  const RADIO_FRAME_MAGIC_1 = 0x52; // 'R'
+  const RADIO_FRAME_HEADER_BYTES = 10;
+  const RADIO_CODEC_ID_ULAW16 = 0x01;
+  const RADIO_CODEC_ID_OPUS16 = 0x02;
+  const RADIO_CODEC_ID_PCM16 = 0x03;
+
+  // Strict per-codec WebSocket send buffer caps (~800 ms max to prevent lag buildup)
+  const RADIO_MAX_BUFFERED_OPUS_BYTES = 2_048; // ~800 ms @ 20 kbps
+  const RADIO_MAX_BUFFERED_ULAW_BYTES = 12_800; // 800 ms @ 16 kHz 8-bit
+  const RADIO_MAX_BUFFERED_PCM_BYTES = 25_600; // 800 ms @ 16 kHz 16-bit
+
+  // Aggressive ping-pong heartbeat (7 s interval, terminate if silent > 12 s)
+  const RADIO_HEARTBEAT_INTERVAL_MS = 7_000;
+  const RADIO_HEARTBEAT_TIMEOUT_MS = 12_000;
+
+  const parseRadioCodec = (raw: unknown): RadioCodec => {
+    if (raw === 'opus16') return 'opus16';
+    if (raw === 'ulaw16') return 'ulaw16';
+    return 'pcm16';
+  };
+
+  const parseSupportedCodecs = (raw: unknown, primary: RadioCodec): Set<RadioCodec> => {
+    const out = new Set<RadioCodec>([primary]);
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (item === 'opus16' || item === 'ulaw16' || item === 'pcm16') {
+          out.add(item);
+        }
+      }
+    }
+    return out;
+  };
+
+  const getMaxBufferedBytes = (codec: RadioCodec): number => {
+    if (codec === 'opus16') return RADIO_MAX_BUFFERED_OPUS_BYTES;
+    if (codec === 'ulaw16') return RADIO_MAX_BUFFERED_ULAW_BYTES;
+    return RADIO_MAX_BUFFERED_PCM_BYTES;
+  };
+
+  const unwrapRadioFrame = (
+    buf: Buffer,
+    fallbackCodec: RadioCodec
+  ): { codec: RadioCodec; isFramed: boolean; header: Buffer | null; payload: Buffer } => {
+    if (
+      buf.length >= RADIO_FRAME_HEADER_BYTES &&
+      buf[0] === RADIO_FRAME_MAGIC_0 &&
+      buf[1] === RADIO_FRAME_MAGIC_1
+    ) {
+      const id = buf[2];
+      const detected: RadioCodec | null =
+        id === RADIO_CODEC_ID_ULAW16
+          ? 'ulaw16'
+          : id === RADIO_CODEC_ID_OPUS16
+            ? 'opus16'
+            : id === RADIO_CODEC_ID_PCM16
+              ? 'pcm16'
+              : null;
+      if (detected) {
+        return {
+          codec: detected,
+          isFramed: true,
+          header: buf.subarray(0, RADIO_FRAME_HEADER_BYTES),
+          payload: buf.subarray(RADIO_FRAME_HEADER_BYTES),
+        };
+      }
+    }
+    return { codec: fallbackCodec, isFramed: false, header: null, payload: buf };
+  };
+
+  const wrapRadioFrame = (
+    sourceHeader: Buffer | null,
+    codec: RadioCodec,
+    payload: Buffer
+  ): Buffer => {
+    if (!sourceHeader) return payload;
+    const out = Buffer.allocUnsafe(RADIO_FRAME_HEADER_BYTES + payload.length);
+    sourceHeader.copy(out, 0, 0, RADIO_FRAME_HEADER_BYTES);
+    out[2] =
+      codec === 'opus16'
+        ? RADIO_CODEC_ID_OPUS16
+        : codec === 'ulaw16'
+          ? RADIO_CODEC_ID_ULAW16
+          : RADIO_CODEC_ID_PCM16;
+    payload.copy(out, RADIO_FRAME_HEADER_BYTES);
+    return out;
+  };
 
   const ULAW_BIAS = 0x84;
   const ULAW_CLIP = 32635;
@@ -1103,6 +1193,31 @@ async function startServer() {
     return cleaned || fallback;
   };
 
+  const computeRecommendedRoomCodec = (peers: Set<RadioPeer>): RadioCodec => {
+    let hasOpenTx = false;
+    let txSupportsOpus = false;
+    let hasEnabledRx = false;
+    let allEnabledRxSupportOpus = true;
+    for (const peer of peers) {
+      if (peer.ws.readyState !== WebSocket.OPEN) continue;
+      if (peer.role === 'transmitter') {
+        hasOpenTx = true;
+        if (peer.supportedCodecs.has('opus16')) {
+          txSupportsOpus = true;
+        }
+      }
+      if (peer.role === 'receiver' && peer.receiverEnabled) {
+        hasEnabledRx = true;
+        if (!peer.supportedCodecs.has('opus16')) {
+          allEnabledRxSupportOpus = false;
+        }
+      }
+    }
+    if (hasOpenTx && !txSupportsOpus) return 'ulaw16';
+    if (hasEnabledRx && !allEnabledRxSupportOpus) return 'ulaw16';
+    return 'opus16';
+  };
+
   const broadcastRadioRoomState = (roomId: string) => {
     const peers = radioRooms.get(roomId);
     if (!peers || peers.size === 0) return;
@@ -1119,6 +1234,11 @@ async function startServer() {
       }
     }
 
+    const recommendedCodec = computeRecommendedRoomCodec(peers);
+    const activeCodec: RadioCodec = activeTransmitter
+      ? activeTransmitter.codec
+      : recommendedCodec;
+
     const payload = JSON.stringify({
       type: 'radio:state',
       roomId,
@@ -1127,6 +1247,8 @@ async function startServer() {
       transmitterName: activeTransmitter ? activeTransmitter.userName : '',
       listenerCount,
       onlineCount: peers.size,
+      activeCodec,
+      recommendedCodec,
     });
 
     for (const peer of peers) {
@@ -1169,12 +1291,14 @@ async function startServer() {
     ws.on('pong', () => {
       if (currentPeer) {
         currentPeer.isAlive = true;
+        currentPeer.lastAliveAtMs = Date.now();
       }
     });
 
     ws.on('message', (data, isBinary) => {
       if (currentPeer) {
         currentPeer.isAlive = true;
+        currentPeer.lastAliveAtMs = Date.now();
       }
       if (isBinary) {
         if (
@@ -1196,32 +1320,80 @@ async function startServer() {
         const peers = radioRooms.get(currentPeer.roomId);
         if (!peers) return;
 
-        let lazyUlawBuf: Buffer | null =
-          currentPeer.codec === 'ulaw16' ? buf : null;
-        let lazyPcm16Buf: Buffer | null =
-          currentPeer.codec === 'pcm16' ? buf : null;
+        const unwrapped = unwrapRadioFrame(buf, currentPeer.codec);
+        if (unwrapped.payload.length === 0) return;
+
+        if (unwrapped.codec === 'opus16') {
+          // Passthrough Opus frame verbatim (zero server CPU transcoding)
+          for (const target of peers) {
+            if (
+              target !== currentPeer &&
+              target.role === 'receiver' &&
+              target.receiverEnabled &&
+              target.supportedCodecs.has('opus16') &&
+              target.ws.readyState === WebSocket.OPEN &&
+              target.ws.bufferedAmount <= getMaxBufferedBytes('opus16')
+            ) {
+              target.ws.send(buf, { binary: true });
+            }
+          }
+          return;
+        }
+
+        // Legacy/fallback u-law 16 kHz / PCM16 relay with strict 800 ms buffer cap
+        let lazyUlawPayload: Buffer | null =
+          unwrapped.codec === 'ulaw16' ? unwrapped.payload : null;
+        let lazyPcm16Payload: Buffer | null =
+          unwrapped.codec === 'pcm16' ? unwrapped.payload : null;
+        let lazyUlawFramed: Buffer | null = null;
+        let lazyPcm16Framed: Buffer | null = null;
 
         for (const target of peers) {
           if (
-            target !== currentPeer &&
-            target.role === 'receiver' &&
-            target.receiverEnabled &&
-            target.ws.readyState === WebSocket.OPEN &&
-            target.ws.bufferedAmount <= 16_384
+            target === currentPeer ||
+            target.role !== 'receiver' ||
+            !target.receiverEnabled ||
+            target.ws.readyState !== WebSocket.OPEN
           ) {
-            if (target.codec === 'ulaw16') {
-              if (!lazyUlawBuf) {
-                lazyUlawBuf = pcm16ToUlawBuffer(buf);
-              }
-              if (lazyUlawBuf.length > 0) {
-                target.ws.send(lazyUlawBuf, { binary: true });
-              }
+            continue;
+          }
+          const wantsUlaw =
+            target.codec === 'ulaw16' || target.supportedCodecs.has('ulaw16');
+          const outCodec: RadioCodec = wantsUlaw ? 'ulaw16' : 'pcm16';
+          if (target.ws.bufferedAmount > getMaxBufferedBytes(outCodec)) {
+            continue; // Drop frame for congested receiver to keep latency < 1 s
+          }
+
+          if (outCodec === 'ulaw16') {
+            if (unwrapped.isFramed && unwrapped.codec === 'ulaw16') {
+              target.ws.send(buf, { binary: true });
             } else {
-              if (!lazyPcm16Buf) {
-                lazyPcm16Buf = ulawToPcm16Buffer(buf);
+              if (!lazyUlawPayload) {
+                lazyUlawPayload = pcm16ToUlawBuffer(unwrapped.payload);
               }
-              if (lazyPcm16Buf.length > 0) {
-                target.ws.send(lazyPcm16Buf, { binary: true });
+              if (unwrapped.isFramed) {
+                if (!lazyUlawFramed) {
+                  lazyUlawFramed = wrapRadioFrame(unwrapped.header, 'ulaw16', lazyUlawPayload);
+                }
+                target.ws.send(lazyUlawFramed, { binary: true });
+              } else if (lazyUlawPayload.length > 0) {
+                target.ws.send(lazyUlawPayload, { binary: true });
+              }
+            }
+          } else {
+            if (unwrapped.isFramed && unwrapped.codec === 'pcm16') {
+              target.ws.send(buf, { binary: true });
+            } else {
+              if (!lazyPcm16Payload) {
+                lazyPcm16Payload = ulawToPcm16Buffer(unwrapped.payload);
+              }
+              if (unwrapped.isFramed) {
+                if (!lazyPcm16Framed) {
+                  lazyPcm16Framed = wrapRadioFrame(unwrapped.header, 'pcm16', lazyPcm16Payload);
+                }
+                target.ws.send(lazyPcm16Framed, { binary: true });
+              } else if (lazyPcm16Payload.length > 0) {
+                target.ws.send(lazyPcm16Payload, { binary: true });
               }
             }
           }
@@ -1243,7 +1415,7 @@ async function startServer() {
       const msgType = typeof msg.type === 'string' ? msg.type : '';
       if (msgType === 'radio:ping') {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'radio:pong' }));
+          ws.send(JSON.stringify({ type: 'radio:pong', serverTimeMs: Date.now() }));
         }
         return;
       }
@@ -1263,7 +1435,8 @@ async function startServer() {
         }
         const role: RadioRole =
           msg.role === 'transmitter' ? 'transmitter' : 'receiver';
-        const codec: RadioCodec = msg.codec === 'ulaw16' ? 'ulaw16' : 'pcm16';
+        const codec: RadioCodec = parseRadioCodec(msg.codec);
+        const supportedCodecs = parseSupportedCodecs(msg.supportedCodecs, codec);
         const clientId =
           typeof msg.clientId === 'string'
             ? msg.clientId.trim().slice(0, 64)
@@ -1279,6 +1452,7 @@ async function startServer() {
           currentPeer = null;
         }
 
+        const nowMs = Date.now();
         if (!currentPeer) {
           currentPeer = {
             ws,
@@ -1287,10 +1461,12 @@ async function startServer() {
             userName,
             role,
             codec,
+            supportedCodecs,
             transmitting: role === 'transmitter' && enabled,
             speaking: false,
             receiverEnabled: role === 'receiver' && enabled,
             isAlive: true,
+            lastAliveAtMs: nowMs,
           };
           let peers = radioRooms.get(roomId);
           if (!peers) {
@@ -1301,6 +1477,7 @@ async function startServer() {
         } else {
           currentPeer.role = role;
           currentPeer.codec = codec;
+          currentPeer.supportedCodecs = supportedCodecs;
           currentPeer.userName = userName;
           currentPeer.clientId = clientId;
           currentPeer.transmitting = role === 'transmitter' && enabled;
@@ -1309,6 +1486,7 @@ async function startServer() {
           }
           currentPeer.receiverEnabled = role === 'receiver' && enabled;
           currentPeer.isAlive = true;
+          currentPeer.lastAliveAtMs = nowMs;
         }
 
         if (currentPeer.role === 'transmitter' && currentPeer.transmitting) {
@@ -1376,10 +1554,13 @@ async function startServer() {
   });
 
   const radioHeartbeat = setInterval(() => {
+    const nowMs = Date.now();
     for (const [roomId, peers] of radioRooms.entries()) {
       let peerRemoved = false;
       for (const peer of peers) {
-        if (peer.ws.readyState !== WebSocket.OPEN || !peer.isAlive) {
+        const stale =
+          !peer.isAlive || nowMs - peer.lastAliveAtMs > RADIO_HEARTBEAT_TIMEOUT_MS;
+        if (peer.ws.readyState !== WebSocket.OPEN || stale) {
           peers.delete(peer);
           peerRemoved = true;
           try {
@@ -1403,7 +1584,7 @@ async function startServer() {
         broadcastRadioRoomState(roomId);
       }
     }
-  }, 45_000);
+  }, RADIO_HEARTBEAT_INTERVAL_MS);
 
   let isShuttingDown = false;
   const shutdownGracefully = () => {
